@@ -236,6 +236,10 @@ button.undo { width: 100%; }
 .minutes thead th { font-size: 0.8rem; color: var(--muted); font-weight: 600; height: 32px; }
 .minutes .min { text-align: right; font-variant-numeric: tabular-nums; width: 6rem; }
 .minutes tr.on th { border-left: 4px solid var(--on); font-weight: 600; }
+/* A long name wraps inside the table instead of widening it past the screen (#191): the inline name would otherwise
+   keep .player's nowrap. `anywhere`, not break-word, because a table column only narrows to its words' width when a
+   word may be split; a word that fits on its line is still never split. */
+.minutes th .player { white-space: normal; overflow-wrap: anywhere; }
 
 /* In the zone, uit and terug (#9) */
 button.chip { min-height: var(--tap); padding: 0 12px; font-size: 0.9rem; margin-left: 8px; }
