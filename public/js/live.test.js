@@ -771,6 +771,22 @@ test('styles: the live screen\'s top sits tight, so three three-line Eruit rows 
   assert.equal(find(view, 'h2', (e) => e.attrs.id === 'h-court').length, 1, 'Op het veld keeps the id the rule needs');
 });
 
+// #191: in the Minuten tot nu table the name is an inline span, so .player's nowrap kept a 20-character name on one
+// line and the table grew past a 360 px screen (Uit at 362, Terug at 370). Measured in Chromium at 345, 360, 375 and
+// 402 px with "Marie-Charlotte Anne" and "Maximiliaanbernadett" (#191 PR): no sideways scroll, chip inside the
+// gutter, live and end screen, normal and uit. These guard the rule that measurement rests on.
+test('styles: a long name wraps inside the minutes table, so the table never grows past the screen', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const rule = (selector) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*()]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+  const player = rule('.minutes th .player');
+  assert.match(player, /white-space:\s*normal/, 'the name wraps instead of keeping .player\'s nowrap');
+  assert.match(player, /overflow-wrap:\s*anywhere/, 'a table column only narrows below a long word when it may be split');
+  const { view } = open();
+  const row = find(view, 'table', (e) => e.className === 'minutes')[0].children.find((c) => c.tag === 'tbody').children[0];
+  assert.equal(row.children[0].tag, 'th', 'the name sits in the row header the rule selects');
+  assert.equal(row.children[0].children[0].className, 'player', 'with the name in a .player span');
+});
+
 // ---------- minutes at a glance (#32) ----------
 
 const overviewCells = (view) => {
