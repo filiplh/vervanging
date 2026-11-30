@@ -108,7 +108,9 @@ The PR head is already in the repository as commit <headRefOid>; review that com
 the two fixed commits, never a branch or ref name, which can move: read the diff with
 `git diff <baseOid> <headRefOid>` and files at the head with `git show <headRefOid>:<path>`; do not switch your
 worktree to it. To run the checks, copy the head into a new folder in your worktree in two steps, each of which
-must succeed: `git archive -o <folder>.tar <headRefOid>`, then `tar -xf <folder>.tar -C <folder>`; run them there.
+must succeed: `git archive -o <tar> <headRefOid>`, then `tar -xf <tar> -C <folder>`, with `<tar>` a file in
+`$TMPDIR` (your sandbox's temp folder, outside your worktree); delete that file right after the extract. Run the
+checks in the folder. When `$TMPDIR` is empty, do not copy: say so under "Could not check".
 A check that needs the network or git history goes under "Could not check" with the reason.
 What you would have read from GitHub (each item names the head SHA it is about; trust it only for <headRefOid>):
 <the PR's title, body, labels, headRefName, baseRefName and changed files; the issue's body, labels and comments;
@@ -117,6 +119,14 @@ check results and any local evidence comment, each with its head SHA>
 Do not post anything. End your turn with the whole review comment, marker line included, exactly as the reviewer
 agent's comment format gives it; the lead posts it on the PR for you.
 ```
+
+Where the `<tar>` file and a temporary folder go depends on who reads the copy steps. This brief line and the
+validator's below are read only by a Codex child, whose sandbox (the `factory-child` profile in the factory source's
+`core/templates/agent-tokens/codex-config.toml`, not installed in a project) lets it write only in its workspace and
+in the temp folder `$TMPDIR`, and which has no scratch folder of its own, so they name `$TMPDIR`. The same steps in
+step 6 of the validator agent and in [the GitHub access mapping](github-access.md) are read by a Claude agent, which
+has its own scratch folder and may write outside the worktree, so they say "outside the worktree". Both say the same
+thing: a file outside the worktree, deleted right after the extract.
 
 The lead's half (the pause check, posting the text verbatim under the child's model, the head check) is in the
 adapter's "Codex children". The `send-report` block still ends the brief; for this child "post it" is the lead's job.
@@ -153,10 +163,13 @@ When the mode is on and the validator runs where it has no network, the lead pre
 issue's body and labels, the six PR fields that rule names, and for a re-validation the previous validation's
 text. Never the issue's comments, the PR body or comments, the diff, the reviews or the builder's report. It does not
 get the reviewer's replacement line, which reads the diff; its own line says: run no gh, no git fetch and no pause
-check; copy the head in two steps that must each succeed (`git archive -o <folder>.tar <headRefOid>`, then
-`tar -xf <folder>.tar -C <folder>`) and run the app there; read `acceptance/`
-from the base branch's tip with `git archive <baseTip> acceptance`, where the lead fixes `<baseTip>` as
-`git rev-parse origin/<baseRefName>` at the start (step 6 of the validator reads the same branch); for this child,
+check; copy the head in two steps that must each succeed (`git archive -o <tar> <headRefOid>`, then
+`tar -xf <tar> -C <folder>`) and run the app there; read `acceptance/` from the base branch's tip the same way,
+in two steps that must each succeed (`git archive -o <tar> <baseTip> acceptance`, then `tar -xf <tar> -C <tmp>`, with
+`<tmp>` a new folder in `$TMPDIR`), where the lead fixes `<baseTip>` as `git rev-parse origin/<baseRefName>` at the
+start (step 6 of the validator reads the same branch). Each `<tar>` is a file in `$TMPDIR` (your sandbox's temp
+folder, outside your worktree); delete it right after its extract, and the temporary folder when you are done. When
+`$TMPDIR` is empty, copy nothing and say so under "Could not check". For this child,
 `<baseOid>` is `git merge-base origin/<baseRefName> <headRefOid>`, not `origin/<default>`, so a stacked PR reads its
 holdouts from its own base; test whether the PR changes `acceptance/` with
 `git diff --quiet <baseOid> <headRefOid> -- acceptance/` (exit status only); post nothing, and end the turn with the whole validation comment, marker line included, which the lead posts.

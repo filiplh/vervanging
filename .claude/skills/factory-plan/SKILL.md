@@ -53,6 +53,12 @@ rules file.
 1. **The logs.** The user names one or more; otherwise take the newest log in the grill folder with status `done`,
    and say which one you took. Read each one in full: header, map, open, decisions, assumptions, parked, questions for
    other people, proposed follow-ups. The section names are fixed by `factory-grill`'s log format.
+   **Check each log first:** `sh <factory-grill's folder>/bin/decision-log-check <log>`
+   ([the check](../factory-grill/bin/decision-log-check), `.claude/skills/factory-grill/bin/` in a project).
+   If it fails, stop before you read further: report its lines to the user and offer to fix the log the way
+   [factory-grill's log reference](../factory-grill/references/decision-log.md#changing-a-log-already-marked-done)
+   says (a skipped id is a dropped decision, restored from the log's history under its own id), then run it again.
+   Never plan from a log that fails it. A log with a `Reopened` field is planned as that section says.
 2. **Status check.** A log whose status is not `done` still has open branches. Stop and offer to resume the grill.
    If the user says to plan anyway, every remaining open row becomes a parked item owned by the user, and the PR says
    so. **Whatever the header says, reconcile the actual frontier:** every row still in the log's Open table (`Q<n>`,
@@ -60,8 +66,11 @@ rules file.
    parked explicitly with an owner and its source row before you write the plan. A `done` header never lets an open
    row drop out unmentioned.
 3. **What the user approved.** Follow-ups marked `(approved)` are yours to carry out. `(declined)` ones are not, and
-   nothing in the plan may reintroduce them. Unmarked ones: list them in your first message and ask once, as a quick
-   round with your recommendation for each.
+   nothing in the plan may reintroduce them. Unmarked ones: list them in your first message with your recommendation
+   for each, and ask for one yes per follow-up, as
+   [factory-grill's log reference › What counts as a yes for a follow-up](../factory-grill/references/decision-log.md#what-counts-as-a-yes-for-a-follow-up)
+   defines it. This is not a quick round: a blanket "yes" or "all fine" to the list approves none of them, so ask
+   again for each one it left unanswered. An unmarked follow-up with no yes of its own is not carried.
 4. **What is already settled.** The existing plan (its decisions table and scope), every ADR in the index with its
    status, the glossary, and earlier grill logs the new log cites. Note each decision the new log `replaces`.
 5. **The rules.** `AGENTS.md`, `README.md`, and `factory.yaml` when it exists.
@@ -74,7 +83,7 @@ PR body unchanged, so the user can check the plan against the log in one place.
 | Log entry | Lands in |
 | --- | --- |
 | `D<n>` (a decision) | a row of the plan's decisions table; also an ADR when it passes the ADR test below; also a phase item when it creates work |
-| `D<n>` that is `Term: …` | a glossary entry, and a row of the decisions table only when it changes what gets built |
+| `D<n>` that is `Term: …` | a glossary entry that cites it, and a row of the decisions table only when it changes what gets built |
 | `D<n>` that `replaces D<m>` | the old row's status becomes "replaced by <new row>"; the old ADR, if any, is superseded by a new one (§4) |
 | `A<n>` (an assumption) | the plan's assumptions section, with its test and owner, and the phase whose exit test or work item tests it |
 | `P<n>` (a parked question) | the plan's parked section, with its owner and what it blocks |
@@ -116,7 +125,10 @@ earlier plan or ADR keeps the source it already had.
 3. **The ADR index.** Add a row per new ADR and update the status of every superseded one. A project without an index
    gets one from the ADR template.
 4. **The glossary.** Every `Term:` decision becomes or updates an entry: the term, what it means, the words to avoid,
-   and the citation. Format and rules in [references/glossary.md](references/glossary.md). A term that is user-facing
+   and the citation of that `Term:` row (`[<log slug> D<n>](…#decisions)`). Entries come from `Term:` rows only, never
+   from a follow-up's or your own wording; a log with no `Term:` rows is handled as
+   [references/glossary.md › A log with no Term: rows](references/glossary.md#a-log-with-no-term-rows) says. Format
+   and rules in [references/glossary.md](references/glossary.md). A term that is user-facing
    copy is also checked against `.factory/voice.md`; a difference becomes a question in the PR, not a silent edit.
    A project with no glossary gets one at the default path, and the PR proposes that `AGENTS.md` names it (that line is
    a rules change: H4).
@@ -146,7 +158,7 @@ How each one is done:
 - [ ] Every decision row, ADR, assumption, parked item and glossary entry cites its source, and every link resolves.
 - [ ] Every assumption says how it is tested, by whom, and in which phase; every parked item has an owner and what it
       blocks.
-- [ ] Every `Term:` decision is in the glossary.
+- [ ] Every `Term:` decision is in the glossary, and every glossary entry this PR adds or changes cites a `Term:` row.
 - [ ] The ADR index lists every ADR file with its current status, and every superseded ADR names its successor.
 - [ ] The plan ends with its phases; every phase has an exit test that passes the rules in the plan template.
 - [ ] Nothing declined came back; no settled decision changed without the log saying `replaces`.
@@ -186,7 +198,21 @@ Then:
    Its H4 gate stays open until the user's approval for this PR is linked; address review findings and the
    user's comments with new commits on the same branch.
 3. **Never merge it yourself**, and never ask anyone to merge it before the user approved. Whoever merges (the user, or
-   the lead after the approval is linked) does so through the normal gate.
+   the lead after the approval is linked) does so through the gate, which for a plan PR is the hand gate of
+   [merge-gate.md › The install and plan pull requests](../../../.factory/reference/merge-gate.md#the-install-and-plan-pull-requests):
+   `factory gate <P>` judges rules 1 to 3 and fails rules 4 and 5 only because the PR closes no issue. Its merge must
+   leave a tip that proves, because the next PR's rule 1 proves the tip's own merge: a plan PR merged without its
+   records fails rule 1 for every PR after it until a hand-gated merge. So before anyone merges, the records of
+   [merge-gate.md › 6](../../../.factory/reference/merge-gate.md#6-the-records-then-the-merge) are on the PR, in
+   its order and exact form: the review in force is a clean merge review of the current head `<H>` (after the user's
+   approval is linked); the evidence record for `<H>` when any check on it did not run in CI
+   (`factory verify <P> --why "<reason>"`); every check and status on `<H>` finished and none failed; no H1 label on
+   the PR, read again right before; then the gate record, written by hand. When the user merges, you write the records (from your own login, once those hold), then
+   give the user step 6's merge command for that exact head (`--match-head-commit <H>`), filled in, to run only while
+   the head and the default branch have not moved; anything that moves first voids the gate record, and both records
+   are written again for the new head. Describe the records in words, never quote one (merge-gate.md › 6, Leave the
+   records alone). After the merge, prove it as step 6 says; a `not-gated:` line goes to the user, with the recovery
+   in merge-gate.md › Merged without the records.
 
 ## 7. Hand off
 

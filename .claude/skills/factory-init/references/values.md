@@ -42,6 +42,7 @@ The browser tool (question 6b) is not a file here: no template takes it. SKILL.m
 | `NIGHTLY_CHECKS` | `ci.nightly` in order, as one line of JSON: `[{"name": …, "run": …}]`; `verify` takes `commands.verify` | no nightly workflow is written |
 | `PR_PATHS.block` | from `ci.skip_paths`: `paths:`, then `  - '**'`, then each entry negated in single quotes (an entry that starts with `!` loses it) | no filter: every PR runs |
 | `TOOLCHAIN.block` | the steps that install the toolchain and cache packages, at column 0 (`- uses: …` and its `with:`); every `uses:` pinned with `factory-install pin` | no toolchain step |
+| `PR_RUNNERS.block` | from `ci.runners`, only its entries for checks in `ci.pr`: one line at column 0, `RUNNERS: '<the entries as one line of JSON, every single quote doubled>'`, for example `RUNNERS: '{"<check>": "macos-15"}'`. Refuse a runner label that holds `${{`, a line break or a `'`, before anything is written, as for a setup step | every check runs on `ubuntu-latest` |
 | `PR_CHECK_SETUP.block` | one step per check in `ci.pr` that has `commands.checks.<name>.setup`, in `ci.pr` order, in the [step form below](#per-check-setup-steps), each with `if: matrix.check.name == '<name>'` so it runs only in that check's job | no setup step in the PR checks |
 | `NIGHTLY_CHECK_SETUP.block` | the same steps for the checks in `ci.nightly` that have a `setup`, in that order and without the `if:`: the nightly runs its checks in one job, so each setup runs once, before the first check (a failing setup fails the night) | no setup step in the nightly |
 
@@ -124,6 +125,13 @@ given all the same is reported by the apply as `skipped  SANDBOX_<LIST>` and not
 | `deploy/<target>/values/<NAME>` | one file per value in the recipe's `render.values` (its `recipe.yaml`), from `factory.yaml` › `deploy.<target>` as the recipe says; `TARGET`, `SETUP` and `RECIPE_DIR` are filled in for you |
 | `deploy/<target>/values/<NAME>.block` | one file per block in the recipe's `render.blocks`, chosen as the recipe says (an empty file removes the line) |
 | `PACKS` | pack names, one per line, from `packs` in `factory.yaml` |
+
+Take each value from the recipe's README, its section on the values factory-init writes, and the comments of its
+`recipe.yaml`: they say where every value comes from and what an empty or absent file means, so none is guessed.
+Follow that section too for any repo file it says init writes (such as a file that pins a toolchain version the
+recipe needs): write it with the files of SKILL.md step 5 and name it in the PR, or ask; never leave it out without a
+word. A value the section calls a question for the owner (such as a URL that would publish an account name) is asked
+on its own, with no recommended answer, and only the owner settles it.
 
 The helper installs each recipe once at `.factory/recipes/<recipe>/` (without its `tests/`) and renders its templates
 per target to the paths in its `templates` list, under the deploy contract's rendering rules

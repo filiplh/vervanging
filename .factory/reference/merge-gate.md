@@ -5,7 +5,8 @@ and `git`. Stop at the first rule that fails, say which and why, and do not merg
 
 Contents:
 
-- [1. Up to date, and the default branch green](#1-up-to-date-and-the-default-branch-green)
+- [1. Up to date, and the default branch green](#1-up-to-date-and-the-default-branch-green), with
+  [the install and plan pull requests](#the-install-and-plan-pull-requests)
 - [2. Required checks on the current head](#2-required-checks-on-the-current-head), with [the batch gate](#the-batch-gate)
 - [3. The latest review](#3-the-latest-review), with [outside findings after a clean review](#outside-findings-after-a-clean-review)
 - [4. The validator](#4-the-validator)
@@ -28,7 +29,13 @@ which case applies:
   proves the tip's own merge through them, as with agent-token mode off;
 - a [batch gate](#the-batch-gate): the tool accepts evidence only for the head it names;
 - the fix for a red nightly, or for a red `ci.external` job on the default branch
-  ([rule 1](#1-up-to-date-and-the-default-branch-green)): the tool fails rule 1 for it too.
+  ([rule 1](#1-up-to-date-and-the-default-branch-green)): the tool fails rule 1 for it too;
+- the install pull request of `factory-init` and a plan pull request of `factory-plan`: one that closes no issue
+  fails rules 4 and 5 in the tool for that alone, and the install pull request's tip on a new repository has no
+  `factory.yaml` and no release checker, so the tool refuses it
+  ([The install and plan pull requests](#the-install-and-plan-pull-requests));
+- with `ci.nightly` empty, the next pull request after one of those merged without its records
+  ([the same section](#merged-without-the-records)).
 
 A failed read (exit 1 for another reason) is fixed and run again, not gated by hand.
 
@@ -78,7 +85,20 @@ which starts the real checks.
   covers came after it (a nightly that skipped because nothing changed counts for the commit it names). In agent-token
   mode on, `factory gate` does not take the `ci.skip_paths` part: only a nightly on the tip itself counts there, and
   otherwise the tip's own merge is proved;
-- local evidence on the current tip.
+- the tip's own merge proves under the release checker: exactly one pull request was merged as the tip, and its
+  records of [step 6](#6-the-records-then-the-merge) (the review, the evidence record when the gate record cites one,
+  and the gate record for its final head, in that order before the merge), the checks they relied on and every marker
+  since hold as the release reads them. `factory gate` reads this only when no nightly shows the tip green: no
+  finished nightly, `ci.nightly` empty, or a green nightly older than the tip with more than `ci.skip_paths` since (in
+  agent-token mode on, any nightly that is not on the tip itself). It uses `<B>`'s copy of the checker (step 6, "Which
+  checker judges"); by hand, run that copy as step 6 says, with `--from` the tip's first parent and `--to` the tip: no
+  output means it proves.
+
+Nothing else shows the tip green; no record of local evidence on the tip counts. A tip that no pull request merged
+(a new repository's first commit, a direct push), and one merged without the records of step 6, are not shown green:
+rule 1 then fails for every pull request until a nightly passes on the tip or a merge leaves a tip that proves. So
+every merge carries those records, the install and plan pull requests included
+([The install and plan pull requests](#the-install-and-plan-pull-requests)).
 
 With `ci.external` set, the default branch is green only if, in addition, no listed job is red in the latest finished
 run of its workflow on the default branch (the query is in [board.md](board.md#ci-on-the-default-branch)). A listed
@@ -109,7 +129,7 @@ run has finished. Jobs the list leaves out are not read, whatever their conclusi
 
 **A red latest nightly blocks every merge.** When the latest finished nightly on the default branch failed, timed
 out, was cancelled, or skipped with no earlier nightly that passed on the same commit to back it, the default branch
-is red, even when the tip's own merge proves green or local evidence on the tip is green: those were gated before
+is red, even when the tip's own merge proves green: that merge was gated before
 the nightly ran, and the nightly is the later proof. `factory gate` then fails rule 1 (exit 2) and does not read the
 tip's merge. Stop merging (factory-lead › Default branch red). The default branch is green again only when a later
 nightly passes on the tip, or skips on a commit an earlier nightly passed on.
@@ -139,8 +159,77 @@ finished run of that workflow on the default branch has the job green.
 
 Between nightlies, the gate keeps the default branch green by construction: every merge ran its checks on a head up
 to date with it, and a squash of an up-to-date head leaves exactly the tested tree. Do not run an extra full check on
-the default branch after every merge. With `ci.nightly` empty, or while CI is refused, the latest merge's gate evidence
-on the tip is the green signal.
+the default branch after every merge. With `ci.nightly` empty, or while CI is refused, the tip's own merge, proved
+under the release checker, is the green signal. That proof sets no deploy job aside: a deploy recipe's job on the
+merged pull request's head that was still running at its gate record or merge, or failed after the gate record,
+leaves the tip not shown green until a nightly passes on it.
+
+### The install and plan pull requests
+
+The install pull request of `factory-init` and each plan pull request of `factory-plan` merge through the hand gate:
+rules 1 to 3 as the tool judges them (by hand where it cannot), rules 4 and 5 as below, then the records of
+[step 6](#6-the-records-then-the-merge), written by hand in its order and its exact form, before anyone merges. The
+person who merges uses step 6's merge command for that exact head, and only while step 6, item 5 still holds. These
+records are what keep the default branch provable: the next pull request's rule 1 proves the tip they leave, so the
+first pull request an agent builds on a new project passes rule 1 with `factory gate`, whether or not `ci.nightly`
+is set, as long as no nightly is red.
+
+Rules 4 and 5 depend on whether the pull request closes an issue:
+
+- **It closes no issue** (every plan pull request, and an install pull request with no bootstrap issue): `factory
+  gate` fails rules 4 and 5 for that alone. For such a pull request only, rule 4 does not apply (no issue, so no
+  acceptance contract), and rule 5 by hand is: no H1 label on the pull request, and the latest review has `human=0`,
+  which for a plan pull request comes only after the user's H4 approval is linked.
+- **It closes an issue** (`factory-init` closes the bootstrap issue when there is one): every check of rules 4 and 5
+  holds for that issue as those rules state them, nothing waived: its acceptance contract and a validation record
+  that passed on the head (rule 4); no H1 label (`agent:human`, `status:needs-human`) on the pull request or on the
+  issue, the latest review with `human=0`, and each acceptance criterion met or its gap in a new issue or its planned
+  exit ticket (rule 5). By
+  hand while `factory gate` cannot run (the bootstrap below), with `factory gate` once it can (a re-run of the
+  install).
+
+Either way, read the labels again right before the gate record: an H1 label set after the clean review, on the pull
+request or on an issue it closes, blocks the merge.
+
+**Rule 1 by hand where no tip can show the default branch green.** Two cases below name this rule: the install
+pull request on a new repository, and, with `ci.nightly` empty, the next pull request after an install or plan pull
+request merged without its records. In place of "default branch green", rule 1 by hand then holds only when all of
+these hold: the head is up to date with the tip; every check the head's `factory.yaml` defines (`verify`, and every
+`commands.checks` entry whose `gate` is not `false`, whatever its `when` selects) passed on the head, in CI or locally
+on the head's tree, with each command and its real output on the pull request; and the rest of rule 1 holds, each
+part judged on its own: the latest finished nightly on the default branch, if there is one, is not red, and every
+job that `ci.external` lists (in the tip's `factory.yaml` and in the head's) is shown not red in the latest finished
+run of its workflow on the default branch, as rule 1 reads it. A listed job that is red, a listed workflow with no
+finished run on the default branch, and a run, a refusal or a `needs:` chain that cannot be read each stop the hand
+gate there, as they stop `factory gate`: no hand gate shows those jobs green. In the bootstrap alone, a listed
+workflow whose file the install pull request itself adds, which no run on the default branch can have used yet, is
+left to rule 2, which holds the head to its listed jobs. The head holds the tip's whole content, so a head that
+passes all of this is the merged result, tested.
+
+**The install pull request on a new repository** is the bootstrap. The tip is the repository's first commit, which no
+pull request merged (or, on an existing repository, a commit merged before the factory was installed), and it has
+no `factory.yaml` and no release checker, so `factory gate` refuses to judge (exit 3, step 6, "Which checker judges")
+and nothing on the tip says which checks it has. For this pull request alone (its tip has no `factory.yaml`), rule 1
+is the rule by hand above. `factory verify <P>` posts the evidence record for the checks it selects; post each other
+check's command and its real output yourself. Rules 2 to 5 and step 6 by hand as above. After the merge `<M>`, prove
+it as step 6 says with `<M>`'s copy of the checker, since `<B>` has none.
+
+**A plan pull request**: the tip is the install pull request's merge, or an earlier plan's. `factory gate <P>` judges
+rules 1 to 3; rule 1 passes when that merge carried its records. Write the records of step 6 by hand (`--record`
+refuses while a rule fails), then prove the merge as step 6 says.
+
+#### Merged without the records
+
+An install or plan pull request merged before its records were written leaves a tip that does not prove, and
+`factory gate` fails rule 1 for every pull request ("its own merge does not prove under factory-release-check", with
+the missing link). The records cannot be added afterwards: one written after the merge never proves. With
+`ci.nightly` set, start the nightly on the default branch (`gh workflow run factory-nightly.yml -R <repo> --ref
+<default>`) and gate again once it has passed on the tip. With `ci.nightly` empty, the next pull request goes through
+the hand gate, only when `factory gate <P>` passes every rule but rule 1 and rule 1 fails only because the tip does
+not prove. When rule 1's output also says that a job `ci.external` lists is red, or that whether one is red cannot
+be told (a workflow with no finished run on the default branch, a run or a refusal that cannot be read), stop: the
+rule by hand above refuses it too, so get that workflow a finished run on the default branch and gate again. Rule 1
+for that pull request is the rule by hand above. Its records, written by hand, leave a tip that proves.
 
 ## 2. Required checks on the current head
 
@@ -152,9 +241,11 @@ entry is gated by hand). Changed files:
 `gh pr view <P> -R <repo> --json files,changedFiles`, then `.files[].path`. That list holds at most 100 files (gh
 reads no further), so it is complete only when it has `changedFiles` paths. A longer list is read page by page through
 the REST API (`gh api --paginate repos/<repo>/pulls/<P>/files --jq '.[].filename'`, at most 3,000 files, all GitHub
-lists); `factory verify` does that itself with agent-token mode off and refuses when the list cannot be read whole.
-With the mode on, the broker lists at most 100 files, so `factory verify` refuses a longer PR: split it, or gate it by
-hand with the whole list read as above, and its evidence says so.
+lists); with agent-token mode on, the broker's `pr-files` reads the same pages (github-access.md › A PR's changed
+files). `factory verify` does that itself in both modes, with the same checks: it refuses a PR of more than 3,000
+files, a list shorter than `changedFiles`, a path listed twice, a path that is not repository-relative or is over the
+byte bounds (github-access.md says which), and a list that lacks a path the first read gave (the PR changed between
+the reads). A list it refuses never selects the checks: run it again, or split the PR.
 
 **The project's own workflows:** every job listed in `ci.external` is a required check too, on every PR. Its CI state
 is the check whose `workflow` is the entry's `workflow` and whose `name` is the job name, or the job name followed by
@@ -176,6 +267,11 @@ leaves that workflow's file unchanged. The file is the one file directly in `.gi
 no file or two files there have the name, or when one cannot be read, the skip needs evidence by its name like every
 check that did not run, which no entry can give unless it is a check of `factory.yaml`. As for every check, one that
 ran must still have passed, and one Actions refused still needs evidence.
+
+**A deploy recipe's jobs** (its `ci_jobs`, such as a preview and its comment) are jobs of a workflow no list names.
+The gate never reads `ci_jobs` and sets none of them aside: one that ran and failed on the head blocks the merge
+until it is re-run and passes, whatever the evidence, though the release ignores it
+([deploy contract](deploy-contract.md), What each reader does with `recipe.yaml`).
 
 **CI state per check:**
 
@@ -418,10 +514,16 @@ subset, because a wrong "no section" would skip the validator while a wrong "unr
   fence, or a line with HTML markup outside inline code never reads as "no section": the rule fails as unreadable.
 - Raw HTML before the heading makes it unreadable too, except an autolink and an HTML comment closed before the
   heading by `-->`, with no `--!>` inside it (a browser ends a comment there, CommonMark does not), that opens at
-  column 0 or closes on the line it opens on. A comment that opens mid-line and runs on to a
-  later line is refused, and so is one that never closes. After raw HTML or an unpaired backtick, a line that may
-  open or close a code fence or a math block also makes the body unreadable. Where an element ends cannot be proved
-  without an HTML parser, so the gate does not guess.
+  column 0 or closes on the line it opens on. A comment that opens mid-line and runs on to a later line is refused,
+  and so is one that never closes. One that opens mid-line is refused as well when an unpaired (as below) or escaped
+  backtick comes before its `<!--` or its `-->` on its line, or on a line before it: such a backtick may put the
+  marker in inline code and the markup between the markers outside it, so after a closed comment,
+  `` `x` `<!--` <details> `-->` `` shows a live element. Markup inside inline code is not raw HTML when the span's backticks pair on its
+  line with no `|` between them (a table cell ends there), on a line no HTML comment opens or closes on, and with no
+  unpaired or escaped backtick on that line or before it, since such a backtick may open a span that runs across
+  lines: `` `cmd <n>` `` may stand before the heading, `` `cmd <a|b>` `` may not. After raw HTML or an unpaired
+  backtick, a line that may open or close a code fence or a math block also makes the body unreadable. Where an
+  element ends cannot be proved without an HTML parser, so the gate does not guess.
 - The section runs to the next heading. One line that says `none` with a reason in parentheses reads as none; any other
   text reads as a contract; an empty section is unreadable.
 - A `size:S` fix writes `none (size:S fix)` (the ticket template, "None"): the section stays, so the gate reads
@@ -444,8 +546,30 @@ head. By hand, read the same way.
 - No unresolved merge-blocking gate in the latest review (`human=0`).
 - Each acceptance criterion in the PR body is ticked, or its gap has a new issue linked from the PR. "New" means the
   linked issue is open and was created after the PR was opened: an older issue fails even when it names the PR, and
-  the issue's body is not read. A creation time that cannot be read (the issue's, or the PR's) is "cannot tell"
-  (`factory gate` exit 1), never a pass. A criterion left open without a follow-up fails the gate.
+  the linked issue's body is not read (the one exception is the criterion's planned exit ticket, below). A creation
+  time that cannot be read (the issue's, or the PR's) is "cannot tell" (`factory gate` exit 1), never a pass. A
+  criterion left open without a follow-up fails the gate.
+- **A planned exit ticket.** An older issue still counts for an unticked criterion when the plan put the criterion's
+  check there before the PR (how a ticket writes that: `factory-tickets` › 4. Write each body, Acceptance criteria).
+  All of these must hold, and nothing else counts:
+  - an issue the PR closes has the PR's unticked line, word for word (runs of white space count as one space), as a
+    task in its one "Acceptance criteria" list, read as the PR's list is (HTML comments and fenced code are not read);
+    the tick on the issue's own task does not matter;
+  - that line holds exactly one `#`, also counting inline code and look-alike characters, and it starts the one
+    reference, `#N` of this repository, outside inline code. Each of these anywhere on the line means it names no exit
+    ticket: a square bracket (every Markdown link form, reference links included), a URL or `www.`, `owner/repo#N`,
+    `GH-N`, an escaped `\#`, raw HTML, an HTML entity, an invisible character, an unpaired backtick;
+  - that issue's body holds no Markdown link reference definition (`[label]: …`) anywhere;
+  - issue `#N` is open and labelled `agent:human`. Its age does not matter.
+
+  The PR's line is the same text, so it links the same issue. Its reason goes on an indented line under it, which
+  the list reads as the item's explanation: appended to the line, it breaks the match. No new follow-up issue is
+  needed for it.
+
+  The issue body is read as it is at the gate, not as it was when the PR opened, so a link added after the PR opened
+  also counts: whoever can edit it could equally open a new issue, which the rule above accepts. The gate does not
+  read the project's marker for unconfirmed claims: any criterion can be planned so, and factory-tickets plans only
+  those a person checks. Labels that cannot be read are "cannot tell", never a pass.
 
 ## 6. The records, then the merge
 

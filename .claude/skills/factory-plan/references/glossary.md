@@ -39,3 +39,19 @@ language after "Term", in the order of `factory.yaml` › `project.languages`, a
 - **A term the voice file words differently** (it calls the same thing by another name in user-facing copy) is a
   question in the PR, not an edit to either file.
 - **Only resolved terms.** A word the log calls vague but never resolved goes in the PR's questions, not the glossary.
+- **Only from `Term:` rows.** Every entry the PR adds or changes cites the `Term:` decision it came from. A glossary
+  follow-up, a playback or the plan's own text is never a source for a meaning.
+
+## A log with no `Term:` rows
+
+The PR adds no glossary entry from that log, and its trace table says "no `Term:` rows". You never write a meaning in
+your own words to fill the gap. Two cases need more:
+
+- **The log still asks for glossary work**: an approved glossary follow-up names terms or meanings, but no `Term:`
+  row holds them (the terms went into the log as a follow-up only). Stop before the glossary step and offer the user
+  to reopen the log as
+  [factory-grill's log reference](../../factory-grill/references/decision-log.md#changing-a-log-already-marked-done)
+  says: each term becomes a `Term:` decision the user confirms, the log is marked done again and checked, and the
+  glossary then cites those rows. If the user declines, the follow-up is "not carried: no `Term:` rows" in the trace
+  table, and its terms are listed in the PR's questions.
+- **The plan uses a word the glossary lacks** and no log resolves it: a question in the PR, not an entry.

@@ -97,19 +97,27 @@ templates:
   # comment. The deploy tool (wrangler) is not a setting: deploy-tool/lockfile.json pins its version and every
   # package's sha512, and the templates pin that lockfile's sha256, so a new wrangler is a recipe change.
 
-# The production release passes both preview jobs to the gate-chain check as deploy jobs to ignore among a pull
+# The production release passes every preview job to the gate-chain check as deploy jobs to ignore among a pull
 # request's check runs.
 ci_jobs:
   - Preview build (__FACTORY_TARGET__)
   - Preview (__FACTORY_TARGET__)
+  - Preview comment (__FACTORY_TARGET__)
   - Release (__FACTORY_TARGET__)
+  - Release hold (__FACTORY_TARGET__)
+  - Release approval note (__FACTORY_TARGET__)
   - Release approval link (__FACTORY_TARGET__)
   - Release build (__FACTORY_TARGET__)
   - Release deploy (__FACTORY_TARGET__)
+  - Release report (__FACTORY_TARGET__)
   - Release version (__FACTORY_TARGET__)
   - Rollback (__FACTORY_TARGET__)
+  - Rollback hold (__FACTORY_TARGET__)
+  - Rollback report (__FACTORY_TARGET__)
 
 render:
+  # Where factory-init takes each value and block below from, and what an empty or absent file means: README.md,
+  # "Values factory-init writes" (also the Node version file it writes and the production URL question).
   # Value placeholders sit inside single-quoted strings (YAML or GitHub expression); the renderer doubles any `'`.
   values:
     TARGET: { from: 'the target key under deploy' }

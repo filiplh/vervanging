@@ -9,7 +9,7 @@
 #   factory-usage observe-claude-stream                               the same, from Claude Code's stream-json
 #   factory-usage observe-codex                                       the same, from Codex's newest session logs
 #   factory-usage estimate [PROVIDER] [--json]                        one line per provider, for the status
-#   factory-usage may-start PROVIDER [--urgent]                       0 may start, 3 may not, 1 cannot tell
+#   factory-usage may-start PROVIDER [--urgent]                       0 may start (or one refresh start), 3 may not, 1 cannot tell
 #   factory-usage refresh claude --model MODEL                        a stale figure: ask the claude CLI once (hourly)
 #   factory-usage --help                                              the ledger format and the rules
 #

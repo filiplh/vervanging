@@ -13,7 +13,7 @@ release. It needs git and, for --prove and --holds, `gh api`.
 
   factory-release-check check --from <sha or ''> --to <sha> [--migrations '<json globs>']
                               [--repo owner/name --branch <default branch> [--prove] [--holds]
-                               [--ignore-check <name>]... [--remote <name>]] [--target <name>]
+                               [--ignore-check <name>]... [--remote <name>]] [--target <name> [--store]]
       Prints one line per finding, nothing when the release may go out on its own:
         not-gated: <sha7> <why>        the commit cannot be shown to have passed the gate (only with --prove)
         breaking: <sha7> <subject>     a commit in the range marks a breaking change (see text_is_breaking)
@@ -22,6 +22,11 @@ release. It needs git and, for --prove and --holds, `gh api`.
       With --target, one more line, always the last, which is not a finding:
         version: <X.Y.Z> bump=<major|minor|patch|first|none> previous=<X.Y.Z|none> tag=<tag>
       the version a release of --to gets (see VERSIONS below), and the tag that records it on --to.
+      With --store as well (a store target, STORE TARGETS below), the line is instead
+        version: <X.Y.Z> bump=<major|minor|patch|first|none> previous=<X.Y.Z|none> build=<N|none>
+      where build= is the highest build number in the target's tags (none when no tag holds one); the recipe adds the
+      platform's numbers and its reservations to it, and records the version as `factory/<target>/v<X.Y.Z>+<build>`.
+      With --store, a tag of the target whose build part does not parse refuses the run (exit 1), as `builds` does.
       With an empty --from (the live commit is unknown) only the --to commit is checked. Exits 2 when --from is not
       an ancestor of --to, and 3 when the clone is shallow (the range would be cut short). Text from commits, paths
       and comments is printed with control characters escaped, so it can never forge another line. A review carried
@@ -29,9 +34,20 @@ release. It needs git and, for --prove and --holds, `gh api`.
       when they are missing, they are fetched from --remote (default origin) as refs/pull/<number>/head, with `gh`
       as the credential helper.
 
-  factory-release-check version --target <name> --at <sha>
+  factory-release-check version --target <name> --at <sha> [--store]
       The version recorded on that commit (the highest, when it has several), or nothing: a rollback names the
-      version it returns to with it.
+      version it returns to with it. With --store, a store version tag's X.Y.Z counts too.
+
+  factory-release-check builds --target <name>
+      The highest build number in a store target's tags, or nothing when none holds one. A tag of the target whose
+      build part does not parse makes the highest unknown: the run refuses (exit 1) and prints nothing. A store
+      recipe reads it again right before the upload (deploy contract, S5).
+
+  factory-release-check capabilities
+      One line per capability this checker has, exit 0. A store recipe asks the trusted checker (rule 2) this before
+      it builds anything, and uploads only when one line is exactly `store-build-tags`: this checker reads a store
+      target's `+<build>` tags (`check --store`, `version --store`, `builds`). A checker older than this command
+      fails the question (argparse exits 2), and so does any answer without that line: the upload refuses.
 
   factory-release-check notes --from <sha or ''> --to <sha> [--changelog <path>] [--title <text>]
                               [--version <X.Y.Z> [--date <YYYY-MM-DD>]]
@@ -51,6 +67,16 @@ VERSIONS (deploy contract, rules 4 and 5). Every release of a target gets a sema
     released commit: under the factory's own prefix, and per target, so it never clashes with a project's own tags
     (`v1.2.3`, `1.2.3`, `<package>@1.2.3`), and two targets of one project keep their own numbers. Recipes create it
     as a lightweight tag, which `git describe` skips unless asked (--tags).
+
+STORE TARGETS (deploy contract, S5). A store target records each upload as `factory/<target>/v<X.Y.Z>+<build>`. The
+checker reads such tags only when the command says the target is a store target (--store, or the `builds` command):
+it never reads the recipe's manifest, since it runs against a checkout it does not trust. Then:
+  - the X.Y.Z of a store tag is a recorded version like a plain tag's, and both kinds count together (a target's
+    tags may mix them), so the count and `version --at` read every version the target ever had;
+  - its build part is one positive integer (BUILD: no sign, no leading zero, ASCII digits, at most 15 of them). A
+    tag of the target with a `+` in its name that is not exactly a store version tag is no version, and makes the
+    highest build number unknown: `check --store` and `builds` refuse rather than count without it;
+  - without --store, a `+<build>` tag is no version of the target, exactly as before store targets existed.
 
 Two invariants carry every check.
 
@@ -120,6 +146,11 @@ SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")       
 # path component of a git ref, as factory-init names targets).
 FIRST_VERSION = "1.0.0"
 TARGET_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+# A store target's build number (STORE TARGETS above): one positive integer of at most 15 digits, so every reader of
+# it (a shell, JSON, JavaScript's numbers) holds it exactly.
+BUILD = re.compile(r"[1-9][0-9]{0,14}")
+# What `capabilities` answers, one line each: a recipe tests for an exact line (deploy contract, S5).
+CAPABILITIES = ("store-build-tags",)
 
 # Loose patterns: always applied to loose() text, where the only line break is "\n".
 BREAKING_MARK = re.compile(r"[\w)\]]\s*(?:\\?!\s*)+(?:\([^)\n]*\))?\s*:")   # `type!:`, `type(scope)!:`, `type!(scope):`
@@ -577,13 +608,60 @@ def version_tag(target, version):
     return f"factory/{target}/v{version}"
 
 
-def recorded_versions(target, at=None):
-    """Every version recorded for the target (on the commit `at` only, when given), from the tags' names alone: a
-    name that is not exactly a version tag of this target is no version."""
-    shape = re.compile(re.escape("refs/tags/" + version_tag(target, "")) + "(" + SEMVER.pattern + ")")
+def target_tags(target, at=None):
+    """The full ref names of the tags under the target's own prefix (on the commit `at` only, when given)."""
+    prefix = f"refs/tags/factory/{target}/"
     args = ["for-each-ref", "--format=%(refname)"] + ([f"--points-at={at}"] if at else [])
-    names = git(*args, f"refs/tags/factory/{target}/").splitlines()
-    return [m.group(1) for m in map(shape.fullmatch, names) if m]
+    # Git ends each ref with LF and allows no control character in a name, so LF alone separates them: splitlines()
+    # would also split at Unicode line separators a ref name may hold, turning a malformed name into a valid one.
+    return [name for name in git(*args, prefix).split("\n") if name.startswith(prefix)]
+
+
+def tag_shapes(target):
+    """The full ref name of the target's plain version tag, and of its store version tag (STORE TARGETS above).
+    Group 1 of each is the X.Y.Z; the store shape's group `build` is the build number."""
+    prefix = re.escape("refs/tags/" + version_tag(target, ""))
+    return (re.compile(prefix + "(" + SEMVER.pattern + ")"),
+            re.compile(prefix + "(" + SEMVER.pattern + r")\+(?P<build>" + BUILD.pattern + ")"))
+
+
+def recorded_versions(target, at=None, store=False):
+    """Every version recorded for the target (on the commit `at` only, when given), from the tags' names alone: a
+    name that is not exactly a version tag of this target is no version. A store version tag is one only for a store
+    target (`store`), and then both kinds count."""
+    shapes = tag_shapes(target)[:2 if store else 1]
+    found = []
+    for name in target_tags(target, at):
+        match = next(filter(None, (shape.fullmatch(name) for shape in shapes)), None)
+        if match:
+            found.append(match.group(1))
+    return found
+
+
+def recorded_builds(target):
+    """(the highest build number in a store target's tags or None, the tags that hold a build part that does not
+    parse). Every tag of the target with a `+` in its name must be exactly a store version tag (STORE TARGETS)."""
+    store = tag_shapes(target)[1]
+    prefix = f"refs/tags/factory/{target}/"
+    builds, bad = [], []
+    for name in target_tags(target):
+        match = store.fullmatch(name)
+        if match:
+            builds.append(int(match.group("build")))       # BUILD: ASCII digits only, at most 15 of them
+        elif "+" in name[len(prefix):]:
+            bad.append(name[len("refs/tags/"):])
+    return max(builds, default=None), bad
+
+
+def highest_build(target):
+    """The highest build number in a store target's tags, or None when none holds one. Refuses (exits 1) when a tag
+    of the target holds a build part that does not parse: the highest is then unknown (deploy contract, S5)."""
+    found, bad = recorded_builds(target)
+    if bad:
+        sys.exit(f"factory-release-check: {len(bad)} tag(s) of {target} hold a build part that does not parse (one "
+                 f"positive integer, no leading zero, at most 15 digits), such as {escape(bad[0])!r}, so the highest "
+                 f"build number is unknown")
+    return found
 
 
 def highest(versions):
@@ -597,10 +675,11 @@ def next_version(previous, bump):
             "none": previous}[bump]
 
 
-def release_version(view, target, breaking):
+def release_version(view, target, breaking, store=False):
     """(version, bump, previous) of a release of the Range `view`, given whether the same run printed a breaking:
-    finding. The bump reads the same normalised messages as the breaking check (VERSIONS above)."""
-    previous = highest(recorded_versions(target))
+    finding. The bump reads the same normalised messages as the breaking check (VERSIONS above); a store target
+    (`store`) counts its store version tags too."""
+    previous = highest(recorded_versions(target, store=store))
     if previous is None:
         return FIRST_VERSION, "first", None
     if breaking or not view.start:
@@ -1170,6 +1249,8 @@ def holds(sources):
 def check(args):
     """Prints the findings of the range, then, with --target, its version line (built from the same findings)."""
     require_full_history()
+    if args.store and not args.target:
+        sys.exit("factory-release-check: --store needs --target")
     if args.target:
         target_name(args.target)
     end = resolve(args.end)
@@ -1180,11 +1261,17 @@ def check(args):
         print(f"factory-release-check: {escape(args.start)!r} is not a commit before {end}; the range is unknown",
               file=sys.stderr)
         sys.exit(2)
+    build = highest_build(args.target) if args.store else None     # refuses before any finding when unknown
     view = Range(start, end)
     breaking = findings(view, args)
     if args.target:
-        version, bump, previous = release_version(view, args.target, breaking)
-        print(f"version: {version} bump={bump} previous={previous or 'none'} tag={version_tag(args.target, version)}")
+        version, bump, previous = release_version(view, args.target, breaking, args.store)
+        if args.store:
+            print(f"version: {version} bump={bump} previous={previous or 'none'} "
+                  f"build={'none' if build is None else build}")
+        else:
+            print(f"version: {version} bump={bump} previous={previous or 'none'} "
+                  f"tag={version_tag(args.target, version)}")
 
 
 def findings(view, args):
@@ -1273,9 +1360,22 @@ def version(args):
     """The version recorded on one commit, or nothing (VERSIONS above)."""
     target = target_name(args.target)
     at = resolve(args.at)
-    found = highest(recorded_versions(target, at)) if at else None
+    found = highest(recorded_versions(target, at, store=args.store)) if at else None
     if found:
         print(found)
+
+
+def builds(args):
+    """The highest build number in a store target's tags, or nothing (STORE TARGETS above)."""
+    found = highest_build(target_name(args.target))
+    if found is not None:
+        print(found)
+
+
+def capabilities(args):
+    """What this checker can do, one line each, so a recipe can ask the trusted copy before it builds (S5)."""
+    for name in CAPABILITIES:
+        print(name)
 
 
 def main(argv=None):
@@ -1294,11 +1394,18 @@ def main(argv=None):
     p_check.add_argument("--ignore-check", action="append", default=[])
     p_check.add_argument("--remote", default="origin")
     p_check.add_argument("--target", default="")
+    p_check.add_argument("--store", action="store_true")
     p_check.set_defaults(func=check)
     p_version = sub.add_parser("version")
     p_version.add_argument("--target", required=True)
     p_version.add_argument("--at", required=True)
+    p_version.add_argument("--store", action="store_true")
     p_version.set_defaults(func=version)
+    p_builds = sub.add_parser("builds")
+    p_builds.add_argument("--target", required=True)
+    p_builds.set_defaults(func=builds)
+    p_capabilities = sub.add_parser("capabilities")
+    p_capabilities.set_defaults(func=capabilities)
     p_notes = sub.add_parser("notes")
     p_notes.add_argument("--from", dest="start", default="")
     p_notes.add_argument("--to", dest="end", required=True)

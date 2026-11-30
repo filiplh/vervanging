@@ -165,6 +165,17 @@ Before creation, the list shows blockers as list references (`T3`); the real num
 **Acceptance criteria.** What a reviewer checks: behaviours, the tests that must exist, the documents that must say
 something. One per line, each checkable.
 
+**A criterion a person checks, and its exit ticket.** When a criterion carries the unconfirmed marker because only a
+person can check it, and an `agent:human` ticket that already has a number holds that check (a person's exit ticket
+from an earlier run, a work-for-a-person ticket created before this one), name that ticket on the criterion's own
+line, as its only `#` and with nothing else that names or links an issue (no square brackets, no URL):
+`- [ ] <marker> <criterion>, checked in #<N>`. Such a body holds no Markdown link reference definition. The builder
+then copies the line word for word into the PR, unticked, with the reason on an indented line under it, and the merge
+gate takes `#<N>` as the criterion's planned exit ticket, though it is older than the PR. The exact conditions are in
+[merge-gate.md › 5. Human gates and acceptance](../../../.factory/reference/merge-gate.md#5-human-gates-and-acceptance)
+(A planned exit ticket). A ticket created later than this one (the phase's exit ticket, which its tickets block) has
+no number yet: leave the line without one, and the PR links a new issue for the gap instead.
+
 **The contract section.** Testable assertions, as the template sets them out: one per line item, a stable ID
 (`C1`, `C2`, …), a surface, then given, when, then, observable from outside, with exact values, one behaviour each,
 the edges too (empty, invalid, unauthorised input, and the state where nothing exists yet, where those can happen),
@@ -174,10 +185,16 @@ safe to run, no secrets. Pick the surface the project can serve:
   leaves those assertions unchecked, so write them as `command` assertions where the behaviour shows on a command,
   or as criteria with the unconfirmed marker when only a person can see it.
 - `command` gives the exact command, run from the repo root, and its exit status, output or the file it writes.
+- `simulator` is for a screen of an app built with Xcode, on throw-away simulator devices the validator creates and
+  deletes. It needs the ui pack with its `Simulator devices for ui:` and `Simulator build for ui:` lines (a build line
+  the validator can read, which `factory doctor`'s `xcode` check confirms). Its "when" is that the app opens, or
+  opens a link the assertion gives; its "then" is what a screenshot shows. The validator cannot tap, type or read the
+  accessibility tree, so give a screen a link to reach it, or leave a taps-only screen or an accessibility criterion
+  to the row below.
 
-Every acceptance criterion a user or client can observe has at least one assertion. An assertion the validator could
-not observe from outside (a function, a table, a log line only developers read) is not an assertion: make it a
-criterion.
+Every acceptance criterion a user or client can observe has at least one assertion, except a screen on a platform the
+validator has no surface for (the row for it below). An assertion the validator could not observe from outside (a
+function, a table, a log line only developers read) is not an assertion: make it a criterion.
 
 **When the section says `none (<reason>)`.** Only in these cases, with the reason written as given:
 
@@ -189,7 +206,29 @@ criterion.
 | CI, build or tooling configuration that changes nothing the app does or prints | `none (CI or tooling only: <what>)` |
 | a spike, whose result is a written finding | `none (spike: the result is a write-up)` |
 | an epic | `none (an epic: its child tickets carry the assertions)` |
+| a change whose only observable behaviour is a screen the validator has no surface for (see below) | `none (no validator surface: <the platform>; checked by <what checks it instead>)` |
 | work for a person (`agent:human`) | `none (work for a person: <what they do>)` |
+
+**The row for a platform with no validator surface** is narrow. The validator drives screens through a browser on
+`commands.serve` and, for an app built with Xcode, through `simulator`, so a platform it cannot reach (an Android app,
+say) has no assertion it could run.
+The row holds only while the ticket has no behaviour the validator can check:
+
+- Name in the reason what checks the screens instead: the builder's UI tests (each screen criterion names the test
+  that shows it), the reviewer's screen evidence, and the person at the exit test. A reason that leaves any of
+  them out is not the row.
+- The screen behaviours stay acceptance criteria. Anything else on the same ticket that the validator can observe (a
+  command, an API, logic shared with a surface it can reach) still gets assertions as above, and then the section is
+  not `none`. On such a mixed ticket the screen criteria still get no `ui` assertion, which the validator could not
+  run: each names the UI test that shows it, and the section holds the assertions for the rest.
+- It lasts until the validator has a surface for that platform. From then on the screens get assertions on that
+  surface, and the row no longer applies to a ticket for it.
+- **Screens of an app built with Xcode have one now: `simulator`.** Stop using the row for them, with two narrow
+  exceptions the validator still cannot check: a screen reached only by taps (when the app has no link to it) and a
+  criterion about the accessibility tree (what a screen reader says, a trait). Name the exception in the reason:
+  `none (no validator surface: <the platform>, <reached only by taps | accessibility tree>; checked by …)`. A screen
+  with a link gets a `simulator` assertion, and so does any screen the app opens on. The row still holds in full for
+  a platform with no surface at all (an Android emulator, a real device only).
 
 Never for any other reason: not "small", not "hard to test", not "covered by unit tests". A configuration change a
 user meets (a default, a limit, a flag that changes behaviour) and any fix whose result a user or client can see, other

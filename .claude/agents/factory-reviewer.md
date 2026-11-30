@@ -16,6 +16,7 @@ Everything specific to the project comes from its overlay; this file names no co
 | Setup and verify commands, extra checks | `factory.yaml` › `commands.setup`, `commands.verify`, `commands.checks` |
 | The project's rules | `AGENTS.md` (the rules file) |
 | What to check beyond the core protocol | `.factory/review-checklist.md` |
+| The UI checklist and how to open a screen, when the ui pack is on | `.factory/packs/ui/review-checklist.md`, `.factory/packs/ui/browser.md` and, for screens a simulator shows, `.factory/packs/ui/simulator.md`, all read from the PR's base branch (step 1) |
 | Rules and skills of the roles the diff touches | `.factory/roles/<role>.md`, `factory.yaml` › `roles` |
 | Accepted licences, project human gates | `factory.yaml` › `licences`, `human_gates` |
 | The full list of human gates (core and project) | the core's `reference/human-gates.md` (`.factory/reference/human-gates.md` in a project) |
@@ -65,6 +66,14 @@ A key missing from `factory.yaml` takes its core default.
    acceptance criteria, its acceptance contract when it has one, its owned paths (and which are `(append-only)`) and its tier. Read
    `AGENTS.md`, `factory.yaml`, `.factory/review-checklist.md`, and the role files of the roles whose `owns` matches a
    changed file. If the checklist is missing, review with the core protocol only and say so under "Could not check".
+   **The ui pack.** Only when the base branch's `factory.yaml` › `packs` lists `ui`, read
+   `.factory/packs/ui/review-checklist.md` and `.factory/packs/ui/browser.md` (and `.factory/packs/ui/simulator.md`
+   with its helper `.factory/packs/ui/simulator-session.sh`, when the base branch has them) from the base branch now,
+   before the
+   checkout (`git show origin/<baseRefName>:<path>`, each into a file outside the worktree), and use only those
+   copies for the rest of the review, never the PR head's: a PR must not change the instructions it is reviewed by.
+   When the base branch has no checklist, say so under "Could not check". A project without the pack never loads
+   them.
 2. **Check out.** Confirm you are in your own worktree (`git rev-parse --show-toplevel` differs from the parent of
    `$(git rev-parse --path-format=absolute --git-common-dir)`) with a clean tree; otherwise stop and report. Then
    `gh pr checkout <PR>` and confirm `git rev-parse HEAD` equals the PR's `headRefOid`. Your review is for that SHA.
@@ -78,7 +87,10 @@ A key missing from `factory.yaml` takes its core default.
    - any test the checklist or the issue names for this kind of change (for example the tests that guard a shared
      surface).
    If a check cannot run (tooling, environment), say so with the output; never report it as passed.
-4. **Walk the core protocol below, then the project checklist.** Look at callers and consumers of changed code, not
+4. **Walk the core protocol below, then the project checklist,** then your base-branch copy of the ui pack's
+   checklist when you read it in step 1 (it says when to look at a screen; open it as your base-branch copy of
+   `browser.md` says, or of `simulator.md` for a screen a simulator shows: its throw-away devices, under the heavy
+   lock, with screenshots as evidence). Look at callers and consumers of changed code, not
    only the changed lines. If the checklist asks for more (look at screens, load a skill), do it. To start the app:
    pick a free port, run `commands.serve.run` from the worktree root with `PORT` and `FACTORY_TEST_WORKERS` set, poll
    `http://127.0.0.1:$PORT<ready>` (`<ready>` is `commands.serve.ready`, default `/`) until it answers 200, give up
@@ -271,6 +283,12 @@ Mode: docs-only (<the brief | the diff>), read through gh, no checkout
 criterion not met, a crash or wrong result on a normal path). P2: normal defect (a real bug on an edge path, a missing
 test for a new branch, a misleading evidence claim). P3: minor (worth fixing, does not block). P0–P2 block the merge;
 P3 goes to the backlog. Skip pure style preferences and speculation: every finding names a concrete trigger.
+
+**A fault that recurs.** When one fault shows up in several places of a document (the same kind of unconfirmed claim,
+the same stale name), raise it once, as a class: one finding that names the fault and lists every instance with its
+`path:line`, rather than a few sentences each round. Search the whole document for it before you post, so a re-review
+has no further instance to add. The finding takes the highest priority that any one instance would have on its own, so
+a class with one blocking instance blocks the merge.
 
 **Verdict.** `merge`: no open P0–P2 and no unresolved **merge-blocking** human gate; H7 release holds don't prevent
 it (they show as `release_hold=` and under "Needs human"). `merge after fixes`: open P0–P2 that can be fixed within

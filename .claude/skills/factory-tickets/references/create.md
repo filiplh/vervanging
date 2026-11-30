@@ -26,13 +26,25 @@ one is fixed before anyone sees the list.
    tr -d '*_~`\\[]' < "<body file>" | tr -cs 'A-Za-z' ' ' | tr 'A-Z' 'a-z' | grep -oE 'acceptance ?contract' | wc -l
    ```
 
-   The gate is stricter still (HTML entities, look-alike letters, raw HTML before the heading), so write the body in
-   plain text: no HTML other than the key comment on the last line.
-3. **The heading is the template's, alone on its line at column 0**, followed by assertions or by exactly one line
+   The gate is stricter still (HTML entities, look-alike letters), so write the body in plain text: no HTML other than
+   the key comment on the last line.
+3. **No raw HTML before the contract section's heading.** The merge gate reads a contract after raw HTML as unreadable
+   and fails rule 4; [merge-gate.md › 4](../../../../.factory/reference/merge-gate.md#4-the-validator) ("What the rule
+   reads") says what counts, and which inline code hides a placeholder such as `<n>`. This follows that rule, a little
+   stricter: it refuses every HTML comment, every `&` before a letter or `#` (an entity, even without its `;`), every
+   autolink but a plain `<http://…>` or `<https://…>` one, and markup in a double-backtick span. It must print
+   nothing; reword each line it prints:
+
+   ```sh
+   LC_ALL=C awk '/^## Acceptance contract[ \t\r]*$/ { exit }
+     { s = $0; gsub(/`[^`|]+`/, "", s); if (index(s, "`") || index($0, "\\`")) odd = 1; if (odd) s = $0
+       gsub(/<https?:\/\/[!-;=?-~]*>/, "", s); if (s ~ /<[A-Za-z\/!?]|&[#A-Za-z]/) print NR ": " $0 }' "<body file>"
+   ```
+4. **The heading is the template's, alone on its line at column 0**, followed by assertions or by exactly one line
    `none (<reason>)` from SKILL.md § 4's table, and then the "Owned paths" heading.
-4. **Owned paths**: the heading is spelled as the template spells it; the section holds the paths as inline code, one
+5. **Owned paths**: the heading is spelled as the template spells it; the section holds the paths as inline code, one
    list item each; the "Plan:" line after it holds no inline code.
-5. **The key** is the last line, `<!-- factory:ticket <key> -->`, with a key that holds no space, `--` or `>`, and no
+6. **The key** is the last line, `<!-- factory:ticket <key> -->`, with a key that holds no space, `--` or `>`, and no
    other ticket in the list or on the board has the same key.
 
 ## Find existing tickets

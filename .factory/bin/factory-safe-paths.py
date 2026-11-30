@@ -5,7 +5,10 @@ The rule: every folder and file of the state must be a real folder or a regular 
 file), owned by you, and writable by nobody else (no group or other write bit). Each is opened below the one before by
 descriptor (O_NOFOLLOW, relative to the parent's descriptor) and checked on the open descriptor, so a swap between the
 check and the use cannot redirect a read or a write. HOME itself is trusted as your home. Missing folders and files
-are created that way (0700 and 0600).
+are created that way (0700 and 0600). Several processes may create the same folder or file at once: a file is created
+only with O_EXCL and, when it exists, opened without O_CREAT, because a plain O_CREAT open can fail with ENOENT on
+macOS while another process is creating the same file; a lookup that lands mid-creation is tried again (a bounded
+number of times).
 
     open_home()                                     HOME, as a folder descriptor
     open_at(parent, name, where, folder, create,    name below the parent descriptor, checked; None when missing
@@ -57,28 +60,39 @@ def open_home(what="the machine state (~/.factory)"):
         raise Unsafe("cannot open HOME (%s)" % e.__class__.__name__)
 
 
+CREATE_TRIES = 100     # lookups of a name another process is creating at the same moment, before "cannot create"
+
+
 def open_at(parent, name, where, folder, create, write=False, exclusive=False):
-    """Open name below the parent descriptor without following a link; None when missing and not created."""
+    """Open name below the parent descriptor without following a link; None when missing and not created. A file is
+    created only with O_EXCL; when it exists (and not exclusive) it is opened without O_CREAT. A lookup that finds
+    the name missing while creating is tried again, CREATE_TRIES times in all. Both ways get the same no-follow open
+    and the same checks."""
     base = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
     if folder:
         flags = base | os.O_RDONLY | os.O_DIRECTORY
     else:
-        flags = base | ((os.O_RDWR | os.O_APPEND) if write else os.O_RDONLY) | (os.O_CREAT if create else 0)
-        flags |= os.O_EXCL if create and exclusive else 0
-    for attempt in (1, 2):
+        flags = base | ((os.O_RDWR | os.O_APPEND) if write else os.O_RDONLY)
+    for _ in range(CREATE_TRIES):
         try:
-            fd = os.open(name, flags, 0o600, dir_fd=parent)
+            if create and not folder:
+                try:
+                    fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+                    break
+                except FileExistsError:
+                    if exclusive:
+                        raise
+            fd = os.open(name, flags, dir_fd=parent)
             break
         except FileNotFoundError:
             if not create:
                 return None
-            if folder and attempt == 1:
+            if folder:
                 try:
                     os.mkdir(name, 0o700, dir_fd=parent)
                 except FileExistsError:
                     pass
-                continue
-            raise Unsafe("cannot create %s" % where)
+            # Missing, or still being created by another process: look again.
         except FileExistsError:
             if exclusive:
                 raise
@@ -92,6 +106,8 @@ def open_at(parent, name, where, folder, create, write=False, exclusive=False):
                     link = e.errno != errno.ENOTDIR
                 raise unsafe(where, "a symbolic link" if link else "not a folder", folder)
             raise Unsafe("cannot open %s (%s)" % (where, e.__class__.__name__))
+    else:
+        raise Unsafe("cannot create %s" % where)
     try:
         check_fd(fd, where, folder)
     except BaseException:

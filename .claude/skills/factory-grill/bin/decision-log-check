@@ -1,0 +1,15 @@
+#!/bin/sh
+# Checks grill decision logs against the format in ../references/decision-log.md: every line under the format's
+# grammar, the header, the sections and their order, every table cell, D, A and P ids with no gap or duplicate, and,
+# on a log marked done, no open question left.
+# factory-grill runs it after updating a log and before marking it done; factory-plan runs it before reading a log.
+#
+#   sh decision-log-check <log>...
+#
+# Exit 0: every log passes. 1: a log has a problem; each one is printed on its own line, naming the gap. 2: a log
+# cannot be read or has a line the format's grammar does not allow (each such line is named), or no log was given.
+# Needs only Python 3, which the factory already requires; reads, never writes.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd -P)
+command -v python3 > /dev/null 2>&1 || { echo "decision-log-check: python3 is not on PATH" >&2; exit 2; }
+exec python3 -I "$here/decision_log_check.py" "$@"

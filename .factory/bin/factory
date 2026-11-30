@@ -13,6 +13,11 @@
 # This script prints only its fixed messages; every other line comes from the tool it runs.
 set -u
 unset CDPATH
+# deploy takes no tool from the caller's PATH: its python3 (and the dirname below) come from the system's own folders,
+# and the macOS python3 shim is not pointed at another developer folder. Other subcommands keep the caller's PATH.
+case ${1-} in
+  deploy) PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; unset DEVELOPER_DIR ;;
+esac
 here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || { echo "factory: cannot find its own folder" >&2; exit 1; }
 
 needs_python() {
@@ -45,7 +50,13 @@ Board:
 EOF
   needs_python
   [ -f "$here/factory.py" ] || { echo "factory: factory.py is missing next to factory; restore the core files with factory update" >&2; exit 1; }
-  python3 -I -B "$here/factory.py" help
+  python3 -I -B "$here/factory.py" help || return
+  cat << 'EOF'
+
+Progress: a command that takes a while prints short "factory: ..." lines on stderr while it works, when stderr is a
+terminal (not for agents, CI or pipes). FACTORY_PROGRESS=1 turns them on and FACTORY_PROGRESS=0 turns them off,
+whatever stderr is. stdout never changes with them, so --json, --quiet and piped output stay the same.
+EOF
 }
 
 [ $# -gt 0 ] || { help; exit; }
@@ -53,7 +64,15 @@ sub=$1
 shift
 case $sub in
   doctor | gc | pause | settings | update | install | metrics) tool "$sub"; exec sh "$here/factory-$sub" "$@" ;;
-  release-check) tool "$sub"; needs_python; exec python3 "$here/factory-$sub" "$@" ;;
+  release-check)
+    tool "$sub"; needs_python
+    # The checker loads nothing beside it (it also runs as an isolated copy read from git), so its one progress line
+    # is printed here, before it starts (factory-progress.sh: on for a terminal; FACTORY_PROGRESS=1/0 forces it).
+    case " $* " in *" -h "* | *" --help "*) ;; *)
+      if [ -f "$here/factory-progress.sh" ]; then . "$here/factory-progress.sh"
+        progress_step "running the release checks on the range (git, and GitHub with --prove or --holds)"; fi ;;
+    esac
+    exec python3 "$here/factory-$sub" "$@" ;;
   help | -h | --help) [ $# -eq 0 ] || { echo "factory: help takes no arguments" >&2; exit 64; }; help; exit ;;
   -*) echo "factory: unknown option (not shown); run factory help" >&2; exit 64 ;;
   *)

@@ -56,6 +56,10 @@ FRESH_MINUTES=5
 usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; }
 die() { echo "factory-pause: $*" >&2; exit 1; }
 
+# Progress lines on stderr (factory-progress.sh next to this file: on for a terminal; FACTORY_PROGRESS=1/0 forces them).
+here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || here=.
+if [ -f "$here/factory-progress.sh" ]; then . "$here/factory-progress.sh"; else progress_step() { :; }; progress_count() { :; }; fi
+
 cmd=status repo='' quiet='' from=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -232,6 +236,16 @@ fi
 # gh with the repository, when one was given.
 ghr() { if [ -n "$repo" ]; then gh "$@" -R "$repo"; else gh "$@"; fi; }
 
+# link: the status issue's full link, for the line that says what changed (#n when it cannot be told).
+link() {
+  case $repo in
+    */*) l="https://github.com/$repo/issues/$n" ;;
+    *) l=$(ghr issue view "$n" --json url --jq .url 2> /dev/null < /dev/null) || l='' ;;
+  esac
+  printf '%s\n' "$l" | grep -qxE 'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*' || l="#$n"
+  printf '%s\n' "$l"
+}
+
 lookup() {
   out=$(ghr issue list --label "$STATUS" --state open --limit 2 --json number,labels \
     --jq ".[] | \"\\(.number) \\(any(.labels[]; .name == \"$PAUSED\"))\"") || {
@@ -242,13 +256,16 @@ cannot tell which repository to read. Run factory-pause inside the project's che
   judge "$out" gh
 }
 
+[ "$cmd" = status ] || progress_step "reading the status issue"   # status stays silent: callers read its stderr
 lookup
 
 [ "$cmd" != status ] || report
 
 if [ "$cmd" = on ]; then
+  progress_step "adding $PAUSED to the status issue"
   ghr issue edit "$n" --add-label "$PAUSED" > /dev/null || die "could not add $PAUSED to #$n (does the label exist?)"
 else
+  progress_step "removing $PAUSED from the status issue"
   ghr issue edit "$n" --remove-label "$PAUSED" > /dev/null || die "could not remove $PAUSED from #$n"
 fi
 
@@ -257,7 +274,7 @@ was=$n
 lookup
 [ "$n" = "$was" ] || die "the status issue changed from #$was to #$n during the change; check it on GitHub"
 case "$cmd $p" in
-  "on true") echo "paused ($PAUSED on #$n)" ;;
-  "off false") echo "not paused (status issue #$n)" ;;
+  "on true") echo "paused ($PAUSED on #$n): added $PAUSED to the Factory status issue: $(link)" ;;
+  "off false") echo "not paused (status issue #$n): removed $PAUSED from the Factory status issue: $(link)" ;;
   *) die "#$n does not show the expected state after the change; check it on GitHub" ;;
 esac

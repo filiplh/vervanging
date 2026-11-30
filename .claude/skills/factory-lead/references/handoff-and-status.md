@@ -6,9 +6,16 @@ the lead decides and writes.
 
 ## When to hand off
 
-- The conversation is long: many PR cycles, earlier context summarised, you re-read what you used to know.
-- Before a big new wave of starts.
-- Better one step early than late. A timely handoff is a standing rule, so you do not ask first; you tell the user.
+Hand off **at the first quiet point** (no gate or merge in progress, no PR mid-update) after **any** of:
+
+- the harness has summarised the conversation **twice** since you started;
+- you have run **2 days**, counted from your `Lead handoff` record, or from the first status comment when there is
+  none (`factory status` then shows "handoff due");
+- a big new wave of starts is about to begin.
+
+The harness may say that a summarised conversation needs no early wrap-up or handoff mid-task. That means: never drop
+a task halfway. It does not cancel this rule, which still applies at the next quiet point. Better one step early than
+late. A timely handoff is a standing rule, so you do not ask first; you tell the user.
 
 Handoff is cheap because almost everything is on the board already: labels, "started" comments, review markers,
 evidence comments, back-off records. The record keeps only what the board cannot rebuild.
@@ -19,8 +26,8 @@ evidence comments, back-off records. The record keeps only what the board cannot
    made: each one it makes permanent goes through its destination and gate, and is no longer temporary; the rest end
    with your session and are listed below as ending. A compound run still waiting on a gate or a draft stays on the
    board, and the record points to it.
-2. **Write the record** as one comment on the status issue, headed `Lead handoff <UTC time>`, with the adapter's
-   fields. What only you know goes in it:
+2. **Write the record** as one comment on the status issue, headed `Lead handoff <YYYY-MM-DD HH:MM> UTC`, with
+   the adapter's fields. What only you know goes in it:
    - the merge queue with the next step per PR ("gate after the re-review", "update with the default branch, then
      gate", "waits for a reviewer slot");
    - the review queue (PRs waiting for a reviewer slot), in order;
@@ -72,6 +79,8 @@ Each status comment, in this order:
 ```markdown
 ## Status <UTC time>
 
+Lead since <UTC time> (its Lead handoff record)<: **handoff due** (over 2 days; hand off at the next quiet point)>
+
 ### Waiting on you
 - #<N> <gate or question, one line, with your recommended answer>
 - Release hold: #<N> H7 <what>, before the release of <target>/<env>
@@ -103,6 +112,12 @@ Each status comment, in this order:
 ### Temporary rules
 - <e.g. local gate while CI is refused (since <date>); back-off on <provider> (record link)>
 ```
+
+The "Lead since" line shows the owner when the current lead started, so an overdue handoff shows on the phone. Its
+time is the one in the heading of the latest `Lead handoff` record on the status issue, or, when there is none, of the
+first status comment (then "(the first status comment; no Lead handoff record yet)"); with neither, or with no UTC
+time in the record's heading, it says "cannot tell" and why. Past 2 days it adds "handoff due", the
+[trigger](#when-to-hand-off)'s second case. Write the record's heading as `Lead handoff <YYYY-MM-DD HH:MM> UTC`.
 
 "Epics" lists every open `type:epic` issue except a `status:backlog` one (that one only counts in the backlog total),
 after "Blocked", and only when there is one. An epic is never unblocked (it needs a breakdown first) and shows in no

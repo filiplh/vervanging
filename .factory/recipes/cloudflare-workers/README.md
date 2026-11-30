@@ -63,6 +63,67 @@ config and the build's assets, each at its own path, and nothing else. So relati
 those two things, and a `.env` file in the repo is not read during a deploy: the account and the token come from the
 workflow's secrets.
 
+## Values factory-init writes
+
+factory-init writes one file per value in `deploy/<target>/values/` (the core's `factory-init` values reference,
+"Deploy targets and packs"). Each one comes from the source below, so nothing is guessed. "Empty" means a file with
+no text in it; "leave it out" means no file.
+
+| Value | Where it comes from | Empty or left out |
+| --- | --- | --- |
+| `TARGET` | the target's key under `deploy` | filled in by the installer |
+| `WORKER` | `with.worker`: the Worker's `name` in the Wrangler config, confirmed by the person | required |
+| `BUILD` | `with.build`: the stack's build command for what wrangler uploads (the Node manifest's `build` script, for example) | empty: wrangler bundles the Worker on its own |
+| `CONFIG` | `with.config`: the Wrangler config's path when it is not in the repo root | empty: wrangler's own lookup in the repo root |
+| `SMOKE` | `with.smoke`, as one line of JSON (`["/", "/health"]`) | write `["/"]` |
+| `MIGRATIONS` | `with.migrations`, as one line of JSON: the migrations folder in the Wrangler config (`migrations_dir` of a D1 binding, or `migrations/` when a D1 binding has none) and the client-side files the settings table's `migrations` row names, when the repo has them | write `[]` |
+| `CHANGELOG` | `with.changelog`: the repo's changelog file, when it has one | empty: the notes list the merged pull requests |
+| `NODE_VERSION_FILE` | `with.node_version_file`: the file that already pins the repo's Node version (`.nvmrc`, `.node-version`), or the one init writes ([The Node version file](#the-node-version-file)) | empty: the runner's Node, which may be older than the pinned wrangler needs |
+| `ROLLBACK_ON_FAILURE` | `with.rollback_on_failure`, as `true` or `false` | write `true` |
+| `SETUP` | `commands.setup` | filled in by the installer |
+| `URL` | `environments.production.url`: a question for the owner ([The production URL](#the-production-url)) | required when the target has `production` |
+| `APPROVE` | `environments.production.approve` | write `first` |
+| `PREVIEW_LABEL` | `environments.preview.when`, the part after `pr-label:` (also in the root `PREVIEW_LABELS`, unless it is `preview`) | leave it out when the target has no `preview`: only the preview workflow uses it, and it is not rendered |
+| `DEFAULT_BRANCH` | the repo's default branch, read from GitHub (`gh repo view --json defaultBranchRef`) | always written: the `merge` and `nightly` triggers and the manifest's `actions` use it |
+| `CI_WORKFLOW` | the `name:` of the core's nightly workflow, `Factory nightly` (the workflow that runs `ci.nightly`) | always written; only the `nightly` trigger uses it, and with no `ci.nightly` that trigger is not valid |
+| `RECIPE_DIR` | fixed | filled in by the installer |
+| `TRIGGER.block` | `render.blocks.TRIGGER` in [`recipe.yaml`](recipe.yaml), the entry for `environments.production.when` (`manual` when unset), with `DEFAULT_BRANCH` and `CI_WORKFLOW` already written in, every `'` in them doubled: the installer copies a block as it is and fills nothing inside it | `manual`: an empty file, so the workflow runs only when started by hand |
+| `PR_PATHS.block` | the same block the core CI takes from `ci.skip_paths`; the root values folder's `PR_PATHS.block` serves every target | left out: every pull request with the preview label runs the preview |
+
+### The Node version file
+
+The pinned wrangler bundles the Worker in the build job, which needs **Node 22.12 or later**. When the target has a
+`preview` or `production` environment:
+
+- The repo already pins Node in a file `actions/setup-node` reads (`.nvmrc`, `.node-version`): that file is
+  `with.node_version_file`. When it pins a version below 22.12, ask the person whether to raise it; never change it
+  unasked, since the rest of the stack reads it too.
+- No such file: set `with.node_version_file: .node-version` and write `.node-version` at the repo root holding one
+  line, `22.12.0`, unless the person asks for another version (22.12 or later). Name the file in the install PR,
+  among the files written outside the core.
+- `with.node_version_file` names a file that does not exist: write it as above and name it in the PR, or ask.
+
+Never leave it out without saying so: an empty `NODE_VERSION_FILE` uses the runner's Node, and the PR then says so.
+
+### The production URL
+
+`url` is required for `production` (the smoke check calls it) and ends up in the rendered workflows, in the repo. A
+`workers.dev` address (`https://<worker>.<account subdomain>.workers.dev`) shows the Cloudflare account's subdomain,
+often the owner's name. Before writing a production URL, read the repo's visibility
+(`gh repo view --json visibility`) and ask the owner, as its own question and with no recommended answer, which of
+these to use. In a public repo, say that the URL is published with it; in a private one, that it stays in the git
+history if the repo is ever made public.
+
+- **a custom domain** on a zone the account holds (`https://app.example.com`), which shows no account name; the
+  Worker then needs a route or custom domain in the Wrangler config, and setting it up is a step for the owner;
+- **the `workers.dev` address**, knowing it shows the account's subdomain;
+- **a placeholder until they decide**: `https://example.invalid` with `when: manual`. Nothing deploys on its own,
+  and the first release holds for approval anyway; the PR lists the URL as open and says not to approve the first
+  release until `url` is set.
+
+The owner decides; an agent never picks one for them, and "go" on another question does not answer this one. Until
+they answer, write the placeholder.
+
 ## What gets installed
 
 `factory-init` renders these from [`templates/`](templates/), filling in the target's settings, and re-renders them
@@ -95,7 +156,6 @@ The scripts need only what GitHub's Ubuntu runners have: bash, curl, jq, git, py
 | `wrangler-config.py` | Reads the Wrangler config (JSON, JSONC or TOML) for the config path, the entry's name and the assets directory. Where the secrets are (`check`), it refuses a custom build, a redirected config, Workers Sites, containers, and an assets directory that could sit beside the config or inside `.git`, `.github`, `.factory`, `.wrangler` or `node_modules`. |
 | `artefact.py` | `pack` (build job): the bundle, the assets and a manifest of target, commit and run in one tar. `unpack` (deploy job): checks the digest and the manifest, reads every member first (plain files and folders under `worker/` and `assets/` only, no links, no `..`), writes them outside the checkout, then builds the release tree: a copy of the checked config, made before any artefact byte is written, and the assets at the config's assets path. It prints the entry, the config copy and the tree. It never writes into the checkout, so every script a later step runs stays the gated commit's. |
 | `smoke.sh` | The smoke check. |
-| `issue.sh` | Opens or updates one issue per marker (held release, failed release), comments on it, and closes it. |
 
 `tests/` holds the recipe's own tests, which factory-init never installs: `python3 -m unittest discover -s
 recipes/cloudflare-workers/tests -v`. They build throwaway git repositories and stub every GitHub, Cloudflare and
@@ -168,24 +228,31 @@ there.
    not taken from the author association). A marker that contradicts counts wherever it is and whoever wrote it,
    as long as it is still visible: one that was edited out or deleted leaves nothing to inspect (that is how a
    mistaken marker is cleared, see [False holds and refusals](#false-holds-and-refusals)).
-   Otherwise the run stops red with "Not gated" and changes nothing. A shallow clone refuses too.
+   Otherwise the run stops red with "Not gated" and changes nothing. A shallow clone refuses too. The one exception
+   is an earlier commit of the range whose chain can never be shown: it holds instead, for your approval that names
+   it (see [A commit that can never be proven](#a-commit-that-can-never-be-proven)).
    Today the lead writes the evidence and gate records by hand at the merge gate (`core/reference/merge-gate.md`,
    step 6); a pull request merged without them refuses here.
 4. **Hold or go.** The run holds when the Worker does not exist, the live version names no commit the factory knows,
    the environment has `approve: always`, a pull request in the range recorded an H7 release hold (a review marker's
-   `release_hold=` or a `release hold: H7 …` line), or any commit in the range has a breaking change or touches
-   `migrations`. Both are read from one normalised view of the whole range: every commit (also those of a branch
+   `release_hold=` or a `release hold: H7 …` line), an earlier commit can never be proven (step 3), or any commit in
+   the range has a breaking change or touches `migrations`. These last two are read from one normalised view of the whole range: every commit (also those of a branch
    merged without squashing, and merges nested in it), every changed path (each merge against its first parent,
    read raw from git), and each message as one text in which every kind of line break, Unicode form and common
    look-alike reads the same. `type!:` anywhere on a line, the words "breaking change" anywhere, or a pull request
    title that says so, mark a breaking change. This reading holds more than strictly needed; see
    [False holds and refusals](#false-holds-and-refusals). Holding changes nothing, opens or updates one
    `status:needs-human` issue with the reasons, the release notes and, for a migration or H7 hold, the checklist
-   (rehearsed on real-shaped data, backup before), and ends green. Your approval names this commit's full SHA; the
-   run then links it on the issue and on each held pull request. The release job notes it on the issue; a small job
-   of its own, `Release approval link`, comments it on the held pull requests, beside the build. The deploy waits
-   for that job: with held pull requests, nothing is deployed unless it passed, so a failed or cancelled comment
-   stops the release before anything changes.
+   (rehearsed on real-shaped data, backup before), and ends green. The release job only decides: a small job of
+   its own, `Release hold`, writes that issue from its text. Your approval names this commit's full SHA; the run
+   then records it, and two more small jobs write it, beside the build: `Release approval note` (the `note` job)
+   notes it on the held-release issue, and `Release approval link` comments it on each held pull request, if
+   any. The deploy waits for both: nothing is deployed unless each passed (or was skipped because there was
+   nothing to write), so a failed or cancelled note or comment stops the release before anything changes. When
+   no held-release issue is open, the note is skipped without a word; when GitHub refuses the issue list or the
+   comment, it is only a warning. The exception is an approval past commits that can never be proven: there the
+   note is the record of what the approval covered, so the job fails, also when no held-release issue is open,
+   and nothing is deployed.
 
    **The version.** The same run of the release checker ends with the version this release gets (the contract's
    rule 5): from the highest version ever recorded for the target, a breaking change raises the major, any `feat` the
@@ -217,7 +284,10 @@ there.
    another commit), the job fails and says so: the release stays live without a version, and the next release counts
    from the highest recorded one. A tag ruleset on `factory/**` must let the workflow's token create tags.
 
-The merge gate never counts these runs: they are deploy jobs (`ci_jobs` in the manifest), not checks.
+These release runs, and the rollback runs, run on the default branch, never on a pull request, so the merge gate
+never sees them. The preview jobs are different: they run on a pull request, and the gate judges them like any
+check there, so a failed preview job blocks the merge until it is re-run ([merge-gate.md](../../reference/merge-gate.md),
+rule 2). Only the release leaves them aside, when it proves the gate chain.
 
 ## False holds and refusals
 
@@ -236,28 +306,77 @@ to hold or refuse although nothing is wrong, and how to clear each.
 | A failed release was not rolled back automatically | It needed your OK for a migration, an H7 hold, a breaking change (also a false `breaking:` hold above) or an unknown range, so old code may not be safe to restore. | Decide yourself: `factory deploy <target> production --rollback`, which asks for its own approval. |
 | "could not be checked" | GitHub could not be read (an error, a short page, a missing time). | Run the release again. |
 
-**A commit that can never be proven** (it merged outside the gate, or its records were broken after the merge) blocks
-every release whose range contains it; no approval overrides a refusal. The way out is yours alone: check the code
-yourself, then deploy that tip by hand from your own terminal, with the tag and message the workflow uses. Do it the
-way the workflow does: build and bundle first, in a shell without the token (`wrangler deploy --dry-run --outdir
-out`), then, in a fresh shell with the token and the pinned wrangler (`bin/deploy-tool.sh`, as in
-[Testing the recipe](#testing-the-recipe-on-a-throwaway-worker)), `wrangler deploy out/<entry>.js --no-bundle --name
-<worker> --tag <first 12 of the SHA> --message "factory <target> production <full SHA>"`. The live commit is then
-past it, and the next release starts from there.
+### A commit that can never be proven
+
+A commit that merged outside the gate (pushed straight to the default branch, or merged without the records), or
+whose records were broken after the merge (the review in force was not `merge`, a record was edited), stays
+unprovable: records cannot be repaired after a merge. The release does not refuse for an earlier commit like that.
+It holds, and only your approval releases past it:
+
+1. **The run holds and changes nothing.** The held-release issue lists each such commit by its full SHA, with the
+   release checker's reason ("never proven: …"), and gives the exact approval to paste. When the commit it held is
+   the run's own (a run by hand or after a merge, or a nightly of the newest commit), the run's step `Held past
+   commits that can never be proven` runs too: GitHub records that it did.
+2. **You check those commits yourself**: what each one changed. If the reason is a stray or edited comment (the rows
+   above), fix that comment instead, and run the release again.
+3. **You approve, in a new run, once the holding run has finished:** Actions → the deploy workflow → Run workflow,
+   with the released commit's full SHA in **approve** and the listed commits' full SHAs, separated by spaces, in
+   **approve_unprovable**; or the `gh workflow run` command the issue gives. `factory deploy` never passes an
+   approval.
+4. **That run deploys like any approved release**: the same build and deploy jobs, the same tag and message, so the
+   live commit is recognisable afterwards and the next release starts from it. It first notes your approval on the
+   held-release issue, with the list; when that note cannot be written (no open held-release issue, or GitHub refuses
+   the comment), nothing is deployed. Its summary names the commits it released past.
+
+The approval is narrow on purpose. It counts only when it names the released commit and **exactly** the commits this
+run found, each in full: a missing, extra or shortened SHA counts for nothing, and the release holds again. It also
+counts only when an earlier run held this same commit for commits that can never be proven: a successful run of
+the same workflow file, on the default branch of this repository, at this very commit, created and finished before
+the approving run was created, whose release job succeeded and whose step `Held past commits that can never be
+proven` ran and succeeded. Only what GitHub itself records about that run counts: the run, its job and the result
+of that step, which runs only when its run held its own commit for such commits. No text proves it: not the issue,
+which anyone who may write issues can edit, and not a run's log, where the runner also prints a run's inputs. The
+list is the one the approving run finds itself, and your approval must name exactly that list. If the hold came
+from a nightly of an older commit, run the release once by hand without an approval first. A later commit is a new
+release, which needs a new approval. Agents
+can never give it: the factory's hook blocks every workflow input whose name contains `approve`. A release past such
+a commit is
+never rolled back automatically, like any release whose range could not be shown.
+
+These still refuse, and no approval helps: the released commit itself cannot be proven (merge a gated pull request
+after it), the live commit is unknown, GitHub could not be read for a commit ("could not be checked": run again), or
+the release checker cannot be trusted (the live commit is not on the default branch's first-parent line, or holds no
+checker).
+
+When Actions cannot run at all (refused for billing), the hand deploy remains: check the code yourself, then deploy
+the tip from your own terminal the way the workflow does. Build and bundle first, in a shell without the token
+(`wrangler deploy --dry-run --outdir out`), then, in a fresh shell with the token and the pinned wrangler
+(`bin/deploy-tool.sh`, as in [Testing the recipe](#testing-the-recipe-on-a-throwaway-worker)), `wrangler deploy
+out/<entry>.js --no-bundle --name <worker> --tag <first 12 of the SHA> --message "factory <target> production <full
+SHA>"`. The live commit is then past it, and the next release starts from there.
 
 ## Manual commands
 
-What `factory deploy` runs for this recipe, for when you or the lead need it by hand. Run on the default branch
-(`main` below stands for it).
+What `factory deploy` runs for this recipe, and the same by hand. `factory deploy` reads this recipe's `actions`
+as GitHub's default branch holds them (never from your working tree, and with no git configuration of yours or the
+system's), starts the workflow on the default branch (`main` below stands for it) with the same inputs, through
+`gh` or, in agent-token mode, the broker, and follows the run GitHub names for that start (the dispatch's
+`return_run_details`, which `gh workflow run` also uses from gh 2.87.0) to its end: it prints the run's conclusion
+and exits non-zero unless the run succeeded. When GitHub names no run for the start, it says the run was started,
+claims no result, names the workflow's Actions page and exits non-zero. By hand, follow the run with `gh run watch`.
+`factory deploy` never passes an approval: `--approve` refuses, and you approve with the workflow's **approve**
+input yourself.
 
 | Want | Command |
 | --- | --- |
-| Release production now | `factory deploy <target> production`, or `gh workflow run factory-deploy-<target>-production.yml --ref main` |
-| Approve a held release (you only) | `factory deploy <target> production --approve <full sha>`, or the same `gh workflow run` with `-f approve=<full 40-character sha>`, or Actions → Run workflow |
-| Roll back production | `factory deploy <target> production --rollback`, or `gh workflow run factory-rollback-<target>.yml --ref main -f reason="<why>"` |
-| Roll back to one version | add `-f version=<version id>` (ids are in each run summary and in the Cloudflare dashboard) |
+| Release production now | `factory deploy <target> production` (starts the run and follows it to its end), or `gh workflow run factory-deploy-<target>-production.yml --ref main`, then `gh run watch` |
+| Approve a held release (you only) | the same `gh workflow run` with `-f approve=<full 40-character sha>`, in your own terminal, or Actions → Run workflow with the SHA in **approve**. `factory deploy --approve` refuses: it never passes an approval |
+| Release past commits that can never be proven (you only) | the same `gh workflow run` with `-f approve=<full sha> -f approve_unprovable='<full sha> <full sha>'`, as the held-release issue gives it, or Actions → Run workflow ([how](#a-commit-that-can-never-be-proven)) |
+| Roll back production | `factory deploy <target> production --rollback` (starts the run with the reason `started with factory deploy --rollback` and follows it), or `gh workflow run factory-rollback-<target>.yml --ref main -f reason="<why>"`, then `gh run watch` |
+| Roll back to one version | `factory deploy <target> production --rollback <version id>`, or add `-f version=<version id>` (ids are in each run summary and in the Cloudflare dashboard) |
+| Approve a held rollback (you only) | the same rollback `gh workflow run` with `-f version=<version id> -f approve=<full id of the live version>`, as the held rollback's summary gives it, or Actions → Run workflow. `factory deploy --approve` refuses |
 | Preview a pull request | add the preview label: `gh pr edit <N> --add-label <label>` |
-| See what is live | `factory deploy <target> production --status`: the latest deploy and rollback runs and their summaries |
+| See the latest runs | `factory deploy <target> production --status` (starts nothing), or `gh run list --workflow factory-deploy-<target>-production.yml --limit 1` and the same for `factory-rollback-<target>.yml`: each one's latest run, its result, commit and link; the run's summary says what is live |
 
 ## Rolling back
 
@@ -288,16 +407,37 @@ live.
 ## Security notes
 
 - **Secrets never share a job with third-party code** (deploy contract, rule 6). The jobs that run the project's
-  setup and build (`Preview build`, `Release build`) hold no secret and can only read the repo. `Release version`
-  holds no secret either and runs no project code: its token may write contents, to create the version's tag.
-  `Release approval link` holds no secret, checks out nothing and runs one step through GitHub's API: its token may
-  write to pull requests, to comment the approval on each held one. That scope can also edit a pull request's
-  description, where H7 hold lines are read, so the `Release` job, which runs the pinned wrangler, keeps pull
-  requests read-only. The test guard allows those two jobs only, exactly as reviewed. The jobs that hold
+  setup and build (`Preview build`, `Release build`) hold no secret and can only read the repo. The jobs that hold
   the secrets (`Preview`, `Release`, `Release deploy`, `Rollback`) run no project install, build or lifecycle
   script. They run only GitHub's own pinned actions (checkout, setup-node without a package cache,
   download-artifact), the recipe's scripts from the commit's checkout, the core's release checker from the live commit
   or the first parent (never the checkout's own copy, see above), and the pinned wrangler. In those jobs the secrets appear only in the `env` of the steps that call Cloudflare.
+- **No job that may write to GitHub runs third-party code** (deploy contract, rule 7). H7 hold lines are read from a
+  pull request's description and comments, which stay editable after the merge. A token that may write pull requests
+  can edit both, and one that may write issues can edit and delete a pull request's comments too: GitHub's REST
+  reference lets either permission update or delete an issue comment, and a pull request's comments are issue
+  comments. So every job that checks out code, runs an action or runs wrangler can only read the repository, issues
+  and pull requests. It hands what it decided on as job outputs (one line of base64 for any text, a strict pattern
+  for anything else), and a small job of its own does each write. Each of these jobs holds no secret, has only the one
+  write scope it needs, checks out nothing, uses no action and runs only reviewed steps that call GitHub through `gh`.
+  Each checks what it was handed before it writes anything:
+
+  | Job | Token may write | Does |
+  | --- | --- | --- |
+  | `Preview comment` | pull requests | comments the preview URLs on the pull request |
+  | `Release hold` | issues | opens or updates the held-release issue |
+  | `Release approval note` | issues | notes your approval on the held-release issue; the deploy waits for it |
+  | `Release approval link` | pull requests | comments your approval on each held pull request; the deploy waits for it |
+  | `Release report` | issues | opens the P1 or P2 bug of a failed release, or closes the held-release issue |
+  | `Release version` | contents | creates the version's tag |
+  | `Rollback hold` | issues | opens or updates the held-rollback issue |
+  | `Rollback report` | issues | closes the held-rollback issue, and opens the P1 bug when the restored version fails |
+
+  An issue-writing job finds the issue it writes by its marker, from GitHub's own list of open issues, and never from
+  what it was handed, so nothing it is handed can point it at a pull request. The test guard allows these jobs only,
+  each exactly as reviewed, and the core's check (`core/bin/tests/factory-release-check/hold_trust.py`) fails any job
+  whose token may write pull requests, issues or contents and that runs a checkout, an action not allowed by exact pin,
+  wrangler or a step not approved by digest.
 - **The deploy tool is pinned by version and checksum.** `deploy-tool/lockfile.json` (npm's lockfile) pins wrangler and every
   package it pulls in, each by its registry tarball and sha512 integrity. The workflows pin the sha256 of that
   lockfile and of `manifest.json` (`DEPLOY_TOOL_*`). `deploy-tool.sh` refuses anything else, and `npm ci

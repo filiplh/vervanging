@@ -4,6 +4,9 @@
     python3 -I factory-doctor.py checks --target DIR --defaults FILE --machine FILE [--labels FILE]
     python3 -I factory-doctor.py yaml FILE      # parse one file with the reader below; print it as JSON
     python3 -I factory-doctor.py render RECORDS "<check> ..." TARGET EXIT [--json]   # the doctor's output
+    python3 -I factory-doctor.py simulator-preflight --devices-from AGENTS.md --build-from AGENTS.md --worktree DIR
+    python3 -I factory-doctor.py simulator-devices   # the validator's simulator surface (see "the validator's
+                                                     # simulator surface" below)
 
 `checks` prints one record per line, fields separated by a tab:
     R <check> <ok|warn|fail|n/a> <message> <fix>    the result of a check
@@ -38,9 +41,11 @@ The YAML reader accepts a strict, documented subset and refuses everything else,
 
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import warnings
 
@@ -580,6 +585,7 @@ EFFORT_RANK = {"minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max"
 SPEC = re.compile(r"([a-z0-9][a-z0-9-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)(?:/([a-z]+))?")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 CHECK_NAME = re.compile(r"[a-z][a-z0-9_]*")
+RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 LANG = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*")
@@ -757,6 +763,73 @@ def own_workflows(target, limit=5):
     return out + (" and %d more" % more if more > 0 else "")
 
 
+# --- deploy targets: the plain environments and a store recipe's (reference/deploy-contract.md, rule 1 and S1) ----------
+PLAIN_ENVS = ("preview", "staging", "production")
+STORE_ENVS = ("testflight", "app-store")
+RECIPE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+
+def recipe_manifest(target, recipe):
+    """A target's installed recipe manifest, .factory/recipes/<recipe>/recipe.yaml under `target`, as a map, or a
+    string that says why it cannot be read. The installed copy is the one factory-install wrote and core.lock records,
+    so a manifest edited in a checkout is a core.lock finding. Every part below `target` must be a real folder or file,
+    never a link. The gate gives `target` as a folder holding factory.yaml and these manifests from the commit it
+    judges, links kept as links (factory.py's gate_config)."""
+    if not is_str(recipe) or not RECIPE_NAME.fullmatch(recipe):
+        return "its recipe is not a recipe folder name"
+    parts = [".factory", "recipes", recipe, "recipe.yaml"]
+    try:
+        for i in range(1, len(parts) + 1):
+            if os.path.islink(os.path.join(target, *parts[:i])):
+                return "its manifest .factory/recipes/%s/recipe.yaml is reached through a link" % recipe
+        path = os.path.join(target, *parts)
+        if not os.path.isfile(path):
+            return "its manifest .factory/recipes/%s/recipe.yaml is not installed" % recipe
+        manifest = load_yaml(path)
+    except (Refused, OSError, UnicodeDecodeError):
+        return "its manifest .factory/recipes/%s/recipe.yaml cannot be read" % recipe
+    if not isinstance(manifest, dict):
+        return "its manifest .factory/recipes/%s/recipe.yaml is not a map" % recipe
+    return manifest
+
+
+def manifest_store(manifest):
+    """True or False from a manifest's `store` (leaving it out means False), or a string that says why not."""
+    if not isinstance(manifest, dict):
+        return manifest
+    store = manifest.get("store", False)
+    if store is not True and store is not False:
+        return "its manifest's store is not true or false"
+    return store
+
+
+def recipe_store(target, recipe):
+    """Whether a target's recipe is a store recipe: True, False, or a string that says why it cannot tell."""
+    return manifest_store(recipe_manifest(target, recipe))
+
+
+def store_trigger_errors(manifest, env_name, w, pe):
+    """A store environment's trigger against its recipe (deploy contract S1, which keeps rule 1's limits): one the
+    manifest lists for that environment, and `manual` only for a recipe that runs_on: machine."""
+    errs = []
+    runs_on = manifest.get("runs_on")
+    if runs_on == "machine":
+        if w != "manual":
+            errs.append("%s.when: manual only, since its recipe runs_on: machine (deploy contract rule 1 and S1)" % pe)
+    elif runs_on != "ci":
+        errs.append("%s.when: cannot be judged: its recipe's runs_on is not ci or machine" % pe)
+    envs = manifest.get("environments")
+    listed = envs.get(env_name) if isinstance(envs, dict) else None
+    kind = "pr-label" if w.startswith("pr-label:") else w
+    if not str_list(listed):
+        errs.append("%s: its recipe's manifest lists no triggers for %s (deploy contract S1)" % (pe, env_name))
+    elif kind not in listed:
+        errs.append("%s.when: %s is not a trigger its recipe lists for %s (it lists %s; deploy contract rule 1 and S1)"
+                    % (pe, shown(kind, quote=False), env_name, ", ".join(shown(x, quote=False) for x in listed)
+                       or "none"))
+    return errs
+
+
 def check_factory_yaml(target, defaults):
     """Returns the parsed document (or None) after reporting the factory.yaml result."""
     path = os.path.join(target, "factory.yaml")
@@ -873,19 +946,38 @@ def check_factory_yaml(target, defaults):
     ci = doc.get("ci", {})
     nightly = []
     if not isinstance(ci, dict):
-        errs.append("ci: a map with pr, nightly, skip_paths, external")
+        errs.append("ci: a map with pr, nightly, skip_paths, runners, external")
     else:
-        unknown(ci, {"pr", "nightly", "skip_paths", "external"}, "ci", errs)
+        unknown(ci, {"pr", "nightly", "skip_paths", "runners", "external"}, "ci", errs)
+        lists = {}
         for lk in ("pr", "nightly"):
             v = ci.get(lk, [] if lk == "nightly" else ["verify"])
             if not str_list(v):
                 errs.append("ci.%s: a list of check names" % lk)
                 continue
+            lists[lk] = v
             for cn in v:
                 if cn != "verify" and cn not in checks:
                     errs.append("ci.%s: %s is neither verify nor a key of commands.checks" % (lk, shown(cn)))
             if lk == "nightly":
                 nightly = v
+        runners = ci.get("runners", {})
+        if not isinstance(runners, dict):
+            errs.append("ci.runners: a map of check name to a runner label or a list of labels")
+        else:
+            for cn, r in runners.items():
+                pr_ = "ci.runners.%s" % key(cn)
+                if cn == "verify":
+                    errs.append("%s: verify always runs on ubuntu-latest; put what needs another runner in a check" % pr_)
+                elif cn not in lists.get("pr", []):
+                    errs.append("%s: only a check listed in ci.pr can have a runner" % pr_)
+                if cn in lists.get("nightly", []):
+                    errs.append("%s: the nightly runs its checks in one Linux job, so a check with a runner cannot be "
+                                "in ci.nightly; run it nightly in a workflow of your own, listed in ci.external" % pr_)
+                labels = [r] if isinstance(r, str) else r
+                if not (isinstance(labels, list) and labels
+                        and all(is_str(x) and RUNNER_LABEL.fullmatch(x) for x in labels)):
+                    errs.append("%s: a runner label (letters, digits, . _ -) or a non-empty list of labels" % pr_)
         if "skip_paths" in ci and not str_list(ci["skip_paths"]):
             errs.append("ci.skip_paths: a glob list")
         ext = ci.get("external", [])
@@ -971,12 +1063,28 @@ def check_factory_yaml(target, defaults):
             errs.append("%s.with: a map" % p)
         envs = t.get("environments")
         if not isinstance(envs, dict) or not envs:
-            errs.append("%s.environments: required, at least one of preview, staging, production" % p)
+            errs.append("%s.environments: required, at least one of preview, staging, production (testflight and "
+                        "app-store for a store recipe)" % p)
             continue
+        # The manifest decides which environments the target may have: a store recipe's (store: true) are testflight
+        # and app-store only; every other recipe's are the plain three. A manifest that cannot be read leaves the
+        # plain three as they were before store targets existed, and refuses the store ones.
+        manifest = recipe_manifest(target, t["recipe"])
+        store = manifest_store(manifest)
         for env_name, e in envs.items():
             pe = "%s.environments.%s" % (p, key(env_name))
-            if env_name not in ("preview", "staging", "production"):
-                errs.append("%s: environments are preview, staging or production" % pe)
+            if env_name in STORE_ENVS:
+                if store is not True:
+                    errs.append("%s: testflight and app-store are a store recipe's environments (deploy contract S1), "
+                                "and recipe %s %s" % (pe, shown(t["recipe"]), "has no store: true in its manifest"
+                                                      if store is False else "cannot be judged: %s" % store))
+            elif env_name in PLAIN_ENVS:
+                if store is True:
+                    errs.append("%s: a store target's environments are testflight and app-store, never preview, "
+                                "staging or production (deploy contract S1)" % pe)
+            else:
+                errs.append("%s: environments are preview, staging or production, or testflight and app-store for a "
+                            "store recipe" % pe)
             e = {} if e is None else e
             if not isinstance(e, dict):
                 errs.append("%s: a map with when, approve, url" % pe)
@@ -987,10 +1095,25 @@ def check_factory_yaml(target, defaults):
                 errs.append("%s.when: manual, merge, nightly or pr-label:<label>" % pe)
             if w == "nightly" and not nightly:
                 errs.append("%s.when: nightly needs a non-empty ci.nightly" % pe)
-            if e.get("approve", "first") not in ("first", "always"):
+            if env_name == "testflight" and is_str(w) and w.startswith("pr-label:"):
+                errs.append("%s.when: testflight takes manual, merge or nightly, never a pull request's label (deploy "
+                            "contract S1)" % pe)
+            if env_name == "app-store" and w != "manual":
+                errs.append("%s.when: manual only for app-store (deploy contract S1)" % pe)
+            if store is True and env_name in STORE_ENVS and is_str(w):
+                errs.extend(store_trigger_errors(manifest, env_name, w, pe))
+            if env_name == "app-store" and e.get("approve", "first") != "always":
+                errs.append("%s.approve: always for app-store, so every submission waits for a person (deploy "
+                            "contract S1 and S7); first and every other value are refused" % pe)
+            elif e.get("approve", "first") not in ("first", "always"):
                 errs.append("%s.approve: first or always" % pe)
-            if "url" in e and not (is_str(e["url"]) and re.match(r"https?://", e["url"])):
+            if env_name in STORE_ENVS and "url" in e:
+                errs.append("%s.url: a store environment has no url (deploy contract S1)" % pe)
+            elif "url" in e and not (is_str(e["url"]) and re.match(r"https?://", e["url"])):
                 errs.append("%s.url: an http(s) URL" % pe)
+        if store is True and "app-store" in envs and "testflight" not in envs:
+            errs.append("%s.environments: a target with app-store also has testflight, where its builds are uploaded "
+                        "(deploy contract S1)" % p)
 
     if errs:
         result(name, "fail", "%d problem(s): %s" % (len(errs), errs[0]),
@@ -1008,6 +1131,545 @@ def check_factory_yaml(target, defaults):
     else:
         result(name, "ok", "valid: core %s, %s mode, %d role(s), %d check(s)" % (doc["factory"], mode, len(roles), len(checks)))
     return doc
+
+
+# --- xcode: the pinned Xcode and the simulator runtimes the project names ----------------------------------------------
+# The project pins its Xcode in `.xcode-version` at the repo root (one version, such as 16.4: the file the CI's macOS
+# checks read too) and names its simulator devices in AGENTS.md > Stack, on the ui pack's line
+# `- Simulator devices for ui: <device type> (<runtime>); ...`, such as a phone model with "(iOS 18.3)". Neither: n/a.
+# The pin grammar, the same in the CI step "Select the pinned Xcode": one to three numeric components, only spaces,
+# tabs and line ends around it (a value over two lines is refused).
+XCODE_VERSION = re.compile(r"[0-9]+(\.[0-9]+){0,2}")
+SIM_LINE = re.compile(r"-[ \t]+Simulator devices for ui:[ \t]*(.*)")
+SIM_ITEM = re.compile(r"(.+?)[ \t]*\((.+)\)")
+XCODE_APPS = "/Applications"    # FACTORY_XCODE_APPS overrides it, for Xcodes kept elsewhere (and for the tests)
+
+
+def run_tool(argv, timeout=60):
+    """stdout of a developer tool, or None when it is missing, fails or hangs. Its stderr is never shown."""
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+
+
+def version_matches(pinned, found):
+    """16.4 matches 16.4 and 16.4.1, never 16.40; 16 matches every 16.x."""
+    return found == pinned or found.startswith(pinned + ".")
+
+
+def installed_xcodes():
+    """(version, app path) for every Xcode*.app in the Xcode folder, read from its version.plist."""
+    root = os.environ.get("FACTORY_XCODE_APPS") or XCODE_APPS
+    out = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return out
+    for n in names:
+        if not (n.startswith("Xcode") and n.endswith(".app")):
+            continue
+        try:
+            with open(os.path.join(root, n, "Contents", "version.plist"), "rb") as f:
+                v = plistlib.load(f).get("CFBundleShortVersionString")
+        except (OSError, plistlib.InvalidFileException, ValueError, AttributeError):
+            continue
+        if isinstance(v, str):
+            out.append((v, os.path.join(root, n)))
+    return out
+
+
+def agents_lines(path):
+    """The lines of an AGENTS.md, [] when it is missing or unreadable."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
+def simulator_devices_in(path):
+    """The (device type, runtime) pairs of the AGENTS.md line, [] without it, or None when the line cannot be read."""
+    found = []
+    for line in agents_lines(path):
+        m = SIM_LINE.fullmatch(line.strip())
+        if not m:
+            continue
+        for item in (x.strip() for x in m.group(1).split(";")):
+            im = SIM_ITEM.fullmatch(item)
+            if not im:
+                return None
+            found.append((im.group(1).strip(), im.group(2).strip()))
+    return found
+
+
+def simulator_devices(target):
+    return simulator_devices_in(os.path.join(target, "AGENTS.md"))
+
+
+def simulator_builds_in(path):
+    """The value of every `- Simulator build for ui:` line, one pair of backticks around the whole value removed."""
+    out = []
+    for line in agents_lines(path):
+        m = SIM_BUILD_LINE.fullmatch(line.strip())
+        if m:
+            v = m.group(1).strip()
+            if len(v) >= 2 and v[0] == "`" and v[-1] == "`" and v.count("`") == 2:
+                v = v[1:-1].strip()
+            out.append(v)
+    return out
+
+
+# --- the simulator build line, as the validator may run it -----------------------------------------------------------
+# The validator runs the project's `Simulator build for ui:` line only when it can tell, from the line alone, that
+# xcodebuild keeps what it writes inside the worktree: it never reads the project's code. So the line is not read as
+# shell at all. It is accepted only in one of two exact forms, and everything else is refused:
+#
+#     xcodebuild <argument>...
+#     xcodebuild <argument>... && echo <path of the built .app>
+#
+# The second form exists because the ui pack's helper takes the .app path from the build's last line of output. The
+# echo takes exactly one word: a relative path ending in .app that resolves inside the -derivedDataPath folder.
+# No other command, no cd, no leading NAME=value assignment, and no other operator (| || ; & ( ) < > and the rest).
+# None of $ ` \ # { } ! ~ * ? [ and no line break anywhere; quotes close, and hold none of ; & | < > ( ).
+#
+# The xcodebuild arguments, each from the tables below and nothing else:
+#   actions      build, clean
+#   flags        XCB_FLAGS: output and package-resolution switches that write nowhere new
+#   options      XCB_OPTIONS: option -> what its value must be ("inside": a path that resolves, symlinks followed,
+#                strictly inside the worktree; "name": a scheme, target or configuration name with no / ; "word": a
+#                plain identifier; "number"; "destination": a destination spec, no absolute path and no ..)
+#   settings     XCB_SETTINGS: NAME=value build settings, each with the values it may take. A path-valued setting
+#                (XCB_PATH_SETTINGS: CONFIGURATION_BUILD_DIR, SYMROOT, OBJROOT, DSTROOT and the rest) is refused,
+#                since Xcode resolves it against the project folder; -derivedDataPath already keeps the outputs in.
+# -derivedDataPath is required, once. -xcconfig is refused: a file the reader does not see could set any setting.
+# What xcodebuild then runs from the project itself (a build phase script, the project's own settings) is code of the
+# head, like its serve command; this reader only keeps what the line itself asks for inside the worktree.
+SIM_BUILD_LINE = re.compile(r"-[ \t]+Simulator build for ui:[ \t]*(.*)")
+SIM_BUILD_REFUSED = "$`\\#{}!~*?[\n\r"
+SIM_BUILD_PUNCT = "();<>|&"
+YES_NO = re.compile(r"YES|NO")
+XCB_FLAGS = {
+    "-quiet": "prints less",
+    "-hideShellScriptEnvironment": "prints less",
+    "-showBuildTimingSummary": "prints timings",
+    "-parallelizeTargets": "builds targets in parallel",
+    "-alltargets": "builds every target",
+    "-skipPackageUpdates": "uses the packages already resolved",
+    "-disableAutomaticPackageResolution": "uses the packages already resolved",
+    "-onlyUsePackageVersionsFromResolvedFile": "uses the versions in Package.resolved",
+    "-skipPackagePluginValidation": "runs the project's package plugins without a prompt (head code)",
+    "-skipMacroValidation": "runs the project's macros without a prompt (head code)",
+}
+XCB_OPTIONS = {
+    "-project": "inside", "-workspace": "inside",
+    "-scheme": "name", "-target": "name", "-configuration": "name",
+    "-sdk": "word", "-arch": "word",
+    "-destination": "destination",
+    "-jobs": "number", "-destination-timeout": "number",
+    "-derivedDataPath": "inside", "-clonedSourcePackagesDirPath": "inside", "-packageCachePath": "inside",
+    "-resultBundlePath": "inside",
+}
+XCB_SETTINGS = {
+    "CODE_SIGNING_ALLOWED": YES_NO, "CODE_SIGNING_REQUIRED": YES_NO, "CODE_SIGN_IDENTITY": re.compile(r"-?"),
+    "ONLY_ACTIVE_ARCH": YES_NO, "ENABLE_TESTABILITY": YES_NO, "COMPILER_INDEX_STORE_ENABLE": YES_NO,
+    "SWIFT_TREAT_WARNINGS_AS_ERRORS": YES_NO, "GCC_TREAT_WARNINGS_AS_ERRORS": YES_NO,
+    "DEBUG_INFORMATION_FORMAT": re.compile(r"dwarf|dwarf-with-dsym"),
+    "ARCHS": re.compile(r"[A-Za-z0-9_]+( [A-Za-z0-9_]+)*"),
+}
+XCB_PATH_SETTINGS = ("CONFIGURATION_BUILD_DIR", "SYMROOT", "OBJROOT", "DSTROOT", "SHARED_PRECOMPS_DIR",
+                     "MODULE_CACHE_DIR", "PROJECT_TEMP_DIR", "TARGET_TEMP_DIR", "TEMP_DIR", "BUILD_DIR", "BUILD_ROOT",
+                     "CACHE_ROOT", "INSTALL_PATH", "DERIVED_DATA_DIR", "DERIVED_FILE_DIR", "CONFIGURATION_TEMP_DIR",
+                     "PRODUCT_TEMP_DIR", "LOCROOT", "SRCROOT", "PROJECT_DIR", "HOME", "TMPDIR")
+SIM_NAME = re.compile(r"[^/]+")
+SIM_WORD = re.compile(r"[A-Za-z0-9_.]+")
+SIM_NUMBER = re.compile(r"[1-9][0-9]{0,5}")
+SIM_SETTING = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
+
+
+def inside(path, root, strictly):
+    try:
+        common = os.path.commonpath([path, root])
+    except ValueError:
+        return False
+    return common == root and (path != root or not strictly)
+
+
+def path_refusal(word):
+    for part in re.split(r"[=,:]", word):
+        if part.startswith("/"):
+            return "%s names an absolute path" % shown(word)
+        if ".." in part.split("/"):
+            return "%s climbs out with .." % shown(word)
+    return None
+
+
+def xcodebuild_refusal(args, root):
+    """(None, the -derivedDataPath folder resolved) when the arguments are all in the tables above, else (why, None)."""
+    derived, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in XCB_OPTIONS:
+            if i + 1 >= len(args):
+                return "xcodebuild %s has no value" % a, None
+            v, kind = args[i + 1], XCB_OPTIONS[a]
+            if kind in ("name", "word", "destination") and v.startswith("-"):
+                return ("xcodebuild %s %s starts with -, which xcodebuild could read as another option"
+                        % (a, shown(v))), None
+            why = path_refusal(v)
+            if why:
+                return why, None
+            if kind == "inside":
+                p = os.path.realpath(os.path.join(root, v))
+                if not v or not inside(p, root, True):
+                    return "xcodebuild %s %s is not a path inside the worktree" % (a, shown(v)), None
+                if a == "-derivedDataPath":
+                    derived.append(p)
+            elif kind == "name" and not SIM_NAME.fullmatch(v):
+                return "xcodebuild %s %s is not a plain name" % (a, shown(v)), None
+            elif kind == "word" and not SIM_WORD.fullmatch(v):
+                return "xcodebuild %s %s is not a plain word" % (a, shown(v)), None
+            elif kind == "number" and not SIM_NUMBER.fullmatch(v):
+                return "xcodebuild %s %s is not a number" % (a, shown(v)), None
+            i += 2
+            continue
+        m = SIM_SETTING.fullmatch(a)
+        if m:
+            name, value = m.group(1), m.group(2)
+            if name in XCB_PATH_SETTINGS:
+                return ("the build setting %s names a folder; the validator refuses path settings (-derivedDataPath "
+                        "keeps the outputs inside the worktree)" % name), None
+            if name not in XCB_SETTINGS:
+                return "the build setting %s is not one the validator knows" % name, None
+            if not XCB_SETTINGS[name].fullmatch(value):
+                return "the build setting %s=%s takes another value" % (name, shown(value, quote=False)), None
+        elif a not in XCB_FLAGS and a not in ("build", "clean"):
+            return ("xcodebuild %s is outside what the validator reads (the actions build and clean, and the options "
+                    "and build settings in the doctor's tables)" % shown(a)), None
+        i += 1
+    if len(derived) != 1:
+        return ("an xcodebuild needs exactly one -derivedDataPath <a folder inside the worktree>; without it, it writes "
+                "to the shared derived-data folder"), None
+    return None, derived[0]
+
+
+def simulator_build_refusal(line, worktree):
+    """None when the build line has one of the two forms above (the worktree as where it runs), else why not."""
+    if not line.strip():
+        return "it is empty"
+    bad = sorted({c for c in line if c in SIM_BUILD_REFUSED})
+    if bad:
+        return "it holds %s, which the validator does not read" % " ".join(repr(c) for c in bad)
+    quote = None
+    for c in line:
+        if quote:
+            if c == quote:
+                quote = None
+            elif c in SIM_BUILD_PUNCT:
+                return "it quotes %r, which the validator does not read" % c
+        elif c in "'\"":
+            quote = c
+    if quote:
+        return "a quote does not close"
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=SIM_BUILD_PUNCT)
+        lex.whitespace_split = True
+        lex.commenters = ""
+        tokens = list(lex)
+    except ValueError:
+        return "it cannot be read as shell words"
+    ops = [i for i, t in enumerate(tokens) if t and all(c in SIM_BUILD_PUNCT for c in t)]
+    for i in ops:
+        if tokens[i] != "&&":
+            return ("it uses %r; the line is one xcodebuild, optionally followed by && echo <the .app path>"
+                    % tokens[i])
+    if len(ops) > 1:
+        return "it chains more than two commands; the line is one xcodebuild, optionally followed by && echo <the .app path>"
+    build, tail = (tokens, None) if not ops else (tokens[:ops[0]], tokens[ops[0] + 1:])
+    if not build or build[0] != "xcodebuild":
+        first = build[0] if build else "nothing"
+        if SIM_SETTING.fullmatch(first):
+            return "it starts with the assignment %s; the line starts with xcodebuild" % shown(first)
+        return "it runs %s first; the line starts with xcodebuild" % shown(first)
+    root = os.path.realpath(worktree)
+    why, derived = xcodebuild_refusal(build[1:], root)
+    if why:
+        return why
+    if tail is not None:
+        if len(tail) != 2 or tail[0] != "echo":
+            return "after && the line only runs echo <the .app path>, one word"
+        app = tail[1]
+        if path_refusal(app) or not app.endswith(".app") \
+                or not inside(os.path.realpath(os.path.join(root, app)), derived, True):
+            return "echo %s is not a .app path inside the -derivedDataPath folder" % shown(app)
+    return None
+
+
+def xcode_pin_state(pinned):
+    """(problems, notes, developer folder of the pinned Xcode when it is installed but not selected, else None)."""
+    problems, notes, developer = [], [], None
+    selected = run_tool(["xcodebuild", "-version"])
+    sel = re.match(r"Xcode ([0-9][0-9.]*)", selected or "")
+    if sel and version_matches(pinned, sel.group(1)):
+        notes.append("Xcode %s selected" % sel.group(1))
+        return problems, notes, developer
+    apps = installed_xcodes()
+    match = [p for v, p in apps if version_matches(pinned, v)]
+    if match:
+        notes.append("Xcode %s installed at %s but not selected (selected: %s)"
+                     % (pinned, match[0], sel.group(1) if sel else "none"))
+        developer = os.path.join(match[0], "Contents", "Developer")
+    else:
+        problems.append("the pinned Xcode %s is not installed (selected: %s; found: %s)"
+                        % (pinned, sel.group(1) if sel else "none",
+                           ", ".join(v for v, _ in apps) or "no other Xcode"))
+    return problems, notes, developer
+
+
+def runtime_state(devices):
+    """(problems, notes) for the simulator runtimes and device types the devices need."""
+    problems, notes = [], []
+    listed = run_tool(["xcrun", "simctl", "list", "runtimes", "--json"])
+    try:
+        runtimes = json.loads(listed)["runtimes"] if listed is not None else None
+    except (ValueError, KeyError, TypeError):
+        runtimes = None
+    if not isinstance(runtimes, list):
+        problems.append("cannot list the simulator runtimes (xcrun simctl), so none of %s was checked"
+                        % ", ".join(sorted({r for _, r in devices})))
+        return problems, notes
+    for dev, rt in devices:
+        hits = [r for r in runtimes if isinstance(r, dict) and r.get("isAvailable") is True
+                and (r.get("name") == rt
+                     or "%s %s" % (r.get("platform", ""), r.get("version", "")) == rt)]
+        if not hits:
+            problems.append("the simulator runtime %s is not installed (needed for %s)" % (rt, dev))
+            continue
+        types = {t.get("name") for r in hits for t in r.get("supportedDeviceTypes") or []
+                 if isinstance(t, dict)}
+        if dev not in types:
+            problems.append("the simulator runtime %s has no device type %s" % (rt, dev))
+    if not problems:
+        notes.append("simulator runtimes there: %s" % ", ".join(sorted({r for _, r in devices})))
+    return problems, notes
+
+
+def read_pin(worktree):
+    """The .xcode-version value: None without the file, "" when it holds no one version."""
+    pin_path = os.path.join(worktree, ".xcode-version")
+    if not os.path.isfile(pin_path):
+        return None
+    try:
+        with open(pin_path, encoding="utf-8") as f:
+            pinned = f.read().strip(" \t\r\n")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return pinned if XCODE_VERSION.fullmatch(pinned) else ""
+
+
+def build_line_state(path, worktree):
+    """(the build line or None, why the validator would not run it or None)."""
+    builds = simulator_builds_in(path)
+    if not builds:
+        return None, None
+    if len(builds) > 1:
+        return None, "there is more than one Simulator build for ui line"
+    return builds[0], simulator_build_refusal(builds[0], worktree)
+
+
+def check_xcode(target):
+    name = "xcode"
+    pinned = read_pin(target)
+    if pinned == "":
+        result(name, "fail", ".xcode-version does not hold one Xcode version (such as 16.4)",
+               "write the one Xcode version the project builds with into .xcode-version (a PR)")
+        return
+    devices = simulator_devices(target)
+    if devices is None:
+        result(name, "fail", "the AGENTS.md line \"Simulator devices for ui\" cannot be read",
+               "write it as \"- Simulator devices for ui: <device type> (<runtime>); <device type> (<runtime>)\"")
+        return
+    if pinned is None and not devices:
+        result(name, "n/a", "the project pins no Xcode (.xcode-version) and names no simulator devices")
+        return
+
+    problems, notes = [], []
+    if pinned is not None:
+        p, n, _ = xcode_pin_state(pinned)
+        problems += p
+        notes += n
+    validator = None
+    if devices:
+        p, n = runtime_state(devices)
+        problems += p
+        notes += n
+        build, refusal = build_line_state(os.path.join(target, "AGENTS.md"), target)
+        if build is None and refusal is None:
+            notes.append("no \"Simulator build for ui\" line, so the reviewer and the validator leave simulator "
+                         "screens unchecked")
+        elif refusal:
+            validator = "the validator leaves simulator assertions unchecked: the Simulator build for ui line: %s" % refusal
+    if problems:
+        result(name, "fail", problems[0] if len(problems) == 1 else "%d problem(s): %s" % (len(problems), problems[0]),
+               "a person installs the missing Xcode or simulator runtime once for the machine (Xcode > Settings > "
+               "Components); agents never install it")
+        for p in problems[1:] + notes + ([validator] if validator else []):
+            detail(name, p)
+    elif any("not selected" in n for n in notes):
+        unselected = [n for n in notes if "not selected" in n]
+        result(name, "warn", unselected[0],
+               "run the project's Apple builds with DEVELOPER_DIR=<that app>/Contents/Developer, as CI does, or "
+               "select it with xcode-select (a person, once)")
+        for n in notes + ([validator] if validator else []):
+            if n not in unselected:
+                detail(name, n)
+    elif validator:
+        result(name, "warn", validator,
+               "keep the line to what the validator reads (the core's validator file, Simulator assertions): "
+               "one xcodebuild with -derivedDataPath <a folder inside the repo> and only the options and settings it "
+               "knows, optionally followed by && echo <the .app path>")
+        for n in notes:
+            detail(name, n)
+    else:
+        result(name, "ok", "; ".join(n for n in notes if not n.startswith("no \"Simulator build")))
+        for n in notes:
+            if n.startswith("no \"Simulator build"):
+                detail(name, n)
+
+
+# --- the validator's simulator surface: what it asks the doctor before and after a session ---------------------------
+# `simulator-preflight` says whether this machine and the project's lines let the validator run a simulator session:
+# the devices from one AGENTS.md (the base branch's), the build line from another (the head's), the Xcode pin from the
+# worktree. Exit 0: ready; it prints "device<TAB><entry>" per device, "build<TAB><line>", and
+# "developer_dir<TAB><folder>" when the pinned Xcode is installed but not selected. Exit 3: the machine lacks
+# something (an Xcode, a runtime, a device type), "reason<TAB><text>" per problem, for the lead. Exit 4: the project's
+# lines do not allow a session (no devices or build line, a line that cannot be read, a build line outside the subset),
+# "reason<TAB><text>". It only reads files and runs xcodebuild -version and xcrun simctl list.
+# `simulator-devices` prints one canonical record per device in the machine's default device set (the person's own):
+# its udid, runtime, name, state, device type and availability, sorted (exit 0). It exits 3 when simctl cannot list
+# them or its answer has any other shape than the expected one (device_records). The validator compares the output
+# before and after its sessions, so a new, removed, renamed or started device shows as a difference.
+
+
+def emit(lines):
+    """One line per entry; the fields of a line, separated by a tab, each cleaned of control characters."""
+    sys.stdout.write("".join("\t".join(redact(clean(f)) for f in x.split("\t", 1)) + "\n" for x in lines))
+
+
+def simulator_preflight(devices_from, build_from, worktree):
+    devices = simulator_devices_in(devices_from)
+    if devices is None:
+        emit(["reason\tthe AGENTS.md line \"Simulator devices for ui\" cannot be read"])
+        return 4
+    if not devices:
+        emit(["reason\tthe project names no simulator devices (no \"Simulator devices for ui\" line)"])
+        return 4
+    build, refusal = build_line_state(build_from, worktree)
+    if build is None and refusal is None:
+        emit(["reason\tthe project has no \"Simulator build for ui\" line"])
+        return 4
+    if refusal:
+        emit(["reason\tunsafe to run: the Simulator build for ui line: %s" % refusal])
+        return 4
+    pinned = read_pin(worktree)
+    if pinned == "":
+        emit(["reason\t.xcode-version does not hold one Xcode version"])
+        return 4
+    developer = None
+    if pinned is not None:
+        problems, _, developer = xcode_pin_state(pinned)
+    elif re.match(r"Xcode [0-9]", run_tool(["xcodebuild", "-version"]) or ""):
+        problems = []
+    else:
+        problems = ["no Xcode is selected on this machine (xcodebuild -version gave no version)"]
+    p, _ = runtime_state(devices)
+    problems += p
+    if problems:
+        emit(["reason\t%s" % x for x in problems])
+        return 3
+    emit(["device\t%s (%s)" % d for d in devices] + ["build\t%s" % build]
+         + (["developer_dir\t%s" % developer] if developer else []))
+    return 0
+
+
+SIM_UDID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+SIM_DEVICE_FIELDS = (("name", str), ("state", str), ("deviceTypeIdentifier", str), ("isAvailable", bool))
+# Optional: absent is allowed (a device never booted has none), another type is refused. The last boot time is in the
+# record so that a device booted and shut down again between the two lists still shows as a difference.
+SIM_DEVICE_OPTIONAL = (("lastBootedAt", str),)
+
+
+class DuplicateKey(Exception):
+    pass
+
+
+def no_duplicate_keys(pairs):
+    """An object_pairs_hook for json.loads: json keeps the last of two equal keys, which would hide what the first
+    held, so a key seen twice in one object is refused."""
+    doc = {}
+    for k, v in pairs:
+        if k in doc:
+            raise DuplicateKey(k)
+        doc[k] = v
+    return doc
+
+
+def device_records(answer):
+    """The canonical records of a `simctl list devices --json` answer, sorted, or (None, why) when its shape is not
+    exactly the expected one: an object whose only key is "devices", an object of runtime id -> list, each entry an
+    object with a UUID "udid", the fields of SIM_DEVICE_FIELDS with their types, and those of SIM_DEVICE_OPTIONAL
+    with their types or absent (null in the record). Other fields of an entry are left out (simctl adds fields across
+    versions, and some, such as the data folder, are not the device's identity or state). A UDID seen twice, or a key
+    seen twice in one object, is refused."""
+    try:
+        doc = json.loads(answer, object_pairs_hook=no_duplicate_keys)
+    except DuplicateKey as e:
+        return None, "the key %s appears twice in one object" % shown(str(e))
+    except ValueError:
+        return None, "not JSON"
+    if not isinstance(doc, dict) or list(doc) != ["devices"] or not isinstance(doc["devices"], dict):
+        return None, "not an object whose only key is devices"
+    records, seen = [], set()
+    for runtime, group in doc["devices"].items():
+        if not isinstance(group, list):
+            return None, "the devices of %s are not a list" % shown(runtime)
+        for d in group:
+            if not isinstance(d, dict):
+                return None, "an entry of %s is not an object" % shown(runtime)
+            udid = d.get("udid")
+            if not isinstance(udid, str) or not SIM_UDID.fullmatch(udid):
+                return None, "an entry of %s has no valid udid" % shown(runtime)
+            if udid.upper() in seen:
+                return None, "the udid %s appears twice" % udid
+            seen.add(udid.upper())
+            rec = [udid.upper(), runtime]
+            for field, kind in SIM_DEVICE_FIELDS:
+                if not isinstance(d.get(field), kind):
+                    return None, "the device %s has no %s" % (udid, field)
+                rec.append(d[field])
+            for field, kind in SIM_DEVICE_OPTIONAL:
+                if field in d and not isinstance(d[field], kind):
+                    return None, "the device %s has a %s of the wrong type" % (udid, field)
+                rec.append(d.get(field))
+            records.append(rec)
+    return sorted(records), None
+
+
+def simulator_default_devices():
+    listed = run_tool(["xcrun", "simctl", "list", "devices", "--json"])
+    if listed is None:
+        emit(["reason\tcannot list the machine's simulator devices (xcrun simctl list devices)"])
+        return 3
+    records, why = device_records(listed)
+    if records is None:
+        emit(["reason\tsimctl's list of the machine's simulator devices has an unexpected shape: %s" % why])
+        return 3
+    # One JSON array per device: udid, runtime, name, state, device type, available, last boot. ASCII only, so no control
+    # character or tab reaches the output, and two different devices never print the same line.
+    emit([json.dumps(r, ensure_ascii=True) for r in records])
+    return 0
 
 
 SHELL_WORDS = {"(", ")", "{", "}", "!", "if", "for", "while", "until", "case", "cd", "export", ".", "source", "exec",
@@ -1527,7 +2189,8 @@ def wanted_labels(labels_path, doc, target):
     return None
 
 
-CHECK_NAMES = ("factory.yaml", "core.lock", "labels", "status-issue", "hooks", "verify", "auth", "disk", "machine")
+CHECK_NAMES = ("factory.yaml", "core.lock", "labels", "status-issue", "hooks", "verify", "xcode", "auth", "disk",
+               "machine")
 STATUSES = ("ok", "warn", "fail", "n/a")
 
 
@@ -1612,6 +2275,19 @@ def main(argv):
             return 1
         sys.stdout.write(redact(json.dumps(deep_redact(parsed), sort_keys=True)) + "\n")
         return 0
+    if argv == ["simulator-devices"]:
+        return simulator_default_devices()
+    if argv[:1] == ["simulator-preflight"]:
+        sopts = {"--devices-from": None, "--build-from": None, "--worktree": None}
+        rest = argv[1:]
+        while len(rest) >= 2 and rest[0] in sopts and sopts[rest[0]] is None:
+            sopts[rest[0]] = rest[1]
+            rest = rest[2:]
+        if rest or None in sopts.values() or not os.path.isdir(sopts["--worktree"]):
+            sys.stderr.write("factory-doctor.py: simulator-preflight takes --devices-from, --build-from and an existing "
+                             "--worktree\n")
+            return 64
+        return simulator_preflight(sopts["--devices-from"], sopts["--build-from"], sopts["--worktree"])
     if not argv or argv[0] != "checks":
         sys.stderr.write(__doc__)
         return 64
@@ -1642,6 +2318,7 @@ def main(argv):
         if is_str(doc.get("factory")) and SEMVER.fullmatch(doc["factory"]):
             fact("version", doc["factory"])
     check_verify(target, doc)
+    check_xcode(target)
     check_hooks(target)
     machine = check_machine(opts["--machine"])
     min_free_gb_fact(machine, defaults, dnote)
