@@ -83,17 +83,7 @@ struct RosterStore: Sendable {
     @discardableResult
     func save(_ roster: Roster) -> Bool {
         let file = StoredRoster(version: Self.version, nextId: roster.nextId, players: roster.players)
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(file).write(to: fileURL, options: [.atomic])
-            return true
-        } catch {
-            return false
-        }
+        return StoreFile.writeJSON(file, to: fileURL)
     }
 
     /// Drops players with a duplicate id, an empty name or a number that is not one or two digits, keeps at most 15,

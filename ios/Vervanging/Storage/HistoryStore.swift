@@ -45,15 +45,7 @@ struct HistoryStore: Sendable {
         // The engine's JSON is an object that starts with "{"; the version goes in front of its first key:
         // `{"version":1,"useHistory":false,"clearedAt":null,"matches":[…]}`.
         let text = "{\"version\":\(Self.version)," + history.json.dropFirst()
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try Data(text.utf8).write(to: fileURL, options: [.atomic])
-            return true
-        } catch {
-            return false
-        }
+        return StoreFile.write(text, to: fileURL)
     }
 
     /// Only the version is read here; the rest is the engine's to read.
