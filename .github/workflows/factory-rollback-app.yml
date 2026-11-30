@@ -16,8 +16,13 @@
 # The checker is the copy in the live commit (only with that unknown, the restored one), which a release proved, never
 # the copy in this checkout of the default branch's tip (deploy contract, rule 2); when that copy cannot be used, it
 # holds.
-# One job, which holds the secrets and builds nothing: no project install, build or lifecycle script runs in it, and
-# wrangler is the recipe's pinned tool (version and checksum, bin/deploy-tool.sh), never fetched through npx.
+# The rollback job holds the secrets and builds nothing: no project install, build or lifecycle script runs in it, and
+# wrangler is the recipe's pinned tool (version and checksum, bin/deploy-tool.sh), never fetched through npx. Its token
+# can only read issues and pull requests. Two small jobs write the issues, from its outputs, each with no secret, no
+# checkout, no action and no project code, one reviewed step at a time through GitHub's API: `rollback-hold` opens or
+# updates the held-rollback issue, and `rollback-report` closes it after a rollback and opens the P1 bug when the
+# restored version fails its smoke check. A token that may write issues can edit or delete a pull request's comments,
+# where H7 hold lines are read (deploy contract, rule 7), so the job that runs wrangler never has one.
 name: 'Roll back app (production)'
 
 on:
@@ -72,8 +77,13 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: write # the held-rollback issue and the P1 bug
+      issues: read # read only: the rollback-hold and rollback-report jobs write the issues
       pull-requests: read # the H7 holds recorded on the pull requests in the range being undone
+    outputs:
+      hold: ${{ steps.hold.outputs.body }}
+      rolled_back: ${{ steps.report.outputs.rolled_back }}
+      target_id: ${{ steps.plan.outputs.target_id }}
+      bug: ${{ steps.report.outputs.bug }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -228,6 +238,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Hold for your OK
+        id: hold
         if: steps.plan.outputs.go == 'false'
         env:
           LIVE_ID: ${{ steps.plan.outputs.live_id }}
@@ -255,10 +266,11 @@ jobs:
             echo "- GitHub: Actions → \"$GITHUB_WORKFLOW\" → Run workflow, with \`$TARGET_ID\` in **version** and \`$LIVE_ID\` in **approve**;"
             echo "- or: \`gh workflow run $WORKFLOW_FILE --ref $DEFAULT_BRANCH -f reason=... -f version=$TARGET_ID -f approve=$LIVE_ID\`."
           } > "$RUNNER_TEMP/hold.md"
-          url=$(bash "$RECIPE/bin/issue.sh" open "factory-rollback-hold:$TARGET/production" \
-            "Rollback of $TARGET in production waits for your OK" "$RUNNER_TEMP/hold.md" "status:needs-human")
-          { echo "## Held: rollback of \`$TARGET\` production"; echo; echo "Waiting for your OK: $url"; } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice title=Held::The rollback waits for your OK: $url"
+          # The rollback-hold job opens or updates the held-rollback issue with this text: this job's token can only read
+          # issues. One line of base64, so no text of the reasons can add a line to the step's outputs.
+          echo "body=$(base64 < "$RUNNER_TEMP/hold.md" | tr -d '\n')" >> "$GITHUB_OUTPUT"
+          { echo "## Held: rollback of \`$TARGET\` production"; echo; echo "Waiting for your OK: the rollback-hold job opens or updates the held-rollback issue, and its summary links it."; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Held::The rollback waits for your OK."
 
       - name: Roll back
         if: steps.plan.outputs.go == 'true'
@@ -278,6 +290,7 @@ jobs:
         run: bash "$RECIPE/bin/smoke.sh" "$URL" "$SMOKE"
 
       - name: Report
+        id: report
         if: steps.plan.outputs.go == 'true'
         env:
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
@@ -288,6 +301,9 @@ jobs:
           LIVE_VERSION: ${{ steps.plan.outputs.live_version }}
           TARGET_VERSION: ${{ steps.plan.outputs.target_version }}
         run: |
+          # The rollback ran: the rollback-report job closes the held-rollback issue, and opens the bug from this step's
+          # outputs when the restored version fails its smoke check (this job's token cannot write issues).
+          echo "rolled_back=true" >> "$GITHUB_OUTPUT"
           release_name() { if [ -n "$1" ]; then echo "release \`$1\`"; else echo "a release without a version"; fi; }
           {
             echo "## Rolled back: \`$TARGET\` production, to $(release_name "$TARGET_VERSION")"
@@ -297,7 +313,6 @@ jobs:
             echo "- Reason: $REASON"
             echo "- Smoke check: $SMOKE_OUTCOME"
           } | tee "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
-          bash "$RECIPE/bin/issue.sh" close "factory-rollback-hold:$TARGET/production" "Rolled back in $RUN_URL." || true
           if [ "$SMOKE_OUTCOME" != success ]; then
             {
               echo "**The restored version fails the smoke check too. Production may be down.**"
@@ -305,8 +320,120 @@ jobs:
               cat "$RUNNER_TEMP/report.md"
               echo "- Run: $RUN_URL"
             } > "$RUNNER_TEMP/bug.md"
-            url=$(bash "$RECIPE/bin/issue.sh" open "factory-rollback-failed:$TARGET/production/$TARGET_ID" \
-              "Production smoke check fails after rolling back $TARGET" "$RUNNER_TEMP/bug.md" "type:bug,priority:P1")
-            echo "::error title=Smoke check failed after rollback::$url"
+            # One line of base64, so no text of the report can add a line to the step's outputs.
+            echo "bug=$(base64 < "$RUNNER_TEMP/bug.md" | tr -d '\n')" >> "$GITHUB_OUTPUT"
+            echo "::error title=Smoke check failed after rollback::The rollback-report job opens a P1 bug."
             exit 1
           fi
+
+  rollback-hold:
+    name: 'Rollback hold (app)'
+    needs: rollback
+    # Only when the rollback job held for your OK. Holds no secret, checks out nothing and runs no project code, package
+    # or action: one step opens or updates the held-rollback issue with the rollback job's text, through GitHub's API.
+    # Its token may write issues, which may also edit or delete a pull request's comments, where the release checker
+    # reads hold lines (deploy contract, rule 7); so the rollback job, which runs the pinned wrangler, keeps issues
+    # read-only.
+    if: needs.rollback.outputs.hold != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # the held-rollback issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HOLD: ${{ needs.rollback.outputs.hold }}
+    steps:
+      - name: Open or update the held-rollback issue
+        run: |
+          # The rollback job's text, posted only when it decodes, and only on the open issue with this target's marker,
+          # which this step finds itself, or on a new one: nothing is posted otherwise.
+          if ! base64 -d <<<"$HOLD" > "$RUNNER_TEMP/hold.md" || ! [ -s "$RUNNER_TEMP/hold.md" ]; then
+            echo "::error title=Hold not recorded::The rollback job gave no readable hold text."
+            exit 1
+          fi
+          marker="<!-- factory-rollback-hold:$TARGET/production -->"
+          title="Rollback of $TARGET in production waits for your OK"
+          { echo "$marker"; cat "$RUNNER_TEMP/hold.md"; } > "$RUNNER_TEMP/issue.md"
+          # Only issues, never pull requests, opened by this workflow's token, found by their first line.
+          number=$(gh issue list --repo "$REPO" --state open --author 'app/github-actions' --limit 200 --json number,body \
+            | jq -r --arg m "$marker" '[.[] | select(.body | startswith($m))][0].number // ""')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md" > /dev/null
+            url=$(gh issue view "$number" --repo "$REPO" --json url --jq .url)
+          elif ! url=$(gh issue create --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md" \
+                         --label status:needs-human); then
+            echo "::warning::Could not add the label status:needs-human (missing from the repo?); opening the issue without it."
+            url=$(gh issue create --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md")
+          fi
+          echo "Held-rollback issue: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Held::The rollback waits for your OK: $url"
+
+  rollback-report:
+    name: 'Rollback report (app)'
+    needs: rollback
+    # Only after the rollback ran, also when its job then failed because the restored version fails the smoke check: the
+    # explicit status function lets this job run after a failed one. A cancelled run reports nothing. Holds no secret,
+    # checks out nothing and runs no project code, package or action: one step closes the held-rollback issue and one
+    # opens the P1 bug, through GitHub's API, for the same reason as the rollback-hold job.
+    if: "!cancelled() && needs.rollback.outputs.rolled_back == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # closing the held-rollback issue, and the P1 bug
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TARGET_ID: ${{ needs.rollback.outputs.target_id }}
+      BUG: ${{ needs.rollback.outputs.bug }}
+    steps:
+      - name: Close the held-rollback issue
+        run: |
+          marker="<!-- factory-rollback-hold:$TARGET/production -->"
+          # An issue that cannot be found or closed is a warning, as before: the rollback ran.
+          closed() {
+            local number
+            number=$(gh issue list --repo "$REPO" --state open --author 'app/github-actions' --limit 200 \
+              --json number,body | jq -r --arg m "$marker" '[.[] | select(.body | startswith($m))][0].number // ""') ||
+              return 1
+            if [ -n "$number" ]; then
+              gh issue close "$number" --repo "$REPO" --comment "Rolled back in $RUN_URL." > /dev/null || return 1
+              echo "closed #$number"
+            fi
+          }
+          closed || echo "::warning title=Held-rollback issue not closed::The held-rollback issue could not be closed."
+
+      - name: Open a bug (the restored version fails its smoke check)
+        if: needs.rollback.result == 'failure'
+        run: |
+          # The restored version's id names the bug, so a second failed rollback to it updates the same one. Without a
+          # readable report from the rollback job, the bug says so: production may be down either way.
+          if ! [[ $TARGET_ID =~ ^[0-9a-f-]{1,64}$ ]]; then
+            echo "::error title=No bug opened::The rollback job gave no version id."
+            exit 1
+          fi
+          if ! { base64 -d <<<"$BUG" > "$RUNNER_TEMP/bug.md" && [ -s "$RUNNER_TEMP/bug.md" ]; }; then
+            {
+              echo "**The rollback to Cloudflare version \`$TARGET_ID\` ran, and its job then failed without a readable report. Production may be down.**"
+              echo
+              echo "- Run: $RUN_URL"
+            } > "$RUNNER_TEMP/bug.md"
+          fi
+          labels="type:bug,priority:P1"
+          title="Production smoke check fails after rolling back $TARGET"
+          marker="<!-- factory-rollback-failed:$TARGET/production/$TARGET_ID -->"
+          { echo "$marker"; cat "$RUNNER_TEMP/bug.md"; } > "$RUNNER_TEMP/issue.md"
+          # Only issues, never pull requests, opened by this workflow's token, found by their first line.
+          number=$(gh issue list --repo "$REPO" --state open --author 'app/github-actions' --limit 200 --json number,body \
+            | jq -r --arg m "$marker" '[.[] | select(.body | startswith($m))][0].number // ""')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md" > /dev/null
+            url=$(gh issue view "$number" --repo "$REPO" --json url --jq .url)
+          elif ! url=$(gh issue create --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md" \
+                         --label "$labels"); then
+            echo "::warning::Could not add labels $labels (missing from the repo?); opening the issue without them."
+            url=$(gh issue create --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md")
+          fi
+          echo "Bug: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Smoke check failed after rollback::$url"

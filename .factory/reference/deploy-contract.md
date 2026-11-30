@@ -13,13 +13,17 @@ Terms:
 | Term | Meaning |
 | --- | --- |
 | Target | One thing that gets deployed, such as a web app or an app for one store: a key under `deploy`. |
-| Environment | Where a target runs: `preview`, `staging` or `production`. A target has at least one. |
+| Environment | Where a target runs: `preview`, `staging` or `production`. A target has at least one. A store target has `testflight` and `app-store` instead ([Store targets](#store-targets-the-store-app-variant)). |
 | Deploy | Putting one build of one commit into one environment. |
 | Release | A deploy to `production`. |
 | Rollback | Putting the version that was live before back into an environment, without a new build. |
 | Live version | What the platform says is running now. The platform's own record is the truth, never a file in the repo. |
 
 ## What every target provides
+
+A store target (an app that reaches its users through a store's review) meets the
+[store-app variant](#store-targets-the-store-app-variant) in place of rules 1, 3, 4 and 5; every other target meets
+the rules below as written.
 
 ### 1. Environments
 
@@ -100,7 +104,11 @@ Terms:
      refused), and one that failed, timed out or was cancelled refuses whatever the evidence. Whether a
      `ci.external` job is red on the default branch (the merge gate's rule 1, where a job skipped only because GitHub
      refused jobs it needs is not run, and not red) is the gate's alone: the release reads no workflow run of the
-     default branch, so it decides the same whichever way that run went. This recipe's own deploy jobs are not checks;
+     default branch, so it decides the same whichever way that run went. A recipe's own deploy jobs (its `ci_jobs`)
+     are not checks, and the two readers treat them differently: the release skips the ones its recipe passes with
+     `--ignore-check` (those that run on a pull request), while the merge gate never reads `ci_jobs` and judges them
+     like every other check on the head, so one that ran and failed blocks the merge until it is re-run (see what
+     each reader does with `recipe.yaml`, under "How a recipe declares itself");
   5. **the review in force when the gate record was written** (the latest review record written before it) is of
      that exact head (full SHA), or carries over to it (below), with `verdict=merge`, no open P0–P2 and no
      unresolved merge-blocking human gate, and every review marker later than it says the same (a clean merge
@@ -162,7 +170,10 @@ Terms:
   API exposes no edit history; changing another person's comment needs the same write access that writes records).
 
   A commit that came onto the default branch any other way (a direct push, or a merge outside the gate) is never
-  released, and neither is any later commit while it sits in the release range.
+  released on its own proof, and neither is any later commit while it sits in the release range. The one way past
+  such an earlier commit, or one whose records broke after its merge, is a person's approval that names it, within
+  the limits of rule 7 ("an earlier commit of the range can never be proven"); a recipe that does not offer that
+  refuses.
 - **Which checker proves it.** Every proof above, and the holds, migrations, breaking changes and version of rules 5
   and 7, comes from the core's release checker (`.factory/bin/factory-release-check`), and **never from the copy in
   the checkout being released**: that copy is part of what is under proof, so a commit that weakened it would grade
@@ -351,7 +362,8 @@ There are two paths, and every recipe picks one (`runs_on` in its manifest):
      [Settings of a machine recipe](#settings-of-a-machine-recipe)) and the core's release checker
      (`.factory/bin/factory-release-check`) all come from that checkout;
   2. passes each secret only to the action that needs it, as an environment variable, and never writes it to disk;
-  3. replaces every secret value in the output with `***` before anyone, agent or human, sees it;
+  3. replaces every secret value in the output with `***` before anyone, agent or human, sees it. That is not a
+     boundary on its own (fragments, values split across lines and encodings pass); rule 7 says which one comes first;
   4. is the only command the sandbox lets through to the keychain and to the deploy hosts. Agents see its output only;
   5. runs a recipe's build step, when it has one, before it reads any secret, inside the agents' sandbox: no keychain,
      no ssh-agent socket, no route to the deploy hosts. What the build leaves is data that the recipe copies or
@@ -382,7 +394,7 @@ them. Two kinds matter here:
 
 - **Merge-blocking gates stop the change before it reaches the default branch.** H3 (an account, a secret or money),
   H6 (a deploy that needs approval: a new target or environment, a first deploy, `approve: always`) and H8 (a store
-  submission) are merge-blocking whenever the merge itself would deploy or submit, like every gate except H7. A
+  submission or release) are merge-blocking whenever the merge itself would deploy or submit, like every gate except H7. A
   release never relies on catching them later.
 - **H7 (a data migration or a breaking change) is a release hold.** The pull request may merge; the review counts the
   hold in `release_hold=<n>` on its marker and lists `release hold: H7 <what>` under "Needs human". The release that
@@ -396,7 +408,12 @@ A deploy waits for your OK, whatever `approve` says, when any of these holds:
 - the environment has `approve: always`;
 - **a pull request merged in the release range recorded an H7 release hold**: any review marker on it, wherever it
   sits, has a `release_hold=` other than 0 (an unreadable count holds too), or a `release hold: H7 …` line appears in
-  its description or in a comment by a person;
+  its description or in a comment by a person. That text stays editable after the merge, and the description keeps
+  no edit history, so a token that may write to pull requests, or to issues (GitHub lets either one edit and delete
+  a pull request's comments), could remove a hold unseen: in a recipe's workflows, no job whose token may write to
+  pull requests, to issues or to the repository's contents runs a checkout, an action other than the pinned ones the
+  recipe allows, the deploy tool, or any step not reviewed with it, and the recipe's tests check this on every
+  rendered workflow;
 - **any commit** in the release range touches **a migration path** (the paths the recipe's settings name as
   migrations: those of stored data on the server, and those that set a client-side stored-data version, rule 4),
   even when a later commit reverts it, since the migration may already have changed stored data; or
@@ -419,6 +436,24 @@ A deploy waits for your OK, whatever `approve` says, when any of these holds:
   negative sentence ("no breaking changes"), or a branch that merged the default branch into itself and so carries
   migrations that are already live. A recipe lists its known false holds and refusals, and how to clear each, in
   its README. A false hold costs one approval; a missed one could cost data;
+- **an earlier commit of the range can never be proven** (rule 2): the release checker printed a `not-gated:` line
+  for it that no rerun can change, since records cannot be repaired after a merge. A recipe may hold for it instead
+  of refusing, and then only within these limits, which its README spells out for the person:
+  - the live commit is known, and the commit is an earlier first-parent commit of the range that the checker's own
+    line names: never the released commit, never a commit GitHub or the remote could not be read for, and never a
+    refusal about which checker judges;
+  - the approval names the released commit **and exactly** the unprovable commits that run found, each in full; a
+    missing, extra or shortened SHA counts for nothing, so an approval is never widened or replayed for other
+    commits. It counts only when an earlier run of the same deploy workflow, on the default branch, at the released
+    commit, created and finished before the approving run was created, held that commit for unprovable commits, as
+    only the platform's own record of that run shows (the run and the result of a step that runs only for such a
+    hold), never text in it or about it (an issue, a comment, a log), which an issue writer or a run's inputs can
+    shape. The list is the one the approving run finds itself;
+  - the held issue lists each such commit in full with the checker's reason; the approval is noted there with that
+    list before anything is deployed, and when that note cannot be written, nothing is; the deploy is the recipe's
+    ordinary one, so the live commit is named in the recipe's own format afterwards;
+  - such a release is never rolled back automatically (its range could not be shown), and the checker is never
+    asked to accept anything: it still prints the line, and the recipe's release step decides;
 - it needs **an account, money or a signing key** that is not set up yet;
 - it is **a store submission** (every one, decision 24; test builds go out after a green gate without waiting).
 
@@ -429,7 +464,8 @@ How waiting works:
   ends green with "held" in its summary. Holding never turns the default branch red, so merges continue.
 - You approve **one commit**: the approval carries the released commit's **full** 40-character SHA (a prefix could
   match another commit), so it never covers a later commit by accident, and it covers every reason the held issue
-  lists for that commit. The deploy run that carries it links it
+  lists for that commit, except commits that can never be proven, which it must also name one by one (above). The
+  deploy run that carries it links it
   on each pull request whose H7 hold it resolves and on the held issue (`<!-- factory:release-approved target=<t>
   env=<e> sha=<SHA> -->`), as `human-gates.md` asks. An approval for another commit counts for nothing. A held
   release stays held, night after night, until you approve it or a later approved release replaces it.
@@ -441,10 +477,215 @@ How waiting works:
   a client-side stored-data version bump, a rollback would also lock out every client that opened the release
   (rule 4), so a bad release there is fixed forward.
 - You give the OK yourself, in the native tool (decision 13): on GitHub (Actions → the deploy workflow → Run workflow,
-  with the SHA in its approve field) or in your terminal with `factory deploy <target> <env> --approve <sha>`, which
-  needs an interactive terminal. Agents never pass an approval: the `PreToolUse` hook blocks an agent command that
-  carries one, and `factory deploy` refuses `--approve` without a terminal. The agents share your GitHub identity, so
-  GitHub alone cannot tell your OK from an agent's; the hook and the terminal check are the guard (decision 17).
+  with the SHA in its approve field), with your own `gh workflow run <workflow> --ref <default branch> -f
+  approve=<sha>`, or, for a `runs_on: machine` recipe, with the recipe's own command in your own terminal, as its
+  README says.
+
+**`factory deploy`, approvals and the machine path: the owner's decisions of 25 Nov 2026 (gate H4).**
+
+- **D1. `factory deploy` never carries an approval.** People approve on GitHub or through each recipe's own command,
+  as above. The command refuses `--approve` in every spelling before it reads any file, and refuses a manifest action
+  with a word that names an approval; in agent-token mode the broker forwards no workflow input named like one, in
+  any command. This is a standing decision, not a gap a later change fills, because nothing in the factory proves
+  that an approval came from a person.
+  The agents share your GitHub identity (decision 31), so GitHub cannot tell your OK from an agent's. An interactive
+  terminal proves a terminal, not a person: an agent acting as you can open one. The `PreToolUse` hook that blocks an
+  agent command carrying an approval guards against mistakes, not against deliberate circumvention (decision 17). In
+  agent-token mode, and only while the project's isolation record passes, the agents' sandbox keeps them from the
+  ssh-agent, the keychain, the deploy hosts and your own login, so an approval that went through did not come from a
+  sandboxed agent. That says where it came from, not who gave it, and it does not cover tools outside the sandbox that
+  an agent can call (an MCP server that runs commands, an extension driving your logged-in browser). In mode off the
+  agents run as you, unsandboxed, and nothing tells their actions from yours. The decision is revisited only if
+  agents get an identity of their own (decision 31's deferred option).
+- **D2. A machine deploy or rollback through `factory deploy` runs only in agent-token mode.** In mode off the agents
+  run as you, outside any sandbox, so no boundary this command draws would hold against them. There it refuses every
+  deploy and rollback of a `runs_on: machine` recipe for good, and you run the recipe's own command by hand (its
+  README, Manual commands). A `runs_on: ci` recipe is not affected: its workflows run in GitHub Actions with
+  repository secrets, and `factory deploy` starts them in either mode.
+- **D3. The deploy escape opens one verb at a time.** Once the fixed, read-only machine status (step 2 below) has
+  merged and the project's isolation probe covers it, agents may run it outside their sandbox. The escape names
+  `factory-machine-status`, a command that runs that status verb and nothing else, never `factory deploy`, which since
+  step 4 also runs a machine deploy and rollback. Opening the escape is a later change to your own settings, which
+  agents cannot make (the runtime adapter's deploy escape, its condition 3).
+
+What `factory deploy` does today, and what each later step opens (each one is a reviewed core change of its own):
+
+| Step | What `factory deploy` then runs |
+| --- | --- |
+| **Today** | A `runs_on: ci` recipe: deploy, rollback and status start or read its workflows and follow the run, in either mode. A `runs_on: machine` recipe that lists no secrets: **`--status` in either mode, and deploy and rollback only in agent-token mode on (step 4)**; status runs through the fixed status verb of step 2 (the core's installed copy runs, its answer is re-parsed to a fixed shape, its log goes to the log folder only you can read). A recipe that lists secrets refuses every action, `--status` included. Deploy and rollback of a machine recipe (step 4) run only in agent-token mode on (D2), from your own terminal, with a passing isolation record that says `apply: pass` for the macOS version now running; in mode off they refuse for good. No keychain item is read. `--approve` refuses everywhere. The deploy escape stays disabled until you open it, in your own settings, for the status verb alone, through `factory-machine-status` (D3); you keep it open only once the control, the escape probe and the record have passed, and take it out otherwise (`docs/agent-tokens.md`, step 10). |
+| 1. A contained output boundary | Opens no machine action. Everything a machine action prints goes to a log that only you can read; the agent sees one fixed line that the command builds from its own inputs and a result it has checked. Replacing secret values in the output is not such a boundary: fragments, values split across lines and encodings pass. |
+| 2. The fixed, read-only machine status | `--status` for a machine recipe that lists no secrets, in either mode: a verb the command builds itself, never a word from the manifest, run from the installed, reviewed core copy, its output re-parsed to a fixed shape. In agent-token mode the sandbox keeps it from the ssh-agent until you open the escape for it (D3), once the isolation probe shows that an escaped command cannot run anything else unsandboxed. |
+| 3. A sandboxed build | Opens no deploy. A machine recipe's build runs before any credential is reached, in a sandbox without the keychain, the ssh-agent or the network, and only while the isolation probe shows that sandbox holds on this machine's operating system version. |
+| 4. Machine deploy and rollback (built) | Deploy and rollback of a machine recipe, in agent-token mode only (D2), from your own terminal, through steps 1 and 3: a plan with no SSH and no GitHub login (the release checker's GitHub reads go through the broker), the sandboxed build, the step that holds the ssh-agent inside step 1's boundary under a second sandbox profile (no keychain service, no credential file it names, writes only its own folders, unix sockets only the ssh-agent's; it still reads `~/.ssh` and `~/.gnupg`, which ssh and an ssh-agent need, and what it does not name), proven on your machine by the isolation check's apply probe (the record must say `apply: pass` for this macOS version), and a record whose GitHub steps go through the broker: the held issue closed (`issue-close`) and the version tag written (`tag-create`), after the target's version tags were fetched from GitHub before the plan. A held release or rollback is still approved by you with the recipe's own command (D1). The terminal check is a guard against mistakes, not a boundary; the deploy escape does not reach these verbs because it names `factory-machine-status` only. Extending it to them is a separate decision of yours, not made. |
+| 5. Keychain secrets on the machine path | Only once a recipe declares machine secrets; they are read only inside step 1's boundary. Until then a machine recipe that lists `secrets` refuses every action, status included. |
+
+## Store targets: the store-app variant
+
+A **store target** is an app that reaches its users through a store's review and a release that a person presses,
+such as an iPhone app on Apple's App Store. The factory cannot switch it live, check it at a URL or put an earlier
+build back, so a store target meets S1, S3, S4 and S5 below **in place of rules 1, 3, 4 and 5**. Rules 2, 6 and 7
+hold as written, with the additions in S2, S6 and S7. A recipe opts in with `store: true` in its manifest
+([`recipe.yaml`](#recipeyaml)); a recipe without it is no store target, and nothing in this section applies to it.
+The names here are Apple's; a recipe for another store adds its own two environment names to this section first.
+
+Terms, for a store target:
+
+| Term | Meaning |
+| --- | --- |
+| Version | What users see, `X.Y.Z` (Apple: `CFBundleShortVersionString`). |
+| Build number | A second number on each upload, one positive integer (Apple: `CFBundleVersion`). Apple tells builds apart by bundle ID, version and build number together, and may take a number again after a failed upload; the factory's own rule is stricter (S5). |
+| Processed build | An uploaded build that the platform has finished processing and lists as valid, so testers can install it. |
+| Live on `testflight` | The newest processed build that TestFlight lists for the app, whoever uploaded it. |
+| Live on `app-store` | The version the store sells now, with its build. A phased release is live from its start: new downloads get it at once, and only automatic updates follow over days. A version that is submitted, in review, or approved and waiting for its release is not live. |
+
+### S1. Environments (in place of rule 1)
+
+- A store target has at most two environments, each from `deploy.<target>.environments` with `when` and `approve` as
+  in rule 1, and no `url`:
+  - **`testflight`** uploads a build of one commit to the store's test track, where the app's internal testers can
+    install it. Triggers: those the recipe lists from `manual`, `merge` and `nightly`; rule 1's limit for a
+    `runs_on: machine` recipe (`manual` only) still holds. Test builds go out after a green gate without waiting
+    (decision 24), within rule 7.
+  - **`app-store`** submits a build that is already processed on `testflight` for the store's review, and nothing
+    else. Trigger `manual` only, and `approve: always`: `factory doctor` refuses any other value, since every
+    submission waits for a person (S7). A target with `app-store` also has `testflight`.
+- **No `preview` and no `staging`.** A pull request's build never goes to the test track, since whatever is processed
+  there can be submitted to the store. The recipe lists no environment in `needs_url`.
+- **The upload is the release.** The upload to `testflight` builds the binary that users will get, with its version
+  inside, so rules 2, 5 and 7 apply to it as to a release, over the range from the commit live on `testflight`.
+  `app-store` builds nothing: it submits a build that an upload already proved, and reads its own range again (S7).
+- **The platform's record is the truth** for both environments, as for every target: what TestFlight lists as
+  processed, and what the store sells.
+
+### S2. The build and its commit (in addition to rule 2)
+
+- The recipe records the commit's full SHA with each build, in a field that the platform keeps with the build and
+  returns through its API (the README names which field). The live commit of either environment is the one named on
+  its live build. A build that names none (one uploaded by hand or by another tool) makes the live commit unknown,
+  so the next upload or submission holds (rule 7).
+- The factory submits only a processed build that it uploaded itself, never one that failed processing or came
+  from elsewhere.
+
+### S3. A processed-build check after every upload (in place of rule 3)
+
+- After every upload, the recipe waits for the platform to finish processing that build (found by its version, its
+  build number and the commit named on it), for a bounded time that is a recipe setting. Processing often takes
+  minutes and sometimes much longer.
+- **It passes** when the platform lists that build as processed and valid, so that testers can install it. A build
+  the platform holds back (⚠ Unconfirmed: for Apple, a build whose export compliance is not answered stays
+  uninstallable) does not pass.
+- **It fails** when the platform reports the build invalid, or the time runs out. There is nothing to roll back:
+  testers keep the build that was live before. The version is not recorded (S5), the run fails, and a `type:bug`
+  issue labelled `priority:P1` names the commit, the run, the build number and what the platform said. The build
+  number is spent, so the next upload takes a new one (S5). A build that finishes processing after the time ran out
+  can still appear in TestFlight; the run says so, and that build is live without a version, like a release whose
+  recording failed (rule 5).
+- **After a submission** (S7), the recipe checks that the platform accepted it for review. A refused submission (for
+  example, store information missing) fails the run and adds the platform's reason to the held issue; it opens no P1
+  bug, since no user has the build. What the review decides is the recipe's `status` to report; acting on a
+  rejection is a person's (S4).
+
+### S4. Roll forward, never back (in place of rule 4)
+
+- **A store target has no rollback.** Its recipe has no `rollback` action, and `factory deploy <target> <env>
+  --rollback` refuses for it and points here. Neither step can put an earlier binary back.
+- **A bad build is fixed by a newer one:** the fix merges through the gate and goes to `testflight` with a higher
+  version and build number; when the bad build reached the store, the fixed one is submitted again (S7).
+  Client-side stored data needs no extra rule: a roll-forward keeps the newer stored-data version (rule 4).
+- **The factory may, on its own:** upload the fix to `testflight` under the usual rules, holds included; report the
+  state of both steps (`status`); prepare the held submission with its release notes.
+- **Only a person may**, in the store's own tool (App Store Connect, decision 13): expire a build in TestFlight, so
+  testers can no longer install it; withdraw a submission from review, or swap its build; pause or resume a phased
+  release; ask for an expedited review; remove a version from sale (new downloads stop; phones that have it keep it).
+  The recipe never calls these actions on the platform, and its README says how to do each one.
+- **There is no rollback hold.** Rule 4's holds for a rollback have nothing to guard; rule 7's holds before a
+  release matter more, since a build on the store stays on every phone that installed it, whatever comes after.
+
+### S5. Version, build number and release notes (in place of rule 5)
+
+- **The version** is computed by the core's release checker exactly as in rule 5, at the upload to `testflight`
+  (the range runs from the commit live there; the count starts from the highest version ever recorded for the
+  target). Each upload of a new commit gets a new version, so the store may skip versions that only testers saw.
+  An upload of the commit already live on `testflight` uploads nothing.
+- **Only a checker that reads store tags may version a store build.** The version is inside the binary from the
+  moment it is built, so a count that missed earlier store tags cannot be corrected afterwards. Before every
+  upload, before anything is built, the recipe asks the checker that rule 2 selects (the trusted copy, never the
+  checkout's) whether it reads `factory/<target>/v<X.Y.Z>+<build>` tags as recorded versions. The checker reports
+  this itself, as part of its command line (so it stays compatible across one release, rule 2). When it does not
+  say so, says no, or cannot be asked, the upload refuses, changing nothing.
+- **The build number belongs to the recipe**, in CI or on the machine, never to a person or a file in the repo. Its
+  policy is stricter than Apple's: every upload of a target takes a number higher than every number the app has had,
+  whatever the version, so a number never comes twice from the factory's own uploads even where Apple would allow
+  it. The factory never relies on the platform to refuse a duplicate. The guarantee covers the factory's uploads only:
+  a person or another tool that uploads to the same app between the last read and the upload is outside the
+  recipe's lock and reservations, and can take the same number for another version. Projects that want no such
+  collision upload only through the factory.
+  - **One at a time.** Only one upload of a target runs at a time (the recipe's concurrency group in CI, a lock on
+    the machine), or the recipe reserves the number before the build in a way that two runs cannot share.
+  - **The number** is one more than the highest of: every build number the platform lists for the app (every version
+    and every state: builds uploaded by hand or by another tool, and builds that failed processing, included); every
+    build number in the target's tags, fetched fresh from the remote; and every number the recipe has reserved for
+    the target, when it reserves. An attempt that failed before the platform listed it left no build behind, so its
+    number may come again; a number the platform listed, in any state, never comes again from the factory, as far as
+    its reads show (the intro's limit applies). A run that ends without uploading releases its reservation; one it
+    could not release stays counted, so a number is skipped, never reused.
+  - **Checked again right before the upload.** The recipe reads all of these again just before it uploads, with its
+    own reservation left out: it first checks that the reservation is still its own and no other run's, then takes
+    the highest of the platform's numbers, the tags and every other reservation. When that highest has reached its
+    number in the meantime, or the reservation is no longer its own, the upload refuses: the number is inside the
+    binary, so the next run builds again with a new one. A higher number another run reserved meanwhile refuses the
+    earlier run on purpose: numbers then go up in the order the uploads happen, never down.
+  - **Refused when unknown.** When any of these reads fails, returns fewer items than it says it holds, or holds a
+    number that does not parse, the highest is unknown and the upload refuses, changing nothing.
+- **Both numbers go into the build when it is built**, passed to the build tool so that they override what the
+  project's files say; never by a commit to the default branch, which would land outside the gate and, with
+  `when: merge`, be a release of its own.
+- **The recipe records them after a passing processed-build check**, as the lightweight tag
+  `factory/<target>/v<X.Y.Z>+<build>` on the released commit. `+<build>` is semantic versioning's build metadata,
+  which is ignored when versions are compared: the checker reads the `X.Y.Z` of such a tag as a recorded version
+  (checked before the upload, above), so rule 5's count and `version --at` stay as they are. A failed or held upload
+  records nothing.
+- **Every upload writes release notes**: rule 5's entry, with one more line after the range line,
+  `` Build `<build>`. ``
+- **Every submission's held issue carries the store's notes**: one entry for the range from the commit the store
+  sells to the submitted one (so it may span several test versions), headed with the submitted version. The text the
+  store shows for the version (Apple's "What's New") comes from the submitted commit, from a file the recipe's
+  settings name, or, without one, from that entry. Never from an issue, a comment or an input to the run, which could
+  change after your approval. The held issue shows that text before you approve.
+
+### S6. Signing (in addition to rule 6)
+
+Signing is part of the deploy, not of the build. The archive is built where no secret is reachable, and the job or
+action that holds the signing certificate and the store's API key takes it as data, signs it, uploads it and runs
+nothing from it (⚠ Unconfirmed: whether Apple's tools can sign an archive that was built without signing; the recipe
+confirms it). Both are secrets under rule 6, and setting them up is a person's (gate H3).
+
+### S7. Human gates for a store target (in addition to rule 7)
+
+- **The first upload to `testflight` waits for your OK**, as every first deploy does (rule 7), and the pull request
+  that adds the target or the environment is gate H6. Later uploads go out after a green gate without waiting,
+  unless rule 7 holds them (an H7 hold, a migration, a breaking change, an unknown live commit, a commit that can
+  never be proven).
+- **The submission's commit** is the full SHA named on the processed build being submitted (S2), not the default
+  branch's tip that rule 2 gives the `manual` trigger. That is the one exception to rule 2's choice of commit: rule
+  2's gate-chain proof, its trusted checker and every hold of rule 7 apply to that SHA unchanged. It must be a later
+  commit on the default branch's first-parent line than the one the store sells (any commit, while the store sells
+  nothing yet), and its build one the factory uploaded.
+- **Nothing goes to the store's review before a person approves it** (rule 7, decision 24). The `app-store` deploy
+  reads its range, from the commit the store sells to the submission's commit, with every check of rules 2 and 7,
+  and with the checker that rule 2 picks when the commit the store sells is taken as the live one. Then it holds:
+  one issue with the reasons, the store's notes and the store's text, and nothing changed on the platform. You
+  approve it as every held release is approved (rule 7): one full SHA, the submission's commit, given only by a
+  person. Only then does the factory's run that carries the approval send that build, its version and its text for
+  review, set to **manual release**, and it does nothing more.
+- **The store release is always a person's**, in App Store Connect once the review has passed: release now, or,
+  for an update, a phased release (Apple lets it be chosen while the version waits for its release). The recipe
+  never asks for an automatic release and never presses release, so no merge and no factory run puts a build in
+  front of store users. A change that would is gate H8.
+- **External testers are a person's too.** Giving a build to external testers sends it to Apple's beta review, a
+  store submission (H8); the factory's `testflight` reaches the internal testers only.
+- **Accounts and keys** (Apple Developer Program enrolment, the app's record in App Store Connect, the store's API
+  key, the distribution certificate) are gate H3, set up once by a person and listed in the recipe's `human_steps`.
 
 ## How a recipe declares itself
 
@@ -466,6 +707,7 @@ recipe: <name>                 # same as the folder name
 contract: 2                    # the version of this contract the recipe meets
 summary: <one line>
 runs_on: ci                    # ci | machine: where deploy, smoke check and rollback run, so where secrets live
+store: false                   # true only for a store target (the store-app variant); leaving it out means false
 environments:                  # the environments it supports, with the triggers each supports
   preview: [pr-label]
   production: [manual, merge, nightly]
@@ -478,27 +720,52 @@ migrations_key: <with key>     # the `with` key that lists migration paths (rule
 actions:                       # what `factory deploy` runs; for `ci`, workflow dispatches
   deploy: <command>
   approve: <command>           # the deploy with an approval; only you run it (rule 7)
-  rollback: <command>
+  rollback: <command>          # none for a store target (S4)
   status: <command>
   preview: <command>           # when it supports preview
+build:                         # a `runs_on: machine` recipe with a build step only (see "The build of a machine recipe")
+  command: <settings key>      # the key of .factory/deploy/<target>.yml that holds the build command
+  files: <settings key>        # the key that holds the JSON list of paths the build hands over
+  network: false               # whether the build needs the network; true refuses every build (v1 builds offline)
 templates:                     # what factory-init renders, and where
   - { from: templates/<file>, to: <path in the project>, for: <environment> }
-ci_jobs: [<job name>, ...]     # deploy jobs in CI: never required checks, never part of "main is green"
+ci_jobs: [<job name>, ...]     # deploy jobs in CI: never required checks (what each reader does with them: below)
 human_steps: [<one-time step only you can do>, ...]
 ```
 
 What each reader does with it:
 
 - **`factory doctor`** validates the target's `with` against `with`, checks that every environment and trigger is in
-  `environments`, that every environment in `needs_url` has a `url`, that the rendered templates match the current
+  `environments` (for a store recipe, the environments are `testflight` and `app-store`, and `app-store` has
+  `approve: always`, S1), that every environment in `needs_url` has a `url`, that the rendered templates match the current
   `factory.yaml` (a drifted workflow is a finding), and that no value looks like a secret.
 - **`factory-init` and `factory-update`** render `templates` for each target that uses the recipe, and list
   `human_steps` and `secrets` for you to do once. Re-rendering after a `factory.yaml` change is a normal PR.
-- **`factory deploy <target> <env> [--rollback [<version>]] [--approve <sha>] [--status]`** runs the matching action.
-  For `runs_on: ci` the actions dispatch the recipe's workflows on the default branch and follow the run, so the
-  secrets stay in CI. For `runs_on: machine` it runs them under the rules in rule 6.
-- **The merge gate** ignores `ci_jobs`: a deploy job is never a required check, and a failed or held deploy never
-  makes the default branch red. Production failures surface as `priority:P1` bugs instead (rule 3).
+- **`factory deploy <target> <env> [--rollback [<version>] | --status]`** runs the matching action of a `runs_on: ci`
+  recipe: it starts the recipe's workflows on the default branch and follows the run GitHub names for that start to
+  its end (`--status` lists the latest runs), so the secrets stay in CI. It never passes an approval: `--approve`
+  refuses, and a person approves through the recipe's own path (rule 7). For a `runs_on: machine` recipe that lists
+  no secrets it runs `--status` in either mode, and deploy and rollback only in agent-token mode on, from the
+  person's own terminal (rule 7, step 4); in mode off those refuse, and the person runs the recipe's own command by
+  hand, as its README says. A recipe that lists secrets refuses every action. It refuses a store target's rollback
+  (S4) and anything while the factory is paused. `factory machine-status <target> <env>` (and the machine tool
+  `factory-machine-status`, the deploy escape's one command) runs the machine status verb and nothing else.
+- **The merge gate** never reads `ci_jobs`. A deploy job is never a required check, and its workflow is in no
+  `ci.external` list, so the gate judges it as a job of a workflow no list names (merge-gate.md rule 2):
+  - skipped on the pull request's head, it needs no evidence while the pull request leaves its workflow's one file
+    unchanged, and blocks otherwise;
+  - **ran and failed, timed out or was cancelled, or is still running, on the head, it blocks the merge whatever the
+    evidence, until it is re-run and passes** (a failed preview or preview comment included);
+  - refused by Actions on the head, it blocks too, since no evidence entry can name it, until it runs.
+
+  The default branch's colour (merge-gate.md rule 1) reads the nightly and the `ci.external` jobs, never a deploy
+  job, so a failed or held deploy on the default branch never makes it red. Between nightlies, though, rule 1 proves
+  the tip's own merge with no deploy job set aside: a deploy job on that pull request's head that was still running
+  at its gate record or merge, or failed after the gate record, leaves the tip not shown green until a nightly passes
+  on it. Production failures surface as `priority:P1` bugs instead (rule 3).
+- **The release** (its gate-chain check, rule 2) skips the deploy jobs its recipe passes with `--ignore-check`: the
+  ones that run on a pull request, each named for its target. A failure of one of them never refuses a release; every
+  other check is judged as rule 2 says.
 - **The lead** reads `README.md` when it must deploy, roll back or explain a held release, and mentions a manual
   command only when the automatic path is unavailable (for example while CI is refused for billing).
 
@@ -519,6 +786,55 @@ so its settings for each target live in **`.factory/deploy/<target>.yml`**:
 - The recipe checks every value again when it reads the file (types, patterns, ranges), and refuses, changing
   nothing, a file that is missing, does not parse, holds an unknown or repeated key or a placeholder that was never
   rendered, misses a required value, or names another target.
+
+### The build of a machine recipe
+
+A `runs_on: machine` recipe that builds anything before it deploys declares it in a `build:` map of its manifest
+(`command`, `files`, `network`, as in [`recipe.yaml`](#recipeyaml) above). The map names settings; it holds no command.
+The core reads the manifest from its own installed copy of the recipe, never from the project, so a project's change
+cannot widen it. The device recipe's is `command: build`, `files: files`, `network: false`: the target's `build` setting
+is the command and its `files` setting is the list of paths to hand over.
+
+**When it runs.** A machine deploy through `factory deploy` (rule 7, step 4) calls it (`machine_build()` in
+`core/bin/factory.py`) once its plan says go, before the step that holds the ssh-agent; a held, refused or
+nothing-to-do plan builds nothing.
+
+The build runs in three steps, before any credential is reached:
+
+1. **Prepare.** A fresh folder under `~/Library/Caches/factory-build/<owner>__<repo>/` holds `src/`, the default
+   branch's tip written from git's objects (each object checked against its own name; no `.git`, no submodule), and an
+   empty `home/` and `tmp/`.
+2. **Build, sandboxed.** If the target's `build` setting is not empty, it runs as `/bin/sh -c <command>` under macOS
+   `sandbox-exec`, in `src/`, with an environment rebuilt from nothing, a fresh `HOME`, no input, and a time limit
+   (3600 seconds). Its output goes to a log in `~/Library/Logs/factory-deploy/<owner>__<repo>/`; the agent sees one
+   line with the outcome and the log's path. The sandbox denies by default and allows reads of the system folders, of
+   the toolchain folders you list on the machine (`build.read` in `~/.factory/github.json`, never from a project, see
+   `docs/agent-tokens.md`) and of its own three folders; it writes only to those three and `/dev/null`; it has no
+   network, unix sockets included. **Six folders are denied last, so that they win over every allow before them**
+   (their contents, extended attributes and every write; their metadata stays readable, so the build's own stdout and
+   stderr, a log in the sixth, still work): `~/Library/Keychains`, `~/.ssh`, `~/.config/gh`, `~/.factory`,
+   `~/.git-credentials` and `~/Library/Logs/factory-deploy` (the sixth: it holds what secret-holding actions printed).
+3. **Take.** The core, not the build, copies each path of the `files` setting into a new `release/` folder, by
+   descriptor: plain files, folders and links only, a link copied as a link, no setuid, setgid or sticky bit. It starts
+   only when `lsof` shows that no process of the build still holds anything in the run folder, and checks that again
+   after the copy. `release.manifest` lists the commit, its tree and every entry with its path, type, mode, and a
+   file's size and sha256 or a link's target.
+
+A target with an empty `build` setting runs no sandbox and needs no isolation record: its `files` are taken straight
+from `src/`.
+
+**What refuses, before anything is made or run** (each message says that nothing was run):
+
+- `network: true` in the manifest: a build on the machine runs offline. Build in CI, or leave `build` empty.
+- A platform other than macOS, when the target has a build command: there is no sandbox profile for it yet.
+- A project whose isolation record (`~/.factory/isolation/<owner>__<repo>.json`, written by you) does not say
+  `build: pass` for the macOS version now running, or says `pass` for another version. The message names the reason.
+  The record comes from the isolation check's `build` mode and `record --build pass` (`docs/agent-tokens.md`); an
+  update of macOS voids it until you run the probe again.
+- A `build.read` entry that is the home folder or holds it, or that holds or sits in a denied folder or the build
+  folder.
+- A `files` setting that is not a list of relative paths inside the checkout (no `..`, no `.git`), and a settings file
+  with a line the core does not read.
 
 ### Rendering rules for templates
 

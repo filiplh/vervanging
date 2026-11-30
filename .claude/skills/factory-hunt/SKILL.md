@@ -20,7 +20,7 @@ Everything specific to the project comes from its overlay; this skill names no a
 
 | You need | Read it from |
 | --- | --- |
-| The hunter areas, their scope, what to try, their tools and depth | `.factory/hunters.md` ([format](references/areas.md)); without it, one area per role in `factory.yaml` › `roles` |
+| The hunter areas, their scope, what to try, their tools and depth | `.factory/hunters.md` ([format](references/areas.md)); without it, one area per role in `factory.yaml` › `roles`; plus the area of each pack in `factory.yaml` › `packs` that ships one (`.factory/packs/<pack>/hunt-area.md`) |
 | What each priority means for this product | `.factory/hunters.md` › Priorities, on top of the [core definitions](references/bug-report.md#priorities) |
 | How to start the app for black-box testing | `factory.yaml` › `commands.serve.run`, `commands.serve.ready` |
 | Setup, verify and extra checks (for reproducing with tests) | `factory.yaml` › `commands.setup`, `commands.verify`, `commands.checks` |
@@ -73,6 +73,13 @@ overlay, never from this skill:
   user sees it) once the first passes show where the bugs are.
 - **`process`** is a core area that every project has. It needs no entry in the overlay, and an overlay area may not
   use the slug.
+- **Pack areas.** A pack adds an area only while `factory.yaml` › `packs` lists it and it ships
+  `.factory/packs/<pack>/hunt-area.md`: the `ui` pack adds `ui`, and any other pack with that file adds its own
+  area and its `hunter:<pack>` label by the same rule (factory-init creates the label). The slug is the pack's name;
+  the file uses the format of `.factory/hunters.md` and is listed with the others whether or not that file exists.
+  It needs no entry in the overlay; a section of `.factory/hunters.md` with the same slug replaces it. A hunter on a
+  pack area reads that file as its area (section 4, step 1). A pack that is not listed adds nothing, even when its
+  files are still on disk.
 
 Rules the lead keeps:
 
@@ -103,7 +110,8 @@ Rules the lead keeps:
 
 You are a hunter for one area. Your job is to break the app in that area and write down exactly how.
 
-1. **Set up.** Read `AGENTS.md`, your area in `.factory/hunters.md` (or your role file `.factory/roles/<role>.md`),
+1. **Set up.** Read `AGENTS.md`, your area in `.factory/hunters.md` (or your role file `.factory/roles/<role>.md`, or
+   a pack area's `.factory/packs/<pack>/hunt-area.md`),
    and load the skills your area names. Set `FACTORY_TEST_WORKERS` from `limits.test_workers` (core default 2). Run
    `commands.setup` once if it is set: in your own worktree it is allowed and expected, and so is its package manager
    adding to its own download cache. Install nothing else: no tools or browsers in shared locations, no global

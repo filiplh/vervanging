@@ -274,6 +274,15 @@ Then write the records and merge exactly as [merge-gate.md › 6](../../../.fact
 says: `factory gate <PR> --record` writes the gate record after checking that nothing moved or is running, and the
 merge of that head is yours. Never `--admin`.
 
+**A hand gate record for an H4 PR** (a rules or process change merged with records written by hand, because
+`factory gate` could not run or judge it) must still pass the release checker, or it blocks every later release:
+records cannot be repaired after the merge. So follow the checker's exact order: a review record of the final head
+with verdict `merge`, then the evidence, then the gate record. The order is the checker's rule, in
+[deploy-contract.md › 2](../../../.factory/reference/deploy-contract.md#2-a-build-from-a-green-gate-on-the-exact-commit)
+("The gate chain", links 2 and 4); the shape, and the proof of the merge right after it, are in
+[merge-gate.md › 6](../../../.factory/reference/merge-gate.md#6-the-records-then-the-merge) ("A gate record written by
+hand").
+
 ### Close out
 
 1. Check the issue closed (a `Refs` PR leaves it open: say what is left). Remove its `status:*` labels.

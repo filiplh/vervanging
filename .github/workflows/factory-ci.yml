@@ -1,11 +1,17 @@
 # Factory CI: the checks on a pull request. Written by factory-init from factory.yaml (`commands`, `ci.pr`,
 # `ci.skip_paths`) and rewritten by factory-update; don't edit it by hand, change factory.yaml instead.
 #
-# Sized for a shared minute budget (machine settings › ci.minutes_per_month, GitHub Free: 2,000 a month for all
-# private repos of the account, about 65 a day):
+# Sized for a shared minute budget (machine settings › ci.minutes_per_month, in Linux minutes; GitHub Free: 2,000 Linux
+# minutes a month for all private repos of the account, about 65 a day):
 # - A ready PR runs `verify`, then each other check in `ci.pr` whose `when` globs match a file the PR changes (ordered,
 #   last match wins; no `when` means every change). The checks start only after verify passed, so a red verify costs
 #   nothing more. Each job is named after its check, so `factory gate` can match it.
+# - A check runs on `ubuntu-latest` unless `ci.runners` names its runner (a check that needs Apple's tools runs on a
+#   `macos-*` runner, which costs more minutes: docs/factory-yaml.md › ci › Runners and macOS minutes). Only the
+#   labels in GITHUB_HOSTED below count as GitHub's own runners; any other runner is treated as one of your own and
+#   never runs a fork's PR or a public repo's (decision 22 of the factory's plan): the check is then left to local
+#   evidence. On macOS, the Xcode named in the repo's `.xcode-version` is selected for the check, the one place its
+#   version is pinned. Without `ci.runners` every job runs on ubuntu-latest and the Xcode step never runs.
 # - Draft PRs get a run whose jobs all skip: no billed minutes. Marking the PR ready for review starts the real checks.
 # - A newer push to the same PR cancels the older run.
 # - A PR that touches only `ci.skip_paths` starts no run at all (the `paths` filter below).
@@ -65,6 +71,10 @@ jobs:
         env:
           # ci.pr without verify: [{"name": ..., "run": ..., "when": [...] or null}, ...]
           CHECKS: '[]'
+          # ci.runners for the checks in ci.pr, as `RUNNERS: '{"<check>": "<runner label>" or [labels], ...}'`; absent,
+          # every check runs on ubuntu-latest.
+          PRIVATE: ${{ github.event.repository.private }}
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           # -z: NUL-separated raw paths, never C-quoted, so non-ASCII names and names with newlines match as they are.
           # --no-renames: a rename lists both the old and the new path, so moving a file out of a `when` area counts.
@@ -97,6 +107,40 @@ jobs:
                       result = not negate
               return result
 
+          # GitHub's own runner labels, exactly as GitHub documents them (github.com/actions/runner-images › Available
+          # Images; docs.github.com › GitHub-hosted runners and Larger runners; read 23 Nov 2026). A name is never
+          # judged by its prefix: a runner of your own may carry any label, `macos-local` included. A label GitHub
+          # adds later counts as a runner of your own until a core update lists it, which only ever skips a check.
+          GITHUB_HOSTED = {
+              "ubuntu-latest", "ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-slim",
+              "ubuntu-26.04-arm", "ubuntu-24.04-arm", "ubuntu-22.04-arm",
+              "windows-latest", "windows-2025", "windows-2025-vs2026", "windows-2022",
+              "windows-11-arm", "windows-11-vs2026-arm",
+              "macos-latest", "macos-26", "macos-15", "macos-26-intel", "macos-15-intel",
+              "macos-latest-xlarge", "macos-26-xlarge", "macos-15-xlarge",
+              "macos-latest-large", "macos-26-large", "macos-15-large",
+              "xcode-27", "xcode-27-xlarge",
+          }
+
+          def runner(name, runners):
+              # A label or a list of labels. GitHub-hosted only when it is one label of GITHUB_HOSTED; a list is
+              # always a runner of your own.
+              r = runners.get(name, "ubuntu-latest")
+              ok = (isinstance(r, str) and r) or (isinstance(r, list) and r and all(isinstance(x, str) and x for x in r))
+              if not ok:
+                  sys.exit(f"::error title=ci.runners::{name}: a runner label or a list of labels")
+              return r, isinstance(r, str) and r in GITHUB_HOSTED
+
+          # A runner of your own runs only a private repo's own pull request: exactly "true" and "false". Any other
+          # value, an empty one included, counts as not allowed.
+          own_allowed = os.environ.get("PRIVATE") == "true" and os.environ.get("FORK") == "false"
+
+          try:
+              runners = json.loads(os.environ.get("RUNNERS") or "{}")
+          except ValueError:
+              runners = None
+          if not isinstance(runners, dict):
+              sys.exit("::error title=ci.runners::RUNNERS is not a JSON map of check name to runner")
           with open(sys.argv[1], "rb") as f:
               changed = [os.fsdecode(p) for p in f.read().split(b"\0") if p]
           needed = []
@@ -104,8 +148,14 @@ jobs:
               when = check.get("when")
               hit = next((f for f in changed if when is None or selected(f, when)), None)
               if hit is not None:
-                  needed.append({"name": check["name"], "run": check["run"]})
-                  print(f"{check['name']}: needed ({'every change' if when is None else repr(hit)})")
+                  runs_on, hosted = runner(check["name"], runners)
+                  if not hosted and not own_allowed:
+                      # Decision 22: a runner of your own never runs a public repo's or a fork's code.
+                      print(f"::warning title={check['name']} not run::its runner is not GitHub-hosted, and this is a "
+                            "public repo or a fork's PR; the merge gate needs local evidence for it")
+                      continue
+                  needed.append({"name": check["name"], "run": check["run"], "runs_on": runs_on})
+                  print(f"{check['name']}: needed ({'every change' if when is None else repr(hit)}) on {runs_on}")
               else:
                   print(f"{check['name']}: not needed, no changed file matches its `when`")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -132,7 +182,8 @@ jobs:
     name: ${{ matrix.check.name }}
     needs: verify
     if: needs.verify.result == 'success' && needs.verify.outputs.checks != '[]'
-    runs-on: ubuntu-latest
+    # ubuntu-latest, or the check's runner from ci.runners.
+    runs-on: ${{ matrix.check.runs_on }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -142,6 +193,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Select the pinned Xcode
+        # The repo's `.xcode-version` (one version, such as 16.4) is the one place the Xcode version is pinned:
+        # factory doctor checks the same file on the machine. DEVELOPER_DIR, not xcode-select, so no sudo is needed.
+        if: runner.os == 'macOS' && hashFiles('.xcode-version') != ''
+        run: |
+          # The grammar factory doctor reads too: one to three numeric components (16, 16.4, 16.4.1), with only spaces,
+          # tabs and line ends around it. Anything else, a value over two lines included, is refused.
+          if ! v=$(python3 -I -c '
+          import re, sys
+          v = open(".xcode-version", encoding="utf-8").read().strip(" \t\r\n")
+          if not re.fullmatch(r"[0-9]+(\.[0-9]+){0,2}", v):
+              sys.exit(1)
+          print(v)'); then
+            echo "::error title=.xcode-version::it must hold one Xcode version, such as 16.4"; exit 1
+          fi
+          dev=""
+          for app in "/Applications/Xcode_$v.app" "/Applications/Xcode-$v.app"; do
+            if [ -d "$app/Contents/Developer" ]; then dev="$app/Contents/Developer"; break; fi
+          done
+          first=$(xcodebuild -version 2> /dev/null | head -n 1 || true)
+          if [ -z "$dev" ]; then
+            case $first in "Xcode $v" | "Xcode $v".*) dev=$(xcode-select -p) ;; esac
+          fi
+          if [ -z "$dev" ]; then
+            echo "::error title=Xcode $v::not installed on this runner; pick a runner image that has it, or change .xcode-version"
+            ls -d /Applications/Xcode*.app 2> /dev/null || true
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$dev" >> "$GITHUB_ENV"
+          DEVELOPER_DIR=$dev xcodebuild -version
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

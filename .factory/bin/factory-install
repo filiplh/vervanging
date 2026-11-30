@@ -10,9 +10,13 @@
 #   factory-install check  --target DIR
 #   factory-install no-stack-verify --target DIR
 #   factory-install fs-tool id PATH | fs-tool flush ROOT ROOT_ID GUARD_ID KIND QUEUE
+#   factory-install machine-install --source CLONE --tag vX.Y.Z --repo OWNER/NAME
+#   factory-install machine-update  --source CLONE --tag vX.Y.Z --repo OWNER/NAME
+#   factory-install machine-check   [--source CLONE --tag vX.Y.Z --repo OWNER/NAME] [--project DIR]...
 #
 # apply         Writes the overlay files from the core templates (only where missing), copies the core into the
-#               project (.claude/skills, .claude/agents, .factory/), renders the CI workflows and the deploy
+#               project (.claude/skills, .claude/agents, .factory/; each pack in PACKS: its skills/ to .claude/skills,
+#               its other files to .factory/packs/<pack>/), renders the CI workflows and the deploy
 #               recipes' templates, links .agents/skills, merges the hook and sandbox settings, and writes .factory/core.lock
 #               (the core version, the upstream factory repo, and the sha256 of every core file as the core ships it).
 #               In a repo that already has rules, CI or agent setup (brownfield), it keeps every existing file: the
@@ -51,6 +55,24 @@
 #               reader; once it names a real command, it fails (exit 1), so a CI workflow still rendered with the
 #               placeholder goes red instead of passing as the project's verify.
 # fs-tool       The descriptor-relative writer below (fs_tool), for factory-update's commit and rollback.
+# machine-install, machine-update, machine-check
+#               The machine copy of the core, for a person in their own terminal (never an agent): ~/.factory/bin/
+#               (core/bin without its tests, and core/templates/agent-tokens/machine/factory-machine-status when the
+#               tag has it) and ~/.factory/recipes/<recipe>/ (recipes/ without tests), which `factory deploy` runs
+#               and compares with a project's copy. Every file comes from the git objects of the
+#               commit that tag vX.Y.Z names in the clone CLONE (never its working tree), read with replacement objects
+#               off and each object hashed again against its own id; that commit must be the one
+#               GitHub gives for the same tag in OWNER/NAME (as pin resolves it), and the commit's
+#               plugin/.claude-plugin/plugin.json must say version X.Y.Z. Files are written 0444 (0555 when git marks
+#               them executable), bin/, recipes/ and every folder under recipes/ 0555, and ~/.factory/machine-core.lock
+#               (0444) records the version, the tag, the commit and every file's sha256 and mode. It refuses, writing
+#               nothing, when ~/.factory lies inside a git working tree, when a copy was left partly written
+#               (~/.factory/machine-core.partial is there), and when a file of the copy was edited, removed or added.
+#               It never writes, moves or removes factory-github or factory-isolation-check (the broker's own steps).
+#               install: only where no copy is installed (bin/ may hold just the broker's files). update: only over an
+#               intact installed copy; it replaces it. check: the installed copy is intact (exit 3 when not); with
+#               --tag, it is exactly that tag's; with --project DIR, which of that project's .factory/bin and
+#               .factory/recipes files differ from the machine copy.
 #
 # --source is the factory source: the folder that holds core/, runtime/ (and recipes/, packs/ when they exist) and
 # .claude-plugin/plugin.json, whose "version" is the core version being installed. In a clone of the factory repo that
@@ -63,7 +85,7 @@
 #
 # Needs: a POSIX shell, cp, find, awk, sort, sha256sum or shasum; python3 (standard library only) to check the action
 # pins in rendered workflows, to merge .claude/settings.json and the rules file and to write diffs, and Python 3.11+
-# for .codex/config.toml; gh for labels, status-issue and pin.
+# for .codex/config.toml; gh for labels, status-issue and pin; git, gh and python3 for the machine-* commands.
 # Exit codes: 0 done; 1 error, nothing half-written; 2 bad usage; 3 done, but some core files differ from the core
 # or need a person (listed as "differs"); 4 the project pins another core version (that is factory-update's job), or
 # the lock does not record the --update-from version; 5 the source changed since the dry run (--source-stamp) or
@@ -77,7 +99,7 @@ newline='
 '
 
 die() { printf '%s\n' "$prog: $*" >&2; exit 1; }
-usage() { sed -n '5,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 hash_file() {
   if command -v sha256sum > /dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1
@@ -88,10 +110,25 @@ hash_file() {
 [ $# -gt 0 ] || usage
 cmd=$1; shift
 SOURCE='' TARGET='' VALUES='' REPORT='' REPO='' DRY=0 PROPOSALS='' PROPOSE_WRITE=1 KEEP_LABELS=0 USE_FACTORY='' ADOPT='' NOT_STATUS=''
-UPDATE_FROM='' DECISIONS='' SOURCE_STAMP='' SOURCE_VERSION='' SOURCE_DIGEST=''
+UPDATE_FROM='' DECISIONS='' SOURCE_STAMP='' SOURCE_VERSION='' SOURCE_DIGEST='' TAG='' PROJECTS=''
 case $cmd in
   pin)
     [ $# -eq 2 ] || usage ;;
+  machine-install | machine-update | machine-check)
+    while [ $# -gt 0 ]; do
+      [ $# -ge 2 ] || usage
+      case $2 in '' | *"$newline"*) die "unsupported value for $1" ;; esac
+      case $1 in
+        --source) SOURCE=$2 ;;
+        --tag) TAG=$2 ;;
+        --repo) REPO=$2 ;;
+        --project) [ "$cmd" = machine-check ] || usage; PROJECTS="$PROJECTS$2$newline" ;;
+        *) printf '%s\n' "$prog: unknown option $1" >&2; usage ;;
+      esac
+      shift 2
+    done
+    if [ "$cmd" = machine-check ] && [ -z "$SOURCE$TAG$REPO" ]; then :
+    else [ -n "$SOURCE" ] && [ -n "$TAG" ] && [ -n "$REPO" ] || usage; fi ;;
   fs-tool)
     case ${1:-} in id) [ $# -eq 2 ] || usage ;; flush) [ $# -eq 6 ] || usage ;; *) usage ;; esac ;;
   apply | labels | status-issue | check | no-stack-verify)
@@ -121,7 +158,7 @@ case $cmd in
       esac
       shift
     done ;;
-  -h | --help) sed -n '2,70p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,92p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) printf '%s\n' "$prog: unknown command $cmd" >&2; usage ;;
 esac
 [ "$cmd" = apply ] || [ -z "$UPDATE_FROM$DECISIONS$SOURCE_STAMP" ] || usage
@@ -1688,7 +1725,22 @@ core_map() {
   [ ! -f "$SOURCE/core/templates/worktree-setup.sh" ] || echo 'core/templates/worktree-setup.sh|.factory/bin/worktree-setup.sh'
   emit_tree runtime .factory/runtime
   for _cm_r in $RECIPES; do emit_tree "recipes/$_cm_r" ".factory/recipes/$_cm_r"; done
-  for _cm_p in $PACKS; do emit_tree "packs/$_cm_p/skills" .claude/skills; done
+  for _cm_p in $PACKS; do emit_pack "$_cm_p"; done
+}
+
+# emit_pack <pack>: a pack's skills/ go to .claude/skills like the core's; every other file of the pack (its review
+# checklist, hunter area, setup notes) goes to .factory/packs/<pack>/, where the agents read it when factory.yaml's
+# packs lists the pack. Both are core files: locked, kept in sync by factory-update, removed when the pack is dropped.
+emit_pack() {
+  source_files "packs/$1" > "$WORK/tree"
+  while IFS= read -r _ep_f; do
+    _ep_f=${_ep_f#./}
+    case $_ep_f in *[[:space:]\|]*) die "unsupported file name in the core: packs/$1/$_ep_f" ;; esac
+    case $_ep_f in
+      skills/*) printf '%s|%s\n' "packs/$1/$_ep_f" ".claude/skills/${_ep_f#skills/}" ;;
+      *) printf '%s|%s\n' "packs/$1/$_ep_f" ".factory/packs/$1/$_ep_f" ;;
+    esac
+  done < "$WORK/tree"
 }
 
 # A values folder for one render: the answers, plus the overrides given as NAME=VALUE (NAME.drop=1 drops lines).
@@ -2265,7 +2317,7 @@ apply_run() {
   PACKS=$(val_lines PACKS)
   for _p in $PACKS; do
     valid_slug "$_p" || die "values: bad pack name: $_p"
-    [ -d "$SOURCE/packs/$_p/skills" ] || die "pack $_p is not in this core version"
+    [ -d "$SOURCE/packs/$_p" ] || die "pack $_p is not in this core version"
   done
   TARGETS='' RECIPES=''
   if [ -d "$VALUES/deploy" ]; then
@@ -2490,6 +2542,11 @@ labels() {
     for _d in "$VALUES"/roles/*/; do [ -d "$_d" ] || continue; _r=$(basename "$_d"); valid_slug "$_r" || die "bad role: $_r"; _roles="$_roles $_r"; done
   fi
   if [ -f "$VALUES/HUNTER_AREAS" ]; then _areas=$(val_lines HUNTER_AREAS); else _areas=$_roles; fi
+  # A pack that ships a hunter area (packs/<pack>/hunt-area.md) adds an area named after the pack.
+  for _p in $(val_lines PACKS); do
+    valid_slug "$_p" || die "bad pack name: $_p"
+    [ ! -f "$SOURCE/packs/$_p/hunt-area.md" ] || _areas="$_areas$newline$_p"
+  done
   for _a in $_areas; do valid_slug "$_a" || die "bad hunter area: $_a"; done
   _prev=$(val_lines PREVIEW_LABELS)
   for _p in $_prev; do printf '%s' "$_p" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9:_.-]*$' || die "bad preview label: $_p"; done
@@ -2643,6 +2700,12 @@ status_lookalikes() {
 
 # --- pin --------------------------------------------------------------------------------------------------------------
 pin() {
+  _sha=$(tag_sha "$1" "$2")
+  printf '%s@%s # %s\n' "$1" "$_sha" "$2"
+}
+
+# tag_sha OWNER/REPO TAG: the full commit SHA that GitHub gives for the tag (an annotated tag followed to its commit).
+tag_sha() {
   _repo=$1 _tag=$2
   valid_repo "$_repo" || die "not owner/repo: $_repo"
   printf '%s' "$_tag" | grep -Eq '^[A-Za-z0-9_.+-]+$' || die "not a tag: $_tag"
@@ -2655,7 +2718,7 @@ pin() {
   [ "${_o%% *}" = commit ] || die "$_repo $_tag does not resolve to a commit"
   _sha=${_o#* }
   printf '%s' "$_sha" | grep -Eq '^[0-9a-f]{40}$' || die "not a full commit SHA: $_sha"
-  printf '%s@%s # %s\n' "$_repo" "$_sha" "$_tag"
+  printf '%s\n' "$_sha"
 }
 
 # --- check ------------------------------------------------------------------------------------------------------------
@@ -2776,7 +2839,504 @@ PY
   check
 }
 
+# --- machine-install, machine-update, machine-check: the machine copy of the core under ~/.factory ------------------
+# The header says what they do. The shell resolves the tag on GitHub (tag_sha, as pin does); everything else is the
+# Python below: it reads the files from the clone's git objects, checks ~/.factory, and writes or compares.
+machine() {
+  command -v python3 > /dev/null 2>&1 || die "python3 (standard library only) is needed"
+  _mc=''
+  if [ -n "$TAG" ]; then
+    command -v git > /dev/null 2>&1 || die "git is needed"
+    printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || die "not a core version tag (vX.Y.Z): $TAG"
+    SOURCE=$(abs_dir "$SOURCE")
+    _mc=$(tag_sha "$REPO" "$TAG")
+  fi
+  python3 -I -B - "$cmd" "$SOURCE" "$TAG" "$_mc" "$REPO" "$PROJECTS" <<'MACHINE_PY'
+import hashlib, json, os, re, shutil, stat, subprocess, sys
+
+verb, source, tag, upstream, repo, projects = sys.argv[1:7]
+projects = [p for p in projects.split("\n") if p]
+BROKER = ("factory-github", "factory-isolation-check")     # the broker's own files: never written, moved or removed
+LOCK, PARTIAL = "machine-core.lock", "machine-core.partial"
+MACHINE_STATUS = ("core/templates/agent-tokens/machine", "factory-machine-status")   # installed as bin/<name>
+TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)")
+NAME = re.compile(r"[A-Za-z0-9_@+][A-Za-z0-9._@+-]{0,127}")
+SKIP = re.compile(r"(^|/)(tests|__pycache__)/|\.test\.[^/]*$|(^|/)\.DS_Store$|\.pyc$")
+LOCK_LINE = re.compile(r"([0-9a-f]{64})  (0444|0555)  ((?:bin|recipes)/\S+)")
+# How a person starts over; it opens only the bin folder itself, so the broker files keep their content and mode.
+REDO = ("remove it by hand and install again: chmod u+w ~/.factory/bin (the folder only), chmod -R u+w "
+        "~/.factory/recipes, rm -rf ~/.factory/recipes, find ~/.factory/bin -mindepth 1 -maxdepth 1 ! -type d ! -iname "
+        "factory-github ! -iname factory-isolation-check -exec rm -f {} +, rm -f ~/.factory/machine-core.lock "
+        "~/.factory/machine-core.partial, chmod 0555 ~/.factory/bin, then run factory-install machine-install")
+
+
+def broker(name):
+    """True for a broker file's name, in any case (a macOS file system usually ignores case)."""
+    return name.lower() in BROKER
+
+
+def fail(msg, rc=1):
+    sys.stderr.write("factory-install: %s\n" % msg)
+    sys.exit(rc)
+
+
+home = os.environ.get("HOME", "")
+if not os.path.isabs(home) or not os.path.isdir(home):
+    fail("HOME is not the absolute path of a folder")
+home = os.path.realpath(home)
+FAC = os.path.join(home, ".factory")
+
+
+def at(rel):
+    return os.path.join(FAC, *rel.split("/"))
+
+
+def lst(p):
+    try:
+        return os.lstat(p)
+    except FileNotFoundError:
+        return None
+
+
+def is_dir(p):
+    st = lst(p)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def read_plain(p):
+    """(bytes, stat) of a regular file opened without following a link; (None, None) for anything else."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None, None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, None
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b"".join(chunks), st
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+# --- the source: the files of the tag's commit, from git's objects (never the clone's working tree) ---
+# A clone can hold more than the tag says: a replacement ref (refs/replace/<oid>) makes git hand out other bytes for an
+# object, and a loose object file can hold bytes that do not hash to its name. Neither changes the commit id the tag
+# names. So every git call runs with replacement objects off, and every object read here (the commit, each tree on the
+# way to core/bin, recipes/ and plugin.json, and each blob) is hashed again from its raw bytes and refused when it is
+# not its own id. Trees are parsed here, never listed by git.
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+ENV.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1", LC_ALL="C")
+
+
+def git(root, args, data=None):
+    p = subprocess.run(["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", root] + args, input=data,
+                       env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return p.returncode, p.stdout
+
+
+def objects(root, wanted):
+    """The bytes of each (oid, kind) in `wanted`, read in one batch, each one's raw object hashed again: refused unless
+    it is exactly its own id."""
+    if not wanted:
+        return []
+    rc, out = git(root, ["cat-file", "--batch"], "".join(oid + "\n" for oid, _ in wanted).encode())
+    pos, got = 0, []
+    for oid, kind in wanted:
+        eol = out.find(b"\n", pos)
+        head = out[pos:eol].decode("ascii", "replace").split(" ") if eol >= 0 else []
+        if rc != 0 or len(head) != 3 or head[0] != oid or head[1] != kind or not head[2].isdigit():
+            fail("cannot read the %s object %s of %s from the clone; nothing was written" % (kind, oid, tag))
+        size = int(head[2])
+        data = out[eol + 1:eol + 1 + size]
+        algo = "sha1" if len(oid) == 40 else "sha256"
+        if len(data) != size or out[eol + 1 + size:eol + 2 + size] != b"\n" or \
+                hashlib.new(algo, b"%s %d\0" % (kind.encode(), size) + data).hexdigest() != oid:
+            fail("the %s object %s in the clone does not hash to its own id (a changed or planted object): the files "
+                 "are not the tag's; nothing was written" % (kind, oid))
+        got.append(data)
+        pos = eol + 2 + size
+    return got
+
+
+def tree_entries(data, raw):
+    """[(mode, name, oid)] of a tree object's raw bytes (`raw`: the length of a binary object id)."""
+    entries, i = [], 0
+    try:
+        while i < len(data):
+            sp = data.index(b" ", i)
+            nul = data.index(b"\0", sp)
+            oid = data[nul + 1:nul + 1 + raw]
+            if len(oid) != raw:
+                raise ValueError("short id")
+            entries.append((data[i:sp].decode("ascii"), data[sp + 1:nul].decode("utf-8"), oid.hex()))
+            i = nul + 1 + raw
+    except (ValueError, UnicodeDecodeError):
+        fail("a tree object of %s cannot be read; nothing was written" % tag)
+    return entries
+
+
+def from_tag():
+    """(version, commit, {rel: (bytes, mode)}) of tag `tag` in the clone `source`, checked against GitHub's commit."""
+    m = TAG.fullmatch(tag)
+    if not m:
+        fail("not a core version tag (vX.Y.Z): %s" % tag)
+    rc, out = git(source, ["rev-parse", "--show-toplevel"])
+    if rc != 0:
+        fail("--source %s is not a git checkout of the factory repo; nothing was written" % source)
+    root = out.decode("utf-8", "replace").strip()
+    rc, out = git(root, ["rev-parse", "--verify", "--quiet", "refs/tags/%s^{commit}" % tag])
+    commit = out.decode("ascii", "replace").strip()
+    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        fail("the clone %s has no tag %s (git fetch --tags first); nothing was written" % (root, tag))
+    if commit != upstream:
+        fail("tag %s in the clone names commit %s, but %s on GitHub names %s: the clone's tag is not the reviewed one; "
+             "nothing was written" % (tag, commit, repo, upstream))
+    raw = len(commit) // 2
+    first = objects(root, [(commit, "commit")])[0].split(b"\n", 1)[0].decode("ascii", "replace")
+    mt = re.fullmatch(r"tree ([0-9a-f]{40}|[0-9a-f]{64})", first)
+    if not mt:
+        fail("the commit of %s names no tree; nothing was written" % tag)
+    top = tree_entries(objects(root, [(mt.group(1), "tree")])[0], raw)
+
+    def subtree(path):
+        ents = top
+        for name in path.split("/"):
+            oid = next((o for mo, n, o in ents if n == name and mo == "40000"), None)
+            if oid is None:
+                return []
+            ents = tree_entries(objects(root, [(oid, "tree")])[0], raw)
+        return ents
+
+    def walk(prefix):
+        """[(path, mode, oid)] of every entry below `prefix` that is not a tree, each tree read and checked."""
+        todo, found = [(prefix, subtree(prefix))], []
+        while todo:
+            here, ents = todo.pop()
+            dirs = [("%s/%s" % (here, n), o) for mo, n, o in ents if mo == "40000"]
+            found += [("%s/%s" % (here, n), mo, o) for mo, n, o in ents if mo != "40000"]
+            datas = objects(root, [(o, "tree") for _, o in dirs])
+            todo += [(d, tree_entries(x, raw)) for (d, _), x in zip(dirs, datas)]
+        return found
+
+    pj = [o for mo, n, o in subtree("plugin/.claude-plugin") if n == "plugin.json" and mo in ("100644", "100755")]
+    try:
+        version = json.loads(objects(root, [(pj[0], "blob")])[0].decode("utf-8"))["version"] if pj else None
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        version = None
+    if version != m.group(1):
+        fail("plugin/.claude-plugin/plugin.json at %s does not say version %s; nothing was written" % (tag, m.group(1)))
+    # The deploy escape's one command lives with the agent-token templates and runs the factory.py next to it, so it
+    # is installed into bin/ too (a core file, not a broker file). A tag older than it simply has none.
+    status = [("%s/%s" % (MACHINE_STATUS[0], n), mo, o)
+              for mo, n, o in subtree(MACHINE_STATUS[0]) if n == MACHINE_STATUS[1]]
+    entries, taken = [], {}
+    for path, mode, obj in sorted(walk("core/bin") + walk("recipes")) + status:
+        if path.startswith("core/bin/"):
+            rel = "bin/" + path[len("core/bin/"):]
+        elif path.startswith("recipes/"):
+            rel = path
+        else:
+            rel = "bin/" + MACHINE_STATUS[1]
+        if SKIP.search(rel):
+            continue
+        # Names that differ only in case land on the same file or folder on a macOS volume (which usually ignores
+        # case), so the copy is compared without case: a file twice, or a folder spelt two ways, is refused.
+        parts = rel.split("/")
+        if rel.lower() in taken and path == "/".join(MACHINE_STATUS):
+            fail("%s at %s: core/bin holds a file of the same name (%s); nothing was written"
+                 % (path, tag, taken[rel.lower()][1]))
+        for i in range(1, len(parts) + 1):
+            here = "/".join(parts[:i])
+            seen = taken.setdefault(here.lower(), (here, path))
+            if i == len(parts) and seen[1] != path or seen[0] != here:
+                fail("%s at %s: %s has the same name in another case, and both would be the same file or folder on a "
+                     "volume that ignores case; nothing was written" % (path, tag, seen[1]))
+        if not all(NAME.fullmatch(x) for x in parts) or (parts[0] == "bin" and len(parts) != 2) or \
+                (parts[0] == "recipes" and len(parts) < 3):
+            fail("%s at %s: a name or a place the machine copy does not take; nothing was written" % (path, tag))
+        if parts[0] == "bin" and broker(parts[1]):
+            fail("%s at %s would replace a broker file, which keeps its own steps; nothing was written" % (path, tag))
+        if mode not in ("100644", "100755"):
+            fail("%s at %s is a link or not a plain file; the machine copy takes plain files only; nothing was written"
+                 % (path, tag))
+        entries.append((rel, obj, 0o555 if mode == "100755" else 0o444))
+    if not {"bin/factory", "bin/factory.py"} <= {e[0] for e in entries}:
+        fail("%s has no core/bin/factory and factory.py; nothing was written" % tag)
+    blobs = objects(root, [(obj, "blob") for _, obj, _ in entries])
+    files = {rel: (data, mode) for (rel, _, mode), data in zip(entries, blobs)}
+    return version, commit, files
+
+
+def lock_text(version, commit, files):
+    lines = ["# The machine copy of the factory core in this folder (bin/ and recipes/), written by factory-install.",
+             "# Never edit it: factory-install machine-update replaces the copy and this file together.",
+             "version: " + version, "tag: v" + version, "commit: " + commit]
+    lines += ["%s  %04o  %s" % (sha(d), mode, rel) for rel, (d, mode) in sorted(files.items())]
+    return ("\n".join(lines) + "\n").encode()
+
+
+# --- the installed copy: its lock, and what differs from it ---
+def read_lock():
+    """None when there is no lock; otherwise (meta, {rel: (sha256, mode)}, problems)."""
+    p = os.path.join(FAC, LOCK)
+    if lst(p) is None:
+        return None
+    data, _ = read_plain(p)
+    if data is None:
+        return {}, {}, ["edited  ~/.factory/%s (a link or not a plain file)" % LOCK]
+    meta, files, bad = {}, {}, 0
+    for line in data.decode("utf-8", "replace").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"(version|tag|commit): (\S+)", line)
+        if m and m.group(1) not in meta:
+            meta[m.group(1)] = m.group(2)
+            continue
+        m = LOCK_LINE.fullmatch(line)
+        if m and m.group(3) not in files and all(NAME.fullmatch(x) for x in m.group(3).split("/")):
+            files[m.group(3)] = (m.group(1), int(m.group(2), 8))
+            continue
+        bad += 1
+    if bad or set(meta) != {"version", "tag", "commit"} or not files:
+        return meta, files, ["edited  ~/.factory/%s (not as factory-install writes it)" % LOCK]
+    return meta, files, []
+
+
+def inspect(files):
+    """(content problems, writable folders) of the installed copy against its lock's `files`."""
+    content, folders = [], []
+    for top in ("bin", "recipes"):
+        st = lst(at(top))
+        if st is None:
+            content.append("missing  %s/" % top)
+        elif not stat.S_ISDIR(st.st_mode):
+            content.append("edited  %s (a link or not a folder)" % top)
+        elif stat.S_IMODE(st.st_mode) & 0o222:
+            folders.append("writable  %s/" % top)
+    for rel, (h, mode) in sorted(files.items()):
+        parts = rel.split("/")
+        if not all(is_dir(at("/".join(parts[:i]))) for i in range(1, len(parts))):
+            content.append("missing  %s (a folder on its way is missing or a link)" % rel)
+            continue
+        if lst(at(rel)) is None:
+            content.append("missing  " + rel)
+            continue
+        data, st = read_plain(at(rel))
+        if data is None:
+            content.append("edited  %s (a link or not a plain file)" % rel)
+        elif sha(data) != h:
+            content.append("edited  " + rel)
+        elif stat.S_IMODE(st.st_mode) != mode:
+            content.append("edited  %s (mode %04o, not %04o)" % (rel, stat.S_IMODE(st.st_mode), mode))
+    if is_dir(at("bin")):
+        for name in sorted(os.listdir(at("bin"))):
+            if "bin/" + name not in files and not broker(name):
+                content.append("extra  bin/" + name)
+    if is_dir(at("recipes")):
+        for top, dirs, names in os.walk(at("recipes")):
+            reltop = os.path.relpath(top, FAC).replace(os.sep, "/")
+            for d in list(dirs):
+                st = lst(os.path.join(top, d))
+                if st is None or not stat.S_ISDIR(st.st_mode):
+                    content.append("extra  %s/%s (a link)" % (reltop, d))
+                    dirs.remove(d)
+                elif stat.S_IMODE(st.st_mode) & 0o222:
+                    folders.append("writable  %s/%s/" % (reltop, d))
+            for n in sorted(names):
+                if "%s/%s" % (reltop, n) not in files:
+                    content.append("extra  %s/%s" % (reltop, n))
+    return content, folders
+
+
+def target_checks():
+    """Refuses (exit 1, nothing written) when ~/.factory lies in a git working tree, is not a plain folder, or holds a
+    partly written copy."""
+    p = FAC
+    while True:
+        if lst(os.path.join(p, ".git")) is not None:
+            fail("~/.factory (%s) is inside the git working tree at %s: the machine copy must lie outside every "
+                 "repository; nothing was written" % (FAC, p))
+        if os.path.dirname(p) == p:
+            break
+        p = os.path.dirname(p)
+    st = lst(FAC)
+    if st is not None and not stat.S_ISDIR(st.st_mode):
+        fail("~/.factory is a link or not a folder; nothing was written")
+    for top in ("bin", "recipes"):
+        st = lst(at(top))
+        if st is not None and not stat.S_ISDIR(st.st_mode):
+            fail("~/.factory/%s is a link or not a folder; nothing was written" % top)
+    if lst(os.path.join(FAC, PARTIAL)) is not None:
+        fail("~/.factory holds a partly written machine copy (~/.factory/%s is there); %s. Nothing was written"
+             % (PARTIAL, REDO))
+
+
+def new_file(path, data, mode):
+    """Writes `path` through a fresh temporary name next to it, then renames it into place."""
+    tmp = os.path.join(os.path.dirname(path), ".%s.new" % os.path.basename(path))
+    if lst(tmp) is not None:
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def write_copy(version, commit, files, old):
+    """Writes the copy: the partial marker first, the lock and the marker's removal last."""
+    if not is_dir(FAC):
+        os.mkdir(FAC, 0o700)
+    new_file(os.path.join(FAC, PARTIAL), ("%s %s\n" % (version, commit)).encode(), 0o444)
+    if is_dir(at("bin")):
+        os.chmod(at("bin"), 0o755)
+    else:
+        os.mkdir(at("bin"), 0o755)
+    for rel in old:
+        if rel.startswith("bin/") and rel not in files:
+            os.unlink(at(rel))
+    if is_dir(at("recipes")):
+        for top, dirs, _ in os.walk(at("recipes")):
+            os.chmod(top, 0o755)
+        shutil.rmtree(at("recipes"))
+    os.mkdir(at("recipes"), 0o755)
+    made = set()
+    for rel, (data, mode) in sorted(files.items()):
+        parts = rel.split("/")
+        for i in range(2, len(parts)):
+            d = "/".join(parts[:i])
+            if d not in made and not is_dir(at(d)):
+                os.mkdir(at(d), 0o755)
+            made.add(d)
+        new_file(at(rel), data, mode)
+    for d in sorted(made, key=lambda x: -x.count("/")):
+        os.chmod(at(d), 0o555)
+    os.chmod(at("recipes"), 0o555)
+    os.chmod(at("bin"), 0o555)
+    new_file(os.path.join(FAC, LOCK), lock_text(version, commit, files), 0o444)
+    os.unlink(os.path.join(FAC, PARTIAL))
+    lk = read_lock()
+    content, folders = inspect(lk[1])
+    if lk[2] or content or folders:
+        fail("the machine copy was written but does not check out: %s" % "; ".join(lk[2] + content + folders))
+
+
+def install(update):
+    target_checks()
+    lk = read_lock()
+    if not update and lk is not None:
+        fail("a machine copy is installed already (%s); factory-install machine-update replaces it. Nothing was "
+             "written" % lk[0].get("tag", "an unreadable lock"))
+    if update and lk is None:
+        fail("no machine copy is installed in ~/.factory (no ~/.factory/%s); factory-install machine-install writes "
+             "one. Nothing was written" % LOCK)
+    version, commit, files = from_tag()
+    old = {}
+    if update:
+        meta, old, problems = lk
+        content, folders = inspect(old)
+        if problems or content:
+            fail("the installed machine copy was edited or is incomplete (%s); %s. Nothing was written"
+                 % ("; ".join(problems + content), REDO))
+        if meta["commit"] == commit and not folders and {r: (sha(d), m) for r, (d, m) in files.items()} == old:
+            print("unchanged  the machine copy in ~/.factory is %s (commit %s)" % (tag, commit))
+            return 0
+    else:
+        others = [n for n in (os.listdir(at("bin")) if is_dir(at("bin")) else []) if not broker(n)]
+        if others:
+            fail("~/.factory/bin holds files this command did not write (%s); it shares that folder only with "
+                 "factory-github and factory-isolation-check. Nothing was written" % ", ".join(sorted(others)))
+        if is_dir(at("recipes")) and os.listdir(at("recipes")):
+            fail("~/.factory/recipes holds files this command did not write; nothing was written")
+    write_copy(version, commit, files, old)
+    was = " (was %s)" % lk[0]["tag"] if update else ""
+    print("%s  the machine copy in ~/.factory: %s (commit %s), %d files, read-only%s"
+          % ("updated" if update else "installed", tag, commit, len(files), was))
+    return 0
+
+
+def check():
+    rc = 0
+    if lst(os.path.join(FAC, PARTIAL)) is not None:
+        print("partly-written  ~/.factory/%s is there: %s" % (PARTIAL, REDO))
+        rc = 3
+    lk = read_lock()
+    if lk is None:
+        fail("no machine copy is installed in ~/.factory (no ~/.factory/%s); factory-install machine-install writes "
+             "one" % LOCK)
+    meta, files, problems = lk
+    content, folders = inspect(files)
+    for line in problems + content + folders:
+        print(line)
+        rc = 3
+    if not (problems or content or folders):
+        print("ok  the machine copy in ~/.factory is intact: %s (commit %s), %d files, read-only"
+              % (meta["tag"], meta["commit"], len(files)))
+    if tag:
+        version, commit, tfiles = from_tag()
+        want = {r: (sha(d), m) for r, (d, m) in tfiles.items()}
+        diffs = ["differs  %s  (not as in %s)" % (r, tag) for r in sorted(set(want) | set(files))
+                 if want.get(r) != files.get(r)]
+        if meta.get("commit") != commit:
+            diffs.insert(0, "differs  the copy records %s (commit %s), not %s (commit %s)"
+                         % (meta.get("tag"), meta.get("commit"), tag, commit))
+        for line in diffs:
+            print(line)
+        if diffs:
+            rc = 3
+        elif not (problems or content):
+            print("ok  the machine copy matches %s (commit %s)" % (tag, commit))
+    for proj in projects:
+        root = os.path.realpath(proj)
+        lockp = os.path.join(root, ".factory", "core.lock")
+        data, _ = read_plain(lockp)
+        m = re.search(r"^version: (\S+)$", data.decode("utf-8", "replace"), re.M) if data else None
+        pv = m.group(1) if m else "unknown"
+        n, bad = 0, []
+        for rel, (h, _mode) in sorted(files.items()):
+            if rel.startswith("recipes/") and not is_dir(os.path.join(root, ".factory", "recipes", rel.split("/")[1])):
+                continue
+            n += 1
+            d, _ = read_plain(os.path.join(root, ".factory", *rel.split("/")))
+            if d is None or sha(d) != h:
+                bad.append(rel)
+        for rel in bad:
+            print("differs  %s/.factory/%s  (%s)" % (root, rel, "not the machine copy's" if lst(
+                os.path.join(root, ".factory", *rel.split("/"))) else "missing"))
+        if bad:
+            rc = 3
+            print("differs  project %s (core %s): %d of %d files differ from the machine copy %s"
+                  % (root, pv, len(bad), n, meta.get("tag", "?")))
+        else:
+            print("ok  project %s (core %s): %d files match the machine copy %s" % (root, pv, n, meta.get("tag", "?")))
+    return rc
+
+
+try:
+    sys.exit(check() if verb == "machine-check" else install(verb == "machine-update"))
+except OSError as e:
+    left = lst(os.path.join(FAC, PARTIAL)) is not None and verb != "machine-check"
+    fail("%s: %s%s" % (verb, e, " (the write stopped part way: ~/.factory/%s stays, so the next run refuses; %s)"
+                       % (PARTIAL, REDO) if left else ""))
+MACHINE_PY
+}
+
 case $cmd in
+  machine-install | machine-update | machine-check) machine ;;
   apply) apply ;;
   labels) labels ;;
   status-issue) status_issue ;;

@@ -68,6 +68,37 @@ count). CI: `actions/setup-go` with `go-version-file: go.mod`. Hosts: `proxy.gol
 **.NET.** Markers: `*.sln`, `*.csproj`, `global.json`. Install `dotnet restore`; verify `dotnet test`. CI:
 `actions/setup-dotnet` with `global-json-file`. Hosts: `api.nuget.org`. Caches: `~/.nuget/packages`.
 
+**Swift and Xcode.** Markers, searched two levels down like the rest: `Package.swift` (a Swift package, with
+`Package.resolved` as its lockfile), a `*.xcodeproj` or `*.xcworkspace` folder (an Xcode project), and
+`.xcode-version` (the Xcode version the project builds with). They often sit in a folder of their own beside another
+stack: then it is a [mixed repo](#a-mixed-repo).
+- Install: `swift package resolve` for a package; an Xcode project resolves its packages in its build
+  (`xcodebuild -resolvePackageDependencies -project <project>` to do it ahead).
+- Tests: a package's `swift test --parallel --num-workers ${FACTORY_TEST_WORKERS:-2}`, which also runs on Linux when
+  it uses no Apple framework. An Xcode project's tests run on a simulator:
+  `xcodebuild test -scheme <scheme> -destination 'platform=<platform> Simulator,name=<device type>,OS=<version>'
+  -derivedDataPath <a folder inside the worktree> -parallel-testing-worker-count ${FACTORY_TEST_WORKERS:-2}`. Take the
+  scheme from `xcodebuild -list` and the command from the README or existing CI when they give one; a script in the
+  repo that wraps it is better than a long line in `factory.yaml`. The derived-data folder inside the worktree keeps
+  each worktree's build apart and out of the machine's shared one; add it to the ignore file.
+- **Not in verify** when the repo has another stack: a simulator build is slow, loads the machine and needs a Mac.
+  Propose it as a check with `heavy: true` and `when` set to the native app's folders, what it shares with the rest,
+  and `.xcode-version` ([questions.md](questions.md) question 7). A repo whose only stack is Swift keeps verify to
+  what runs without a simulator (a package's `swift test`, a lint), and the simulator tests are the check.
+- **The Xcode version:** `.xcode-version` when the repo has it; else the version the existing CI selects
+  (`xcode-select`, `DEVELOPER_DIR` or a `/Applications/Xcode_<version>.app` path), then the project's
+  `LastUpgradeVersion` (an upgrade check, not a pin: say so). Recommend writing it into `.xcode-version` (question 7):
+  it is the one place the version is pinned, read by the CI's macOS checks and by `factory doctor`.
+- CI: a check that needs Apple's tools runs on a macOS runner, through `ci.runners` (`macos-15`, or the label the
+  existing CI uses), so `verify` and the other checks stay on Linux. A macOS minute costs about ten Linux minutes in
+  a private repo (`docs/factory-yaml.md` in the factory repo › `ci` › Runners and macOS minutes): say so when you
+  propose the check for `ci.pr`. No toolchain action is needed; the workflow selects the pinned Xcode itself.
+- Hosts: the git hosts in `Package.resolved` (often `github.com`), and `swiftpackageindex.com` only when the
+  manifest names a registry. Caches: `~/Library/Caches/org.swift.swiftpm`, `~/Library/org.swift.swiftpm`; an Xcode
+  build without a derived-data folder of its own also writes `~/Library/Developer/Xcode/DerivedData`.
+- Simulator runtimes and devices: `xcrun simctl list runtimes` and `devicetypes`, when the machine has Xcode, give
+  the names the devices question takes ([questions.md](questions.md#the-ui-pack-and-its-screen-lines-question-6c)).
+
 **Ruby** (`Gemfile.lock`), **PHP** (`composer.lock`), **Elixir** (`mix.lock`): install `bundle install`,
 `composer install --no-interaction`, `mix deps.get`; verify from the README and CI. Their CI setup actions are
 third-party (gate H2), so prefer the runner's preinstalled tools when they are enough. Hosts: `rubygems.org`,
@@ -79,6 +110,15 @@ stack: it is the project's own word for it.
 **Nothing found.** When the README or the code names commands, ask for setup and verify (questions 4 and 5) and
 recommend those. When the repo has no code and no manifest at all (a new repo: a README, maybe a licence), it has no
 stack yet: follow [questions.md](questions.md#a-repo-with-no-stack-yet) instead of inventing one.
+
+## A mixed repo
+
+Two or more stacks in their own folders (a web app in one, a phone app in another, shared code in a third) are one
+repo with one `verify`. Keep `verify` to the fast stack every change needs, and give each slow or platform-bound
+suite a check whose `when` lists its own folders, the shared folders and its pins, so a change to one app never
+waits for the other's build. The pattern, with an example, is `docs/factory-yaml.md` in the factory repo ›
+`commands` › A mixed repo. Show the split in the findings, folder by folder, so the person can move a folder between
+checks before you ask question 7.
 
 ## Setup: the worktree script
 
@@ -94,6 +134,8 @@ copy-on-write instead of installing again, and falls back to the install command
   account).
 - Slow integration tests behind a marker or tag: the same.
 - Performance budgets: a check with `gate: false`, nightly only.
+- A native app's simulator tests (Swift and Xcode above): a heavy check with its `when`, in `ci.pr` on a macOS runner
+  through `ci.runners` only when the person accepts the minutes; never in `ci.nightly`, whose one job runs on Linux.
 
 ## Browser tool
 
@@ -102,7 +144,12 @@ A project whose screens are shown in a browser needs a browser tool for the vali
 templates, a frontend framework or bundler in a manifest, a `serve`, `preview` or `dev` script that serves pages, a
 web server framework that renders pages. Note too which browser tool the repo already has: an end-to-end runner's
 config or dependency (the same one an end-to-end suite check uses, below). A library, a command-line tool, firmware or
-an API with no pages has no browser screens: question 6b is skipped, and the findings say so.
+an API with no pages has no browser screens: question 6b is skipped, and the findings say so. A native app built with
+Xcode has screens too, shown in a simulator instead of a browser: question 6c covers them.
+
+The ui pack ([questions.md](questions.md#the-ui-pack-and-its-screen-lines-question-6c), question 6c) suits any
+project with screens. Note what the repo says about them: a viewport in its styles or test config, the smallest width
+its layout supports, light and dark styles, and for a native app the devices its existing CI or UI tests run on.
 
 ## Plan, decisions, spikes
 

@@ -156,8 +156,9 @@ not available in this mode, or a call fails, use the plain-text formats above.
 - **Sharpen the words.** When the user uses a term the glossary defines differently, say so: "The glossary says X
   means A; you seem to mean B. Which is it?" When a word is vague or overloaded, propose one precise term. Test a
   boundary with a concrete edge case you invent. When the user says how something works today, check the code; if
-  it disagrees, show them. A resolved term is logged as a decision (`Term: <word> means …`) with a glossary
-  follow-up; you do not edit the glossary during the grill.
+  it disagrees, show them. A resolved term is logged as its own decision row (`Term: <word> means …; avoid …`),
+  and the glossary follow-up cites those rows by id; a term never goes into the log only as a follow-up, because
+  `factory-plan` writes the glossary from the `Term:` rows alone. You do not edit the glossary during the grill.
 - **Route guesses about others; don't push them.** If the user answered for someone else and did not say whether
   they know, ask. A guess goes on that person's question list and into the log as an assumption, with any preference
   in it ("whatever is fastest") turned into something concrete you can test.
@@ -199,6 +200,14 @@ Path: `<grill folder>/YYYY-MM-DD-<slug>.md`, the slug a short kebab-case name fo
 the IDs and the rules for each section are in [references/decision-log.md](references/decision-log.md); keep the
 section names exactly, because `factory-plan` reads them.
 
+**Check the log** after every edit, and always before you set it to done:
+`sh <this skill's folder>/bin/decision-log-check <log>` ([bin/decision-log-check](bin/decision-log-check),
+`.claude/skills/factory-grill/bin/` in a project). It refuses a line the log's grammar does not allow, and fails,
+naming the gap, on a skipped or repeated D, A or P id, a missing field or section, and on a done log that still has
+open questions. Fix what it names before you go on;
+a skipped id is a decision an edit dropped, which comes back under its own id. Changing a log already marked done
+follows [references/decision-log.md › Changing a log already marked done](references/decision-log.md#changing-a-log-already-marked-done).
+
 Write the log as you go, but do not commit it during the grill. At the end, offer to commit it through the project's
 normal flow (a branch and a PR; never a push to the default branch), and do so only after a yes.
 
@@ -209,12 +218,19 @@ scope. Then:
 
 1. **Play back** the shared understanding in at most 200 words: the key decisions, the riskiest open assumption, and
    what is parked.
-2. **Confirm.** Ask the user to confirm it, and adjust the log until they do. Set its status to `done (<date>)`.
+2. **Confirm.** Ask the user to confirm it, and adjust the log until they do. Set its status to `done (<date>)`
+   and run the check; a done log that fails it is not done.
 3. **Propose follow-ups** in the log: changes to the plan, its decisions table, ADRs (mark the decisions that are
    *ADR candidates*: hard to reverse, surprising without context, and the result of a real trade-off; all three or
    none), the glossary or the rules file; new or updated issues (for example an `agent:human` issue holding the
-   questions only an end user can answer); notes for in-flight work. Apply one only after the user says yes, and
-   remember that a change to the rules file, an ADR or the plan's decisions is a human gate.
+   questions only an end user can answer); notes for in-flight work. Ask for **one yes per follow-up**, after the
+   summary is confirmed: confirming the summary approves no follow-up, even when it lists them, and a blanket "yes"
+   to the list, or a quick round, is not a yes to each ([which replies count](references/decision-log.md#what-counts-as-a-yes-for-a-follow-up)).
+   Mark each `(approved)` or `(declined)` as answered, apply one only after its yes, and remember that a change to
+   the rules file, an ADR or the plan's decisions is a human gate. The log is already done: writing the follow-ups
+   and their marks is completion metadata, not a reopening
+   ([the log reference](references/decision-log.md#changing-a-log-already-marked-done) says what is), so run the
+   check after them and leave the status as it is.
 4. **Hand off.** The next step is `factory-plan`: it reads this log and turns the decisions into the plan and its
    ADRs. Say so, and offer to start it. If the project does not have it, the approved follow-ups are the hand-off.
 5. **Context file.** If the project has no grill context file and will be grilled again, offer to write one from

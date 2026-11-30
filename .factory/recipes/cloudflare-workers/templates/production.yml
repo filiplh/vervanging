@@ -13,13 +13,18 @@
 #    final head and passed, with the same content and base, checks that backed it when it was written (local
 #    evidence never overrides a job that ran and failed) and a merge review of that exact head already in force
 #    then. Nothing since may contradict them. When that chain cannot be shown, the run refuses (red) and changes
-#    nothing. The checker is the copy in the live commit (with none known, in this commit's first parent), never the
-#    one in this checkout: a change to the checker is judged by the old one, and judges from the next release on.
+#    nothing, with one exception: an earlier commit of the range (never the released one) whose chain can never be
+#    shown holds instead (step 4). The checker is the copy in the live commit (with none known, in this commit's first
+#    parent), never the one in this checkout: a change to the checker is judged by the old one, and judges from the
+#    next release on.
 # 4. Holds for your OK, without changing anything and without failing, when: the Worker does not exist yet (first
 #    deploy), the live version names no commit the factory knows, the environment has `approve: always`, a pull
-#    request in the range recorded an H7 release hold, or any commit in the range has a breaking change or touches
-#    the migration paths. The OK names one commit in full, and the run links it on the held-release issue and, from
-#    a small job of its own whose token alone may write to pull requests, on the held pull requests.
+#    request in the range recorded an H7 release hold, any commit in the range has a breaking change or touches the
+#    migration paths, or an earlier commit can never be proven (step 3). The OK names one commit in full, and the run
+#    links it on the held-release issue and on the held pull requests. Past a commit that can never be proven, the OK
+#    also names exactly the commits the held-release issue lists, each in full, and counts only when an earlier run of
+#    this workflow, finished before this run was created, held that same commit for such commits, as GitHub's record
+#    of that run shows; the release deploys only once the approval and the list are noted on the held-release issue.
 # 5. Builds that exact commit in its own job, which holds no secret: setup, build, and wrangler's bundle of the Worker,
 #    handed on as an artefact of this run. A separate deploy job, which runs no project install, build or lifecycle
 #    script, checks the artefact (its digest, this run, this commit, plain files only), deploys it as it is with the
@@ -33,6 +38,13 @@
 #    `factory/<target>/v<X.Y.Z>`. The core's release checker computes it in step 3, from the same range and in the
 #    same run as the findings (deploy contract, rule 5). That job holds no secret and runs no project code: its token
 #    may write the repository's contents, and it only creates the tag, through GitHub's API.
+# Writes to GitHub come from small jobs of their own, each holding the one write scope it needs, with no secret, no
+# checkout, no action and no project code: one reviewed step through GitHub's API. `hold` opens or updates the
+# held-release issue, `note` notes the approval on it, `link` comments the approval on each held pull request,
+# `report` opens the bug of a failed release or closes the held-release issue after a passing one, and `record` tags
+# the version. A token that may write issues or pull requests can edit or delete a pull request's comments, and one
+# that may write pull requests its description, where H7 hold lines are read (deploy contract, rule 7); so the jobs
+# that check out code, run an action or run wrangler can only read them, and hand what they decided on as outputs.
 # Deploy runs are not checks: the merge gate ignores them, and a held or failed release never turns main red.
 # Secrets (deploy contract, rule 6): only the jobs that never run project code hold them (`release` and `deploy`), and
 # only in the steps that call Cloudflare. wrangler runs only as the recipe's pinned tool, installed by
@@ -45,6 +57,10 @@ on:
     inputs:
       approve:
         description: 'Only for a held release: the full 40-character commit SHA you approve'
+        required: false
+        default: ''
+      approve_unprovable:
+        description: 'Only when the held-release issue lists commits that can never be proven: exactly those full SHAs, separated by spaces'
         required: false
         default: ''
   # __FACTORY_TRIGGER__
@@ -107,10 +123,12 @@ jobs:
       version_tag: ${{ steps.check.outputs.version_tag }}
       live_version: ${{ steps.check.outputs.live_version }}
       held_prs: ${{ steps.check.outputs.held_prs }}
+      unproven: ${{ steps.check.outputs.unproven }}
+      hold: ${{ steps.hold.outputs.body }}
       approval: ${{ steps.approval.outputs.body }}
     permissions:
       contents: read
-      issues: write # the held-release issue, and the approval noted on it
+      issues: read # read only: the hold and note jobs write the held-release issue
       pull-requests: read # the pull requests merged in the range, their gate records, reviews and holds
       checks: read # the check runs on each gated head
       actions: read # whether a failed job really ran, or Actions never started it (local evidence counts only then)
@@ -188,6 +206,7 @@ jobs:
           LIVE_SHA: ${{ steps.live.outputs.sha }}
           LIVE_TAG: ${{ steps.live.outputs.tag }}
           APPROVE: ${{ inputs.approve }}
+          APPROVE_UNPROVABLE: ${{ inputs.approve_unprovable }}
         run: |
           reasons=()
           if [ "$EXISTS" != true ]; then
@@ -219,6 +238,7 @@ jobs:
           # first release), this commit's first parent: the default branch just before it. So a change to the
           # checker is judged by the old one, and judges from the next release on.
           refused=()
+          blocking=()
           why=""
           if [ -n "$LIVE_SHA" ]; then
             checker_commit=$LIVE_SHA
@@ -237,14 +257,15 @@ jobs:
           fi
           found=""
           if [ -n "$why" ]; then
-            refused+=("not-gated: ${SHA:0:7} $why")
+            blocking+=("not-gated: ${SHA:0:7} $why")
           else
             echo "Release checker: $RELEASE_CHECK as of $checker_commit"
             # With an unknown live commit, only this commit is proven and read for holds. The last line is this
             # release's version, computed by the same run from the same range as the findings.
             found=$(release_check check --from "$LIVE_SHA" --to "$SHA" --migrations "$MIGRATIONS" \
               --repo "$REPO" --branch "$DEFAULT_BRANCH" --prove --holds --target "$TARGET" \
-              --ignore-check "Preview build ($TARGET)" --ignore-check "Preview ($TARGET)")
+              --ignore-check "Preview build ($TARGET)" --ignore-check "Preview ($TARGET)" \
+              --ignore-check "Preview comment ($TARGET)")
           fi
           version_line=""
           while IFS= read -r line; do
@@ -255,14 +276,47 @@ jobs:
               *) reasons+=("$line") ;;
             esac
           done <<<"$found"
-          if [ ${#refused[@]} -gt 0 ]; then
+          # A commit that can never be proven (it merged outside the gate, or its records broke after the merge, which
+          # no later comment repairs) holds instead of refusing, and only your approval that names it releases past it.
+          # Only an earlier first-parent commit of a range from a known live commit, which the checker's own line
+          # names: never the released commit, never one GitHub or the remote could not be read for (run again). The
+          # checker still prints the line; this step decides.
+          unproven=()
+          range=""
+          if [ -n "$LIVE_SHA" ]; then
+            range=$(git rev-list --first-parent "$LIVE_SHA..$SHA")
+          fi
+          for line in "${refused[@]}"; do
+            rest=${line#not-gated: }
+            short=${rest%% *}
+            cause=${rest#"$short"}
+            cause=${cause# }
+            full=""
+            if [ -n "$range" ] && [[ $short =~ ^[0-9a-f]{7}$ ]] && [ "$short" != "${SHA:0:7}" ]; then
+              case $cause in
+                *'could not be checked'* | *'cannot be checked'* | *'could not be fetched'*) ;;
+                *)
+                  # Exactly one commit of the range has that prefix, or none counts.
+                  matches=$(grep "^$short" <<<"$range" || true)
+                  if [[ $matches =~ ^[0-9a-f]{40}$ ]]; then full=$matches; fi
+                  ;;
+              esac
+            fi
+            if [ -n "$full" ]; then
+              unproven+=("$full")
+              reasons+=("never proven: $full $cause")
+            else
+              blocking+=("$line")
+            fi
+          done
+          if [ ${#blocking[@]} -gt 0 ]; then
             {
               echo "## Refused: \`$TARGET\` production at \`${SHA:0:7}\`"
               echo
               echo "These commits cannot be shown to have passed the gate, so nothing is released:"
-              printf -- '- %s\n' "${refused[@]}"
+              printf -- '- %s\n' "${blocking[@]}"
             } >> "$GITHUB_STEP_SUMMARY"
-            for line in "${refused[@]}"; do echo "::error title=Not gated::$line"; done
+            for line in "${blocking[@]}"; do echo "::error title=Not gated::$line"; done
             exit 1
           fi
           version_re='^version: ([0-9]+\.[0-9]+\.[0-9]+) bump=[a-z]+ previous=[0-9a-z.]+ tag=(factory/[a-z0-9_-]+/v[0-9]+\.[0-9]+\.[0-9]+)$'
@@ -301,6 +355,58 @@ jobs:
             # Never echo the input itself: it could carry workflow commands.
             echo "::warning title=Approval ignored::The approval (${#approve} characters) is not the full commit $SHA. An approval covers one commit only, named in full."
           fi
+          # Past commits that can never be proven, the approval also names exactly the ones this run found, each in
+          # full: a missing, extra or shortened one, or one for another release, counts for nothing. And it counts only
+          # when an earlier run, finished before this run was created, held this same commit for commits that can never
+          # be proven: a person could read that run's list before approving. The list itself is the one this run found.
+          want=$(printf '%s\n' "${unproven[@]}" | sed '/^$/d' | sort -u)
+          given=$(tr -s ', \t\r' '\n' <<<"$APPROVE_UNPROVABLE" | tr 'A-F' 'a-f' | sed '/^$/d' | sort -u)
+          # That earlier run is proven only from what GitHub itself writes about it, never from text: not an issue or a
+          # comment, which anyone who may write issues can edit, and not a log, where the runner also prints a step's
+          # inputs. It is a run of this workflow file, on the default branch of this repository, at this very commit
+          # (so with this same workflow), successful, created and finished before this run was created, whose release
+          # job succeeded and in which the step "Held past commits that can never be proven" ran and succeeded. That
+          # step runs only when its run held its own commit for such commits; no input can make it run.
+          held_before() {
+            local now runs id
+            [[ $GITHUB_RUN_ID =~ ^[1-9][0-9]*$ ]] || return 1
+            now=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" | jq -r '.created_at // ""') || return 1
+            [[ $now =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+            runs=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?branch=$DEFAULT_BRANCH&head_sha=$SHA&status=success&per_page=20" \
+              | jq -r --arg now "$now" --arg path ".github/workflows/$WORKFLOW_FILE" --arg branch "$DEFAULT_BRANCH" \
+                  --arg repo "$REPO" --arg sha "$SHA" --argjson me "$GITHUB_RUN_ID" \
+                  '# A time counts only as a string in the exact shape GitHub writes, read as a real date; anything
+                   # else (missing, null, another type, a malformed or impossible date) is null and proves nothing.
+                   def at: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+                           then (try fromdateiso8601 catch null) else null end;
+                   ($now | at) as $t | if $t == null then error("this run has no readable creation time") else . end
+                   | .workflow_runs[] | (.created_at | at) as $created | (.updated_at | at) as $updated
+                   | select(.id != $me and .path == $path and .head_branch == $branch
+                     and .head_sha == $sha and .status == "completed" and .conclusion == "success"
+                     and .repository.full_name == $repo and .head_repository.full_name == $repo
+                     and $created != null and $updated != null and $created < $t and $updated < $t) | .id') || return 1
+            for id in $runs; do
+              [[ $id =~ ^[1-9][0-9]*$ ]] || continue
+              if gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" | jq -e --arg job "Release ($TARGET)" \
+                   --arg step "Held past commits that can never be proven" \
+                   'any(.jobs[]; .name == $job and .status == "completed" and .conclusion == "success"
+                        and any(.steps[]?; .name == $step and .status == "completed" and .conclusion == "success"))' \
+                   > /dev/null; then
+                return 0
+              fi
+            done
+            return 1
+          }
+          if [ "$given" != "$want" ]; then
+            if [ -n "$given" ] || [ "$approved" = true ]; then
+              # Never echo the input itself: it could carry workflow commands.
+              echo "::warning title=Approval ignored::The approval names $(grep -c . <<<"$given" || true) commits that can never be proven; this release goes past ${#unproven[@]}. It must name exactly the ones the held-release issue lists, each in full."
+            fi
+            approved=false
+          elif [ -n "$want" ] && [ "$approved" = true ] && ! held_before; then
+            echo "::warning title=Approval ignored::No earlier run of this workflow, finished before this one was started, held ${SHA:0:7} for commits that can never be proven. Run the release once without an approval, read the commits its held-release issue lists, then approve them."
+            approved=false
+          fi
           go=true
           if [ ${#reasons[@]} -gt 0 ] && [ "$approved" != true ]; then
             go=false
@@ -314,6 +420,9 @@ jobs:
             echo "approved=$approved"
             echo "data_risk=$data_risk"
             echo "held_prs=$held_prs"
+            echo "unproven=${unproven[*]}"
+            # Whether the commit held is this run's own (GITHUB_SHA): a nightly's commit can be an older one.
+            if [ "$SHA" = "$GITHUB_SHA" ]; then echo "own_commit=true"; else echo "own_commit=false"; fi
             echo "reasons=${#reasons[@]}"
             echo "version=$version"
             echo "version_tag=$version_tag"
@@ -321,11 +430,13 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Hold for your OK
+        id: hold
         if: steps.check.outputs.go == 'false'
         env:
           SHA: ${{ steps.commit.outputs.sha }}
           PROOF: ${{ steps.commit.outputs.proof }}
           DATA_RISK: ${{ steps.check.outputs.data_risk }}
+          UNPROVEN: ${{ steps.check.outputs.unproven }}
         run: |
           {
             echo "The release of \`$TARGET\` to production waits for your OK. Production stays on what is live now."
@@ -346,10 +457,21 @@ jobs:
               echo "Once approved, this release **will not be rolled back automatically** if its smoke check fails: a rollback restores code, not data, and old code may not work with what the new version changed. Rolling it back is a separate decision, with its own approval."
               echo
             fi
+            if [ -n "$UNPROVEN" ]; then
+              echo "**Commits that can never be proven.** The factory cannot show that these earlier commits passed the gate (review, checks, gate record), and that cannot be repaired after a merge. Releasing this commit releases them too. Before you approve, look at what each one changed:"
+              for commit in $UNPROVEN; do echo "- \`$commit\`"; done
+              echo
+            fi
             echo "To release this commit, do one of these yourself (agents never approve):"
-            echo "- GitHub: Actions → \"$GITHUB_WORKFLOW\" → Run workflow on \`$DEFAULT_BRANCH\`, with \`$SHA\` in **approve**;"
-            echo "- terminal: \`factory deploy $TARGET production --approve $SHA\`;"
-            echo "- or: \`gh workflow run $WORKFLOW_FILE --ref $DEFAULT_BRANCH -f approve=$SHA\`."
+            if [ -z "$UNPROVEN" ]; then
+              echo "- GitHub: Actions → \"$GITHUB_WORKFLOW\" → Run workflow on \`$DEFAULT_BRANCH\`, with \`$SHA\` in **approve**;"
+              echo "- or, in your own terminal: \`gh workflow run $WORKFLOW_FILE --ref $DEFAULT_BRANCH -f approve=$SHA\`."
+              echo "\`factory deploy --approve\` refuses: it never passes an approval."
+            else
+              echo "- GitHub: Actions → \"$GITHUB_WORKFLOW\" → Run workflow on \`$DEFAULT_BRANCH\`, with \`$SHA\` in **approve** and \`$UNPROVEN\` in **approve_unprovable**;"
+              echo "- or: \`gh workflow run $WORKFLOW_FILE --ref $DEFAULT_BRANCH -f approve=$SHA -f approve_unprovable='$UNPROVEN'\`."
+              echo "The approval must name exactly these commits. Any other list is ignored, and the release holds again."
+            fi
             echo
             echo "A later commit replaces this request: the next run updates this issue."
             echo
@@ -357,27 +479,40 @@ jobs:
             echo
             cat "$RUNNER_TEMP/notes.md"
           } > "$RUNNER_TEMP/hold.md"
-          url=$(bash "$RECIPE/bin/issue.sh" open "factory-deploy-hold:$TARGET/production" \
-            "Release of $TARGET to production waits for your OK (${SHA:0:7})" "$RUNNER_TEMP/hold.md" "status:needs-human")
+          # The hold job opens or updates the held-release issue with this text: this job's token can only read issues.
+          # One line of base64, so no text of the reasons or the notes can add a line to the step's outputs.
+          echo "body=$(base64 < "$RUNNER_TEMP/hold.md" | tr -d '\n')" >> "$GITHUB_OUTPUT"
           {
             echo "## Held: \`$TARGET\` production at \`${SHA:0:7}\`"
             echo
-            echo "Waiting for your OK: $url"
+            echo "Waiting for your OK: the hold job opens or updates the held-release issue, and its summary links it."
             echo
             sed 's/^/- /' "$RUNNER_TEMP/reasons.txt"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice title=Held::The release of ${SHA:0:7} waits for your OK: $url"
+          echo "::notice title=Held::The release of ${SHA:0:7} waits for your OK."
 
-      - name: Record the approval on the held-release issue
+      # Runs only when this run held its own commit for commits that can never be proven. Its name and its result
+      # ("success", or "skipped" when it did not run) are what GitHub records for a later approval past those commits to
+      # check, in the jobs API: no input, issue, comment or log line can make it run. Keep its name: that check names it.
+      - name: Held past commits that can never be proven
+        if: >-
+          success() && steps.check.outputs.go == 'false' && steps.check.outputs.unproven != '' &&
+          steps.check.outputs.own_commit == 'true'
+        env:
+          UNPROVEN: ${{ steps.check.outputs.unproven }}
+        run: |
+          echo "Held past commits that can never be proven, for your approval in a later run: $UNPROVEN" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the approval for the held-release issue and the held pull requests
         id: approval
         if: steps.check.outputs.go == 'true' && steps.check.outputs.approved == 'true' && steps.check.outputs.reasons != '0'
         env:
           SHA: ${{ steps.commit.outputs.sha }}
           ACTOR: ${{ github.actor }}
         run: |
-          # The approval came with this run, bound to this commit. Record it where human-gates.md expects it linked:
-          # here on the held-release issue, and through the job's `approval` output, by the link job on each held
-          # pull request (this job's token can only read pull requests).
+          # The approval came with this run, bound to this commit. It is linked where human-gates.md expects it, through
+          # the job's `approval` output: by the note job on the held-release issue and by the link job on each held
+          # pull request (this job's token can only read issues and pull requests).
           {
             echo "<!-- factory:release-approved target=$TARGET env=production sha=$SHA -->"
             echo "Release approval for \`$TARGET\` production at \`$SHA\`, given by @$ACTOR in $RUN_URL. It covered:"
@@ -385,7 +520,106 @@ jobs:
           } > "$RUNNER_TEMP/approval.md"
           # One line of base64, so no text of the reasons can add a line to the step's outputs.
           echo "body=$(base64 < "$RUNNER_TEMP/approval.md" | tr -d '\n')" >> "$GITHUB_OUTPUT"
-          bash "$RECIPE/bin/issue.sh" note "factory-deploy-hold:$TARGET/production" "$RUNNER_TEMP/approval.md" || true
+
+  hold:
+    name: 'Release hold (__FACTORY_TARGET__)'
+    needs: release
+    # Only when the release job held for your OK. Holds no secret, checks out nothing and runs no project code, package
+    # or action: one step opens or updates the held-release issue with the release job's text, through GitHub's API.
+    # A token that may write issues may also edit or delete a pull request's comments, where the release checker reads
+    # hold lines (deploy contract, rule 7); so only the small jobs like this one have one, and the release job, which
+    # runs the pinned wrangler, keeps issues read-only.
+    if: needs.release.outputs.hold != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # the held-release issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ needs.release.outputs.sha }}
+      HOLD: ${{ needs.release.outputs.hold }}
+    steps:
+      - name: Open or update the held-release issue
+        run: |
+          # The release job's text, posted only when the commit is a full SHA and the text decodes, and only on the open
+          # issue with this target's marker, which this step finds itself, or on a new one: nothing is posted otherwise.
+          if ! [[ $SHA =~ ^[0-9a-f]{40}$ ]] || ! base64 -d <<<"$HOLD" > "$RUNNER_TEMP/hold.md" ||
+             ! [ -s "$RUNNER_TEMP/hold.md" ]; then
+            echo "::error title=Hold not recorded::The release job gave no full commit, or no readable hold text."
+            exit 1
+          fi
+          marker="<!-- factory-deploy-hold:$TARGET/production -->"
+          title="Release of $TARGET to production waits for your OK (${SHA:0:7})"
+          { echo "$marker"; cat "$RUNNER_TEMP/hold.md"; } > "$RUNNER_TEMP/issue.md"
+          # Only issues, never pull requests, opened by this workflow's token, found by their first line.
+          number=$(gh issue list --repo "$REPO" --state open --author 'app/github-actions' --limit 200 --json number,body \
+            | jq -r --arg m "$marker" '[.[] | select(.body | startswith($m))][0].number // ""')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md" > /dev/null
+            url=$(gh issue view "$number" --repo "$REPO" --json url --jq .url)
+          elif ! url=$(gh issue create --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md" \
+                         --label status:needs-human); then
+            echo "::warning::Could not add the label status:needs-human (missing from the repo?); opening the issue without it."
+            url=$(gh issue create --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md")
+          fi
+          echo "Held-release issue: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Held::The release of ${SHA:0:7} waits for your OK: $url"
+
+  note:
+    name: 'Release approval note (__FACTORY_TARGET__)'
+    needs: release
+    # Only after the release job recorded an approval for this commit that resolves a hold. Holds no secret, checks out
+    # nothing and runs no project code, package or action: one step notes that approval on the held-release issue,
+    # through GitHub's API. Its token may write issues, which may also edit or delete a pull request's comments, where
+    # the release checker reads hold lines; so the release job, which runs the pinned wrangler, keeps issues
+    # read-only. The deploy waits for it, as for the link job: the approval is noted before anything is deployed.
+    if: needs.release.outputs.approval != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # the approval noted on the held-release issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ needs.release.outputs.sha }}
+      APPROVAL: ${{ needs.release.outputs.approval }}
+    steps:
+      - name: Note the approval on the held-release issue
+        run: |
+          # The release job's approval, noted only when it is the one for this target and this exact commit, and only on
+          # the open issue with this target's marker, which this step finds itself: nothing is posted otherwise.
+          approved="<!-- factory:release-approved target=$TARGET env=production sha=$SHA -->"
+          if ! [[ $SHA =~ ^[0-9a-f]{40}$ ]] || ! base64 -d <<<"$APPROVAL" > "$RUNNER_TEMP/approval.md" ||
+             [ "$(head -n 1 "$RUNNER_TEMP/approval.md")" != "$approved" ]; then
+            echo "::error title=Approval not noted::The release job's approval is not the one for $TARGET production at this commit."
+            exit 1
+          fi
+          marker="<!-- factory-deploy-hold:$TARGET/production -->"
+          # Except past commits that can never be proven (below), an issue that cannot be found or commented on is a
+          # warning, and the release goes on: the approval is in this run, and the link job comments it on each held
+          # pull request.
+          noted() {
+            local number
+            number=$(gh issue list --repo "$REPO" --state open --author 'app/github-actions' --limit 200 \
+              --json number,body | jq -r --arg m "$marker" '[.[] | select(.body | startswith($m))][0].number // ""') ||
+              return 1
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$REPO" --body-file "$RUNNER_TEMP/approval.md" > /dev/null || return 1
+              echo "noted on #$number"
+            fi
+          }
+          # Past commits that can never be proven, the note is the record of what the approval covered: when it cannot be
+          # written, or no held-release issue is open, this job fails and nothing is deployed.
+          if grep -q '^- never proven: ' "$RUNNER_TEMP/approval.md"; then
+            if ! out=$(noted) || [ -z "$out" ]; then
+              echo "::error title=Approval not noted::The approval past commits that can never be proven could not be noted on the held-release issue, so nothing is deployed."
+              exit 1
+            fi
+            echo "$out"
+          else
+            noted || echo "::warning title=Approval not noted::The approval could not be noted on the held-release issue."
+          fi
 
   link:
     name: 'Release approval link (__FACTORY_TARGET__)'
@@ -495,23 +729,25 @@ jobs:
 
   deploy:
     name: 'Release deploy (__FACTORY_TARGET__)'
-    needs: [release, link, build]
-    # Also after a failed build, to open the bug. Only once the approval is linked on every held pull request
-    # (deploy contract, rule 7): the link job passed, or it was skipped because nothing is held. A failed, cancelled
-    # or skipped link job with held pull requests deploys nothing. Holds the secrets, and runs no project install,
-    # build or lifecycle script: only the recipe's own scripts, the core's release checker and the pinned wrangler,
-    # on files it checked.
+    needs: [release, note, link, build]
+    # Also after a failed build, to report the failure. Only once the approval is linked on every held pull request and
+    # noted on the held-release issue (deploy contract, rule 7): the link and note jobs each passed, or were skipped
+    # because nothing is held (link) or nothing needed an approval (note). A failed, cancelled or otherwise skipped
+    # link or note job deploys nothing. Holds the secrets, and runs no project install, build or lifecycle script:
+    # only the recipe's own scripts, the core's release checker and the pinned wrangler, on files it checked. Its token
+    # can only read the repository: the report job opens the bug or closes the held-release issue, from its outputs.
     if: >-
       !cancelled() && needs.release.result == 'success' && needs.release.outputs.go == 'true' &&
-      (needs.link.result == 'success' || (needs.link.result == 'skipped' && needs.release.outputs.held_prs == ''))
+      (needs.link.result == 'success' || (needs.link.result == 'skipped' && needs.release.outputs.held_prs == '')) &&
+      (needs.note.result == 'success' || (needs.note.result == 'skipped' && needs.release.outputs.approval == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-      issues: write # the P1 or P2 bug, and closing the held-release issue
+    outputs:
+      bug: ${{ steps.failed.outputs.bug }}
+      priority: ${{ steps.failed.outputs.priority }}
     env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       SHA: ${{ needs.release.outputs.sha }}
     steps:
@@ -638,7 +874,8 @@ jobs:
           $WRANGLER rollback "$PREVIOUS" --name "$WORKER" --yes --message "factory: smoke check failed for ${SHA:0:12}"
           bash "$RECIPE/bin/smoke.sh" "$URL" "$SMOKE"
 
-      - name: Open a bug (P1 when production fails its smoke check)
+      - name: Write the bug report (P1 when production fails its smoke check)
+        id: failed
         if: steps.smoke.outcome == 'failure' || failure()
         env:
           PREVIOUS: ${{ needs.release.outputs.live_version_id }}
@@ -650,12 +887,10 @@ jobs:
         run: |
           if [ "$SMOKE_OUTCOME" != failure ]; then
             # Setup, build or deploy failed: the live version did not change, unless `wrangler deploy` failed halfway.
-            labels="type:bug,priority:P2"
-            title="Production release of $TARGET failed at ${SHA:0:7}"
+            priority=P2
             what="The release failed before its smoke check (setup, build or deploy); see the run. Production most likely still runs the previous release; check with \`factory deploy $TARGET production --status\`."
           else
-            labels="type:bug,priority:P1"
-            title="Production smoke check failed for $TARGET at ${SHA:0:7}"
+            priority=P1
             case $ROLLBACK_OUTCOME in
               success)
                 if [ -n "$LIVE_VERSION" ]; then back="release \`$LIVE_VERSION\` (Cloudflare version \`$PREVIOUS\`)"
@@ -682,10 +917,14 @@ jobs:
             echo
             cat "$RUNNER_TEMP/notes.md" 2>/dev/null || echo "(none)"
           } > "$RUNNER_TEMP/bug.md"
-          url=$(bash "$RECIPE/bin/issue.sh" open "factory-deploy-failed:$TARGET/production/${SHA:0:12}" \
-            "$title" "$RUNNER_TEMP/bug.md" "$labels")
-          { echo "## Failed: \`$TARGET\` production at \`${SHA:0:7}\`"; echo; echo "$what"; echo; echo "Bug: $url"; } >> "$GITHUB_STEP_SUMMARY"
-          echo "::error title=Release failed::$url"
+          # The report job opens the bug with this text: this job's token cannot write issues. One line of base64, so no
+          # text of the notes can add a line to the step's outputs.
+          {
+            echo "priority=$priority"
+            echo "bug=$(base64 < "$RUNNER_TEMP/bug.md" | tr -d '\n')"
+          } >> "$GITHUB_OUTPUT"
+          { echo "## Failed: \`$TARGET\` production at \`${SHA:0:7}\`"; echo; echo "$what"; echo; echo "The report job opens the $priority bug, and its summary links it."; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Release failed::The release of ${SHA:0:7} failed; the report job opens a $priority bug."
           exit 1
 
       - name: Release notes
@@ -693,6 +932,7 @@ jobs:
         env:
           PROOF: ${{ needs.release.outputs.proof }}
           VERSION: ${{ steps.deploy.outputs.version_id }}
+          UNPROVEN: ${{ needs.release.outputs.unproven }}
         run: |
           {
             echo "## Released: \`$TARGET\` production at \`${SHA:0:7}\`"
@@ -700,11 +940,95 @@ jobs:
             echo "- URL: $URL"
             echo "- Cloudflare version: \`${VERSION:-unknown}\`"
             echo "- Gate: $PROOF"
+            if [ -n "$UNPROVEN" ]; then echo "- Released past commits that can never be proven, with your approval: $UNPROVEN"; fi
             echo "- Roll back: \`factory deploy $TARGET production --rollback\`"
             echo
             cat "$RUNNER_TEMP/notes.md"
           } >> "$GITHUB_STEP_SUMMARY"
-          bash "$RECIPE/bin/issue.sh" close "factory-deploy-hold:$TARGET/production" "Released \`${SHA:0:7}\` in $RUN_URL." || true
+
+  report:
+    name: 'Release report (__FACTORY_TARGET__)'
+    needs: [release, deploy]
+    # After the deploy job passed or failed (a cancelled or skipped one reports nothing): it opens the bug of a failed
+    # release, or closes the held-release issue after a passing one. The explicit status function matters: without
+    # one, Actions adds `success()` over every job before this one, so a failed deploy, or a note or link job skipped
+    # because nothing needed it, would skip the report. Holds no secret, checks out nothing and runs no project code,
+    # package or action: its token may write issues, which may also edit or delete a pull request's comments, where the
+    # release checker reads hold lines; so the deploy job, which runs the pinned wrangler, hands its report on instead.
+    if: "!cancelled() && (needs.deploy.result == 'success' || needs.deploy.result == 'failure')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # the P1 or P2 bug, and closing the held-release issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SHA: ${{ needs.release.outputs.sha }}
+      BUG: ${{ needs.deploy.outputs.bug }}
+      PRIORITY: ${{ needs.deploy.outputs.priority }}
+    steps:
+      - name: Open a bug (P1 when production fails its smoke check)
+        if: needs.deploy.result == 'failure'
+        run: |
+          if ! [[ $SHA =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=No bug opened::The release job gave no full commit."
+            exit 1
+          fi
+          # The deploy job's report, as a P1 or a P2. Without a readable one (the deploy job failed before it wrote it),
+          # the bug says so, as a P1: whether production changed is not known.
+          if ! { [[ $PRIORITY =~ ^P[12]$ ]] && base64 -d <<<"$BUG" > "$RUNNER_TEMP/bug.md" && [ -s "$RUNNER_TEMP/bug.md" ]; }; then
+            PRIORITY=unknown
+            {
+              echo "**The release failed, and its deploy job gave no readable report. Production may have changed.** See the run, and check with \`factory deploy $TARGET production --status\`."
+              echo
+              echo "- Commit: \`$SHA\`"
+              echo "- URL: $URL"
+              echo "- Run: $RUN_URL"
+            } > "$RUNNER_TEMP/bug.md"
+          fi
+          case $PRIORITY in
+            P1) labels="type:bug,priority:P1" title="Production smoke check failed for $TARGET at ${SHA:0:7}" ;;
+            P2) labels="type:bug,priority:P2" title="Production release of $TARGET failed at ${SHA:0:7}" ;;
+            *) labels="type:bug,priority:P1" title="Production release of $TARGET failed at ${SHA:0:7}" ;;
+          esac
+          marker="<!-- factory-deploy-failed:$TARGET/production/${SHA:0:12} -->"
+          { echo "$marker"; cat "$RUNNER_TEMP/bug.md"; } > "$RUNNER_TEMP/issue.md"
+          # Only issues, never pull requests, opened by this workflow's token, found by their first line.
+          number=$(gh issue list --repo "$REPO" --state open --author 'app/github-actions' --limit 200 --json number,body \
+            | jq -r --arg m "$marker" '[.[] | select(.body | startswith($m))][0].number // ""')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md" > /dev/null
+            url=$(gh issue view "$number" --repo "$REPO" --json url --jq .url)
+          elif ! url=$(gh issue create --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md" \
+                         --label "$labels"); then
+            echo "::warning::Could not add labels $labels (missing from the repo?); opening the issue without them."
+            url=$(gh issue create --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/issue.md")
+          fi
+          echo "Bug: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Release failed::$url"
+
+      - name: Close the held-release issue
+        if: needs.deploy.result == 'success'
+        run: |
+          if ! [[ $SHA =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Held-release issue not closed::The release job gave no full commit."
+            exit 1
+          fi
+          marker="<!-- factory-deploy-hold:$TARGET/production -->"
+          # An issue that cannot be found or closed is a warning: the release is out, and the run stays green.
+          closed() {
+            local number
+            number=$(gh issue list --repo "$REPO" --state open --author 'app/github-actions' --limit 200 \
+              --json number,body | jq -r --arg m "$marker" '[.[] | select(.body | startswith($m))][0].number // ""') ||
+              return 1
+            if [ -n "$number" ]; then
+              gh issue close "$number" --repo "$REPO" --comment "Released \`${SHA:0:7}\` in $RUN_URL." > /dev/null ||
+                return 1
+              echo "closed #$number"
+            fi
+          }
+          closed || echo "::warning title=Held-release issue not closed::The held-release issue could not be closed."
 
   record:
     name: 'Release version (__FACTORY_TARGET__)'

@@ -13,6 +13,9 @@
 #   build or lifecycle script: it installs the recipe's pinned wrangler (version and checksum, bin/deploy-tool.sh),
 #   checks the artefact as untrusted data and uploads it as it is (--no-bundle). Secrets reach only the steps that
 #   call Cloudflare. Fork and bot PRs get no secrets, so they skip.
+# - A third job, `comment`, posts the URLs on the PR. It holds no secret, checks out nothing and runs one step through
+#   GitHub's API: its token alone may write to pull requests, so no job that runs wrangler or an action can edit a
+#   pull request's description, where H7 release holds are read (deploy contract, rule 7).
 name: 'Preview __FACTORY_TARGET__'
 
 on:
@@ -122,12 +125,14 @@ jobs:
     name: 'Preview (__FACTORY_TARGET__)'
     needs: build
     # Holds the secrets, and runs no project install, build or lifecycle script: only the recipe's own scripts and
-    # the pinned wrangler, on files it checked.
+    # the pinned wrangler, on files it checked. Its token can only read the repo; the comment job posts the URLs.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: write # the preview comment
+    outputs:
+      url: ${{ steps.upload.outputs.url }}
+      version_url: ${{ steps.upload.outputs.version_url }}
     env:
       PR: ${{ github.event.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -184,7 +189,7 @@ jobs:
           live=$(bash "$RECIPE/bin/versions.sh" live "$WORKER")
           echo "$live"
           if grep -qx 'exists=false' <<<"$live"; then
-            echo "::error title=No Worker::Worker $WORKER does not exist yet. Its first deploy is a production release and needs your OK (factory deploy $TARGET production); previews work after that."
+            echo "::error title=No Worker::Worker $WORKER does not exist yet. Its first deploy is a production release: the deploy workflow (factory-deploy-$TARGET-production.yml, started by its trigger or by factory deploy $TARGET production) holds, and you approve it yourself with the full SHA in that workflow's approve input (Actions, Run workflow, or your own gh workflow run -f approve=<full sha>); factory deploy never passes an approval. Previews work after that."
             exit 1
           fi
 
@@ -211,6 +216,12 @@ jobs:
             echo "::error::Wrangler reported no preview URL. Are preview URLs on for the Worker (preview_urls in the Wrangler config)?"
             exit 1
           fi
+          # Only a plain https URL leaves this job, so no text of wrangler's can add a line to the step's outputs.
+          url_re='^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$'
+          if ! [[ ${alias_url:-$version_url} =~ $url_re ]] || ! [[ $version_url =~ $url_re ]]; then
+            echo "::error::Wrangler reported a preview URL that is not a plain https URL."
+            exit 1
+          fi
           echo "url=${alias_url:-$version_url}" >> "$GITHUB_OUTPUT"
           echo "version_url=$version_url" >> "$GITHUB_OUTPUT"
 
@@ -219,14 +230,39 @@ jobs:
           URL: ${{ steps.upload.outputs.version_url }}
         run: bash "$RECIPE/bin/smoke.sh" "$URL" "$SMOKE"
 
+  comment:
+    name: 'Preview comment (__FACTORY_TARGET__)'
+    needs: preview
+    # Only after the preview job passed (uploaded and smoke-checked), and only for a pull request from this repository:
+    # a fork's or a bot's skips the build, so the preview and this job skip too. Holds no secret, checks out nothing
+    # and runs no project code, package or action: one step posts the URLs on the pull request, through GitHub's API.
+    # A pull request's comments need a token that may write to pull requests, which may also edit a pull request's
+    # description, where the release checker reads H7 hold lines (deploy contract, rule 7); so only this job has one,
+    # and the preview job, which runs the pinned wrangler, keeps the token read-only. A failed comment fails this job
+    # alone: the preview is uploaded and checked already.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # the preview comment
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      URL: ${{ needs.preview.outputs.url }}
+      VERSION_URL: ${{ needs.preview.outputs.version_url }}
+    steps:
       - name: Comment the preview URL on the PR
-        if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          URL: ${{ steps.upload.outputs.url }}
-          VERSION_URL: ${{ steps.upload.outputs.version_url }}
         run: |
+          # The URLs come from the job that ran wrangler, so they are checked here again, with the pull request's
+          # number and head commit: nothing is posted unless each is what it should be.
+          url_re='^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$'
+          if ! [[ $PR =~ ^[1-9][0-9]*$ ]] || ! [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] ||
+             ! [[ $URL =~ $url_re ]] || ! [[ $VERSION_URL =~ $url_re ]]; then
+            echo "::error title=Preview not commented::The preview job gave no plain https URL, or the event no pull request number or head commit."
+            exit 1
+          fi
           marker="<!-- factory-preview:$TARGET -->"
           {
             echo "$marker"

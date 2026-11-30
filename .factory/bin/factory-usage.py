@@ -13,6 +13,7 @@ Subcommands (the shell script factory-usage passes --defaults; `factory-usage --
     observe-codex                                       the same, from Codex's newest session logs
     estimate [PROVIDER] [--json]                        the week per provider: one line each, for the status
     may-start PROVIDER [--urgent]                       may this provider start work now? one line, and the exit code
+                                                        (and the one refresh start after a stale figure, below)
     refresh claude --model MODEL                        a stale Claude figure: ask the CLI once, record what it says
 
 The ledger is ~/.factory/usage/ledger-v1.tsv, one record per line, each line ended by a line feed, fields separated by
@@ -26,6 +27,9 @@ one tab, nothing else:
 that starts twice, an end without its start, an end before its start, a last line without its line feed, and every
 torn mark are reported by line number (never their text) and make the ledger "cannot tell"; nothing is guessed. Fix
 or delete such lines by hand (a torn mark and the line it names together).
+A refresh start (may-start, below) is recorded as a start and its end at the same time, with model and role
+refresh-start, written together: a kind every reader accepts, so an older core reading the same ledger counts it as one
+run. start --role refresh-start is refused (exit 64), so only may-start writes it.
 
 Safe paths. ~/.factory, ~/.factory/usage, the ledger, the lock, refresh's stamp (~/.factory/usage/refresh-claude)
 and ~/.factory/machine.yaml must each be a real folder or
@@ -85,6 +89,16 @@ may-start, in this order:
     a provider without reserve_pct: exit 1 (cannot tell; counts as the reserve reached);
     a reading from a fresh figure: below 100 - reserve_pct exit 0, else exit 3;
     a reading from a floor (at or above 100 - reserve_pct): exit 3, "at least N% used (read <age>, a floor…)";
+    a refresh start, for a provider without a live refresh (every one but claude, which has refresh claude): the week
+    is "cannot tell" for want of a figure (not for an unreadable ledger or a missing reserve), the provider's latest
+    real figure is below 100 - reserve_pct, and no run of that provider started after that figure: exit 0, "may start
+    one run to refresh the figure; last real figure N% on <time>". That run's own session log brings the next figure
+    (observe-codex records it). The start is recorded (above) in one exclusive-lock transaction that judges the ledger
+    again under the lock, so of several callers at once exactly one gets it. A second one is refused (exit 1, "the
+    one refresh start since the last real figure ... was taken") until a newer real figure is recorded; so is one
+    after any run since that figure. The stale figure itself never counts as fresh: the ledger knows only this
+    machine's runs, while the figure covers the whole account. --urgent never takes it. estimate shows it open or
+    taken, and --json gives refresh_start (null, "open" or "taken"), refresh_start_at and last_real_pct;
     otherwise (no figure, only stale ones below the line, or ones whose reset has passed or is unknown): exit 1.
 
 observe-codex reads $CODEX_HOME/sessions (else ~/.codex/sessions)/YYYY/MM/DD/rollout-*.jsonl, read only: the newest 8
@@ -185,6 +199,26 @@ def load_paths():
 
 paths_mod = load_paths()
 
+
+class _NoProgress:
+    def step(self, text):
+        pass
+
+
+def load_progress():
+    """The progress lines on stderr (factory-progress.py next to this file: on for a terminal, FACTORY_PROGRESS=1/0
+    forces them; stdout never changes with them); silent when that file is missing or broken."""
+    try:
+        spec = importlib.util.spec_from_file_location("factory_progress", os.path.join(HERE, "factory-progress.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.Progress()
+    except BaseException:  # noqa: B036 (progress is a courtesy and never stops a command)
+        return _NoProgress()
+
+
+PROGRESS = load_progress()
+
 PROG = "factory-usage"
 LEDGER = "ledger-v1.tsv"
 LOCK = "ledger.lock"
@@ -214,6 +248,8 @@ RECORDS = {
     "torn": ("lineno", "at"),
 }
 FRESH_HOURS = 6                 # a real figure counts while its reset has not passed and it is at most this old
+LIVE_REFRESH = ("claude",)      # providers with a live refresh (refresh claude): they get no refresh start
+REFRESH_START = "refresh-start"  # the model and role of may-start's refresh start record; start --role refuses it
 REFRESH = 3600                  # seconds: a dated source's unchanged figure is recorded again at most this often
 REFRESH_INTERVAL = 3600         # seconds: refresh runs the CLI at most this often, machine-wide
 REFRESH_TIMEOUT = 120           # seconds: refresh stops the CLI after this long
@@ -334,7 +370,8 @@ def known_reset(r):
 # slots in factory.py; here its refusals become this tool's Fail.
 
 def open_at(parent, name, where, folder, create, write=False):
-    """Open name below the parent descriptor without following a link; None when missing and not created."""
+    """Open name below the parent descriptor without following a link; None when missing and not created. Several
+    processes may create the same name at once (the shared helper allows for it)."""
     try:
         return paths_mod.open_at(parent, name, where, folder, create, write=write)
     except paths_mod.Unsafe as e:
@@ -600,9 +637,22 @@ def judge(usage, records, problems, provider, t):
     fresh, floor = kind == "real" and not problems, kind == "floor" and not problems
     since = last["at"] if last is not None else t - timedelta(days=7)
     out["runs_since"] = fmt(since)
-    out["runs"] = sum(1 for r in records if r["kind"] == "start" and r["provider"] == provider and since < r["at"] <= t)
+    starts = [r for r in records if r["kind"] == "start" and r["provider"] == provider and since < r["at"] <= t]
+    grants = [r for r in starts if r["role"] == REFRESH_START]
+    out["runs"] = len(starts) - len(grants)
+    out["last_real_pct"], out["refresh_start"], out["refresh_start_at"] = None, None, None
     if last is not None:
         out["last_real_at"] = fmt(last["at"])
+        out["last_real_pct"] = last["pct"]
+    # The refresh start (the module text): a provider without a live refresh whose figure went stale with no run
+    # since may start one run, whose own log brings a new figure; only when the week cannot be told for want of one.
+    if not problems and not limits and not fresh and not floor and last is not None and reserve is not None \
+            and provider not in LIVE_REFRESH and last["pct"] < 100 - reserve:
+        if grants:
+            out["refresh_start"] = "taken"
+            out["refresh_start_at"] = fmt(max(g["at"] for g in grants))
+        elif not starts:
+            out["refresh_start"] = "open"
     cannot = []
     if problems:
         cannot.append("the ledger has %d unreadable line(s)" % len(problems))
@@ -642,10 +692,22 @@ def line_for(j, t):
     else:
         used = "cannot tell (%s)" % j["why"][len("cannot tell: "):]
     line = "" if j["line_pct"] is None else "; reserve line %d%%" % j["line_pct"]
+    last_text = None if j["last_real_at"] is None else "%d%% on %s" % (
+        j["last_real_pct"], short(parse_time(j["last_real_at"])))
     if j["limit_until"]:
         verdict = "usage limit until %s: nothing starts" % short(parse_time(j["limit_until"]))
     elif not j["ledger_readable"]:
         verdict = "ledger unreadable, a limit may be hidden: nothing starts until it is fixed"
+    elif j["refresh_start"] == "granted":
+        verdict = "may start one run to refresh the figure; last real figure %s (a refresh start, recorded: " \
+            "another waits for a new real figure)" % last_text
+    elif j["may_start"] is None and j["refresh_start"] == "open":
+        verdict = "cannot tell: may-start allows one run to refresh the figure (a refresh start; last real figure " \
+            "%s); otherwise only urgent work starts" % last_text
+    elif j["may_start"] is None and j["refresh_start"] == "taken":
+        verdict = "cannot tell: only urgent work starts (the one refresh start since the last real figure, %s, was " \
+            "taken %s; another waits for a new real figure)" % (
+                last_text, age_text(t - parse_time(j["refresh_start_at"])))
     elif j["may_start"] is None:
         verdict = "cannot tell: only urgent work starts"
     elif j["may_start"]:
@@ -712,6 +774,8 @@ def cmd_start(defaults, args):
     check_field("model", model, "the model")
     project = check_field("project", got.get("--project", "-"), "--project")
     role = check_field("role", got.get("--role", "-"), "--role")
+    if role == REFRESH_START:
+        raise Fail("--role %s is reserved for may-start's refresh start record" % REFRESH_START, 64)
     rid = "r" + os.urandom(8).hex()
     append(["start", rid, fmt(now()), provider, model, effort, project, role])
     say(rid)
@@ -1334,6 +1398,7 @@ def cmd_refresh(defaults, args):
     if code is not None:
         say(line)
         return code
+    PROGRESS.step("asking the claude CLI for the weekly figure (at most %d seconds)" % REFRESH_TIMEOUT)
     best, why = run_cli(model)
     if best is None:
         say("claude: nothing recorded: %s" % why)
@@ -1352,7 +1417,9 @@ def report(defaults, names_wanted):
     """Read Codex's logs first (a real figure, recorded), then the ledger; (time, judgements, problems)."""
     t = now()
     if names_wanted is None or "codex" in names_wanted:
+        PROGRESS.step("reading Codex's session logs")
         observe_codex(t, True)
+    PROGRESS.step("reading the usage ledger")
     usage, records, problems = snapshot(defaults)
     names = names_wanted or providers(usage, records)
     return t, [judge(usage, records, problems, p, t) for p in names], problems
@@ -1372,11 +1439,40 @@ def cmd_estimate(defaults, args):
     return 1 if problems or any(j["used_pct"] is None for j in js) else 0
 
 
+def claim_refresh_start(defaults, provider):
+    """Take the provider's refresh start in one exclusive-lock transaction: the settings and the ledger are read and
+    judged again under the lock, at a time read once it is held, and the record is appended only when the refresh start
+    is still open. So of several leads asking at once, exactly one gets it; the others see it taken. The record is a
+    start and its end at the same time, with model and role REFRESH_START, in one write: a record kind every reader
+    already accepts, so an older core reading the same machine ledger counts it as a run (and grants nothing).
+    (time, judgement, problems); judgement["refresh_start"] is "granted" when this call took it."""
+    with Store(True) as st:
+        t = now()
+        usage = settings(st, defaults)
+        seen = {}
+
+        def check(records, problems):
+            seen["j"] = judge(usage, records, problems, provider, t)
+            seen["problems"] = problems
+            return seen["j"]["refresh_start"] == "open"
+
+        rid = "r" + os.urandom(8).hex()
+        line = "start\t%s\t%s\t%s\t%s\t-\t-\t%s\nend\t%s\t%s" % (
+            rid, fmt(t), provider, REFRESH_START, REFRESH_START, rid, fmt(t))
+        done = st.append(line, t, check)
+    j = seen["j"]
+    if done:
+        j["refresh_start"], j["refresh_start_at"] = "granted", fmt(t)
+    return t, j, seen["problems"]
+
+
 def cmd_may_start(defaults, args):
     got, pos = take(args, {"--urgent": False}, (1,))
     provider = check_field("provider", pos[0], "the provider")
     t, js, problems = report(defaults, [provider])
     j = js[0]
+    if "--urgent" not in got and j["refresh_start"] == "open":
+        t, j, problems = claim_refresh_start(defaults, provider)
     say(line_for(j, t))
     for p in problems:
         warn("%s of ~/.factory/usage/%s; fix or delete it by hand" % (p, LEDGER))
@@ -1384,7 +1480,7 @@ def cmd_may_start(defaults, args):
         return 3
     if problems:
         return 1        # an unreadable line may be a limit: urgent work waits too
-    if "--urgent" in got:
+    if "--urgent" in got or j["refresh_start"] == "granted":
         return 0
     if j["may_start"] is None:
         return 1

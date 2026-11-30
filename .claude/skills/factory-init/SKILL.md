@@ -130,7 +130,7 @@ Do not ask for anything that needs an account, a secret or money; those are huma
 The template holds `factory`, `project`, `mode` and the two commands. When `factory.yaml` was **added** in this run,
 edit it to add what the person answered on top, by replacing the commented example of that key with the real one:
 `roles` (team mode, or solo mode with roles), `commands.serve`, `commands.checks`, `ci` (only keys that differ from
-the defaults), `licences`, `human_gates`, `deploy`, `packs`. Write only keys whose value differs from the core
+the defaults; `ci.runners` for a check on a macOS runner), `licences`, `human_gates`, `deploy`, `packs`. Write only keys whose value differs from the core
 default (`<target>/.factory/defaults.yaml` and the comments in the file). Keep every other comment.
 
 When `factory.yaml` was **kept**, change nothing in it: a change to it is a human gate. Name the keys the person
@@ -156,8 +156,15 @@ When question 6b was answered, add its line under `## Stack`, worded exactly as
 draft nothing else there: the validator reads the browser tool from `AGENTS.md`. Leave every other `fill in` comment
 for people.
 
-When `AGENTS.md` was **kept**, change nothing in it (a rules change is a human gate): put the browser tool line in the
-PR as a proposed addition to `## Stack`.
+When question 6c turned the ui pack on, add each screen line it answered under `## Stack` the same way, worded
+exactly as [questions.md › The ui pack](references/questions.md#the-ui-pack-and-its-screen-lines-question-6c) gives
+them. When a recipe or stack needs a toolchain version file the repo lacks (the recipe's README, in its section on the
+values factory-init writes, names it and the version), write that file at the repo root, one line, and name it in the
+PR: for example `.xcode-version` when question 7 settled an Xcode version (`16.4`), or `.node-version` for a recipe
+that needs Node (`22.12.0`).
+
+When `AGENTS.md` was **kept**, change nothing in it (a rules change is a human gate): put the browser tool line and
+the screen lines in the PR as proposed additions to `## Stack`.
 
 ## 6. Labels and the status issue
 
@@ -197,14 +204,18 @@ the person, then run it with `--adopt <N>` or `--not-status <N>` ([references/br
    tool answer of "none" goes in the PR with its consequence: `ui` assertions cannot be validated, and tickets use
    `command` or `http` assertions.
 4. **Verify evidence before the gate.** The project's own lint and format checks run over the overlay files
-   (`factory.yaml`, ignore files, the rules file), so the install PR, and any switch PR, gets local `commands.verify`
-   evidence on its head like any other PR. A fresh worktree has none of the project's dependencies, so in `<target>`,
-   on the pushed head, first run `commands.setup` once when it is set, under the setup rule of the `factory-implement`
-   skill, step 1.3 (allowed: the project's locked dependencies in its own worktree; forbidden: tools or browsers in
-   shared locations, global installs, pruning a shared cache, new or upgraded packages). Then run `commands.verify`,
-   and post both commands, their real output and the head SHA as a PR comment. A failing setup is reported the same
-   way, and verify is then "not run". A failure is fixed on the branch (then run again on the new head), or listed
-   in the PR if it needs a person.
+   (`factory.yaml`, ignore files, the rules file), so the install PR, and any switch PR, gets local evidence on its
+   head like any other PR. In `<target>`, on the pushed head, run
+   `sh .factory/bin/factory verify <P> --why "install PR: local evidence for the checks its factory.yaml defines"`.
+   It runs `commands.setup`, `commands.verify` and the checks it selects on a clean tree of the head (under the setup
+   rule of the `factory-implement` skill, step 1.3: the project's locked dependencies in its own tree; never tools or
+   browsers in shared locations, global installs, pruning a shared cache, new or upgraded packages), and only when all
+   of them pass posts the evidence comment whose first line is the evidence record for that head and its tree. Note
+   the evidence comment id it prints. A check of `factory.yaml` it does not select (its `when` matches no changed file)
+   still has to pass on the head ([merge-gate.md › The install and plan pull requests](../../../.factory/reference/merge-gate.md#the-install-and-plan-pull-requests)):
+   run its command in a clean copy of the head and post the command, its real output and the head SHA as a PR comment,
+   with no record in it. A failure posts nothing: fix it on the branch (then run again on the new head), or list it in
+   the PR if it needs a person.
 5. **The independent review.** The install PR has no issue and no tier label, so its review is fixed here: **the
    standard tier's first review**, because the overlay it adds sets the project's rules. The spec is
    `models.tiers.standard.review` from `<target>/factory.yaml`, else from `<target>/.factory/defaults.yaml` (model
@@ -214,11 +225,45 @@ the person, then run it with `--adopt <N>` or `--not-status <N>` ([references/br
    apply: P0–P2 findings are fixed on the branch (verify evidence again on the new head, and the re-review the model
    policy names), and the person merges only with a review marker on the current head and no open P0–P2. When no
    runtime can start the reviewer, say so in the PR and in step 8: the PR waits for that review, with its spec.
-6. Remove the worktree (`git worktree remove <target>`) once nothing more is pushed from it: after the review and
-   any fixes it asked for.
+6. **The records, then the person merges.** The install PR goes through the hand gate, and its merge must leave a
+   tip that proves: the next PR's `factory gate` proves the tip's own merge for rule 1, and a merge without these
+   records fails rule 1 for every PR after it until a hand-gated merge
+   ([merge-gate.md › The install and plan pull requests](../../../.factory/reference/merge-gate.md#the-install-and-plan-pull-requests)).
+   On a fresh install that is the bootstrap case: the tip has no `factory.yaml` and no release checker, so
+   `factory gate` cannot judge it and rule 1 is checked by hand as that case says. On a re-run, run
+   `sh .factory/bin/factory gate <P>` from a checkout of the default branch: it judges rules 1 to 3, as for a plan PR.
+   Once every row of the PR's "Human gates" table has the person's approval linked and the review in force is a clean
+   merge review of the current head `<H>` (step 5, `human=0`), rule 1 holds, and, when the PR closes the bootstrap
+   issue (step 3), rules 4 and 5 hold for that issue as that section says (its acceptance contract and validation, no
+   H1 label on it, its acceptance criteria), write the records of
+   [merge-gate.md › 6](../../../.factory/reference/merge-gate.md#6-the-records-then-the-merge), in its order and
+   exact form, as new comments on the PR from your own login:
+   1. the evidence record for `<H>`: the comment `factory verify` posted in step 4, when it is for `<H>` or its tree;
+      otherwise run step 4 again on `<H>`;
+   2. wait until every check and status on `<H>` has finished; any that ran and failed stops here (fix it on the
+      branch, which makes a new head: steps 4 and 5 again);
+   3. read the labels again, on the PR and on an issue it closes: an H1 label (`agent:human`, `status:needs-human`)
+      set since the review stops here;
+   4. the gate record written by hand, as the comment's first line, with prose under it: `head=<H>`, `base=` the
+      default branch's tip `<B>` (`git rev-parse origin/<default>` after a fetch), `result=pass`, and
+      `checks=ci evidence=-` only when every check and status on `<H>` ran in CI and passed, otherwise
+      `checks=local evidence=<the evidence comment id>`.
+
+   Then give the person, filled in and following the human-gates list's rules for pasted commands, the merge command
+   of merge-gate.md › 6, item 5 for that exact head (`--match-head-commit <H>`), to run only while the PR head is
+   still `<H>` and the default branch still `<B>`. Anything that moves first voids the gate record: judge the new head
+   and write both records again, in order. The PR description and every later comment describe the records in words
+   and never quote one (merge-gate.md › 6, Leave the records alone). After the merge `<M>`, prove it as merge-gate.md › 6
+   says (on a fresh install with `<M>`'s copy of the checker, since `<B>` has none): no output means the next PR's
+   rule 1 can pass. A `not-gated:` line goes
+   to the person, with the recovery in merge-gate.md › Merged without the records.
+7. Remove the worktree (`git worktree remove <target>`) once nothing more is pushed from it: after the review, any
+   fixes it asked for and the records.
 
 ## 8. Tell the person
 
-In a few lines: the PR link, the state of its review (step 7.5), what waits for them in it (the human steps and any
+In a few lines: the PR link, the state of its review (step 7.5) and of its records (step 7.6: written for head `<H>`,
+with the merge command for that head, or not written yet, and then the PR is not to be merged until they are), what
+waits for them in it (the human steps and any
 `differs`, `kept` or `replaced` lines, and the `proposed` diffs), and what comes after the merge: `/factory-grill` → `/factory-plan` → `/factory-tickets`, then
 `/factory-lead` in team mode or `factory-solo` in solo mode. The human steps are always in the PR, never only in chat.

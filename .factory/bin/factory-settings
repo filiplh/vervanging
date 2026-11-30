@@ -43,6 +43,9 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/factory-settings.XXXXXX" 2> /dev/null) || {
   exit 1
 }
 trap 'rm -rf "$W" 2> /dev/null' EXIT
+# HUP, INT and TERM: the same clean-up, once (dash runs no EXIT trap on a signal), then the same end as before: the
+# trap is reset and the signal raised again, so a caller sees this shell end by that signal.
+for _sig in HUP INT TERM; do trap 'rm -rf "$W" 2> /dev/null; trap - EXIT HUP INT TERM; kill -s '"$_sig"' $$' "$_sig"; done
 OUT=$W/out ERR=$W/err
 
 main() {
@@ -51,6 +54,9 @@ main() {
   usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; }
   # A fixed message for the person: its text is a literal at every call, never a value from an input.
   fixed() { printf '%s: %s\n' "$prog" "$1" >> "$ERR"; }   # out: fixed messages only
+  # A progress line: fixed words only, written to the path chosen below main (the terminal's device, or a file in $W
+  # printed at the end), opened for each line. No descriptor of it stays open, so no command run here can inherit it.
+  step() { [ -z "${PROGRESS_TO-}" ] || printf 'factory: %s\n' "$1" >> "$PROGRESS_TO" 2> /dev/null; return 0; }   # out: progress lines, fixed words only
   bad_usage() { fixed "$1"; fixed "see --help"; exit 64; }
 
   TARGET='' JSON='' CHANGED='' PREFIX='' HAVE_PREFIX=''
@@ -92,6 +98,7 @@ main() {
   fi
 
   # --- the emergency stop: factory-pause status, run as factory-doctor runs it -----------------------------------------
+  step "reading the emergency stop from GitHub"
   python3 -I -B "$here/factory-settings.py" repo --target "$TARGET" --defaults "$DEFAULTS" > "$W/repo" 2> /dev/null < /dev/null || true
   REPO=$(sed -n '1p' "$W/repo")
   STOP=unknown
@@ -119,9 +126,21 @@ main() {
   exit 0
 }
 
+# Progress lines (factory-progress.sh next to this file decides: on for a terminal, FACTORY_PROGRESS=1/0 forces them),
+# decided here from the real stderr. main writes them only through step(), by path, never through an open descriptor
+# a command it runs could inherit: to the terminal's own device while stderr is a terminal, else (forced on) to a file
+# in $W that is printed when main ends.
+_d=$(dirname "$0")
+if [ -f "$_d/factory-progress.sh" ]; then . "$_d/factory-progress.sh"; else FACTORY_PROGRESS_ON=''; fi
+PROGRESS_TO=''
+if [ -n "$FACTORY_PROGRESS_ON" ]; then
+  PROGRESS_TO=$W/progress
+  if [ -t 2 ]; then _t=$(tty 0<&2 2> /dev/null) && [ -c "$_t" ] && PROGRESS_TO=$_t; fi
+fi
 # Run with every inherited output going to /dev/null, then print the two places it may write.
 rc=0
 (main "$@") < /dev/null > /dev/null 2>&1 || rc=$?
+[ "$PROGRESS_TO" != "$W/progress" ] || cat "$W/progress" >&2 2> /dev/null   # out: progress lines collected (forced on)
 cat "$OUT" 2> /dev/null        # out: the report or the help text
 cat "$ERR" >&2 2> /dev/null    # out: fixed messages
 exit "$rc"

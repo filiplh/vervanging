@@ -89,6 +89,7 @@ def _load(name, file):
 fac = _load("factory_tool", "factory.py")
 usage_mod = _load("factory_usage", "factory-usage.py")
 say, note, Stop, GitHubError = fac.say, fac.note, fac.Stop, fac.GitHubError
+PROGRESS = fac.PROGRESS   # factory-progress.py's lines on stderr, the same object as factory.py's
 
 
 # --- arguments ------------------------------------------------------------------------------------------------------
@@ -258,6 +259,7 @@ def github_numbers(github, since):
     distinct issue counts once, on its tier, however many merged pull requests close it; rounds and findings count per
     pull request."""
     repo = github.project.repo()
+    PROGRESS.step("reading the pull requests merged since %s" % since)
     merged = github.merged_since(since)   # the window read whole, as `factory status` reads it; a part is refused
     rows, kinds, no_record, unparsed, tier_by_issue = {}, {}, [], [], {}
     triggers, done = {}, set()   # issue -> the compound triggers seen; issues with a compound record
@@ -265,7 +267,9 @@ def github_numbers(github, since):
     def row(t):
         return rows.setdefault(t, {"issues": 0, "rounds": 0, "findings": 0, "fit": dict.fromkeys(fac.FIT_VERDICTS, 0)})
 
-    for p in sorted(merged, key=lambda p: p["number"]):
+    for k, p in enumerate(sorted(merged, key=lambda p: p["number"]), 1):
+        PROGRESS.count("reading %d merged pull request%s and their issues" % (len(merged), "" if len(merged) == 1
+                                                                            else "s"), k, len(merged))
         numbers = sorted(closes_here(p, repo))
         if not numbers:
             continue
@@ -422,6 +426,7 @@ def cmd_metrics(args):
         gh = github_numbers(github, start.strftime("%Y-%m-%d"))
     except (GitHubError, Stop) as e:
         gh_error = getattr(e, "message", None) or str(e)
+    PROGRESS.step("reading the usage ledger")
     ledger = ledger_numbers(names, start, end)
     text = fac.redact(table(ledger_name, opts["days"], gh, gh_error, ledger, ledger_name))
     for ln in text.rstrip("\n").split("\n"):
@@ -440,11 +445,12 @@ def cmd_metrics(args):
                    % ("no" if not status else "more than one", fac.STATUS_LABEL), 3)
     s = status[0]["number"]
     fac.require_not_paused(project, github)
+    PROGRESS.step("posting the metrics on the Factory status issue")
     try:
-        github.comment(s, text)
+        answer = github.comment(s, text)
     except GitHubError as e:
         raise Stop("the metrics were not posted: %s" % e)
-    note("factory metrics: posted on the status issue #%d" % s)
+    note("factory metrics: %s" % fac.posted_line("posted the metrics on the Factory status issue", project, s, answer))
     return 0
 
 

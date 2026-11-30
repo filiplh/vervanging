@@ -116,7 +116,10 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   merges the write-up, not production code.
 - **Unconfirmed claims.** Anything you could not verify (a rule interpretation, a manual check on a real target, a
   product question) is marked in code and docs with the marker `AGENTS.md` names, and listed under "Needs
-  confirmation" in your report. Never present it as fact.
+  confirmation" in your report. Never present it as fact. Judged user or device behaviour (how a user would react,
+  where they would tap by mistake, how a screen reads in poor light) counts too, until someone has seen it.
+  A write-up that judges impact (a spike, a review, a list of findings) keeps what was seen or measured apart from
+  what is judged, and says once, at the top, that the judged parts (impact, priority) are for the owner to confirm.
 - **No secrets** in files, commits, logs, test fixtures or PR text. Never use production data or production systems.
 - **Shell safety.** Your shell may be zsh, and not every agent runs the factory's hooks (a Codex child does not), so
   these hold wherever you run commands; the lead follows them too:

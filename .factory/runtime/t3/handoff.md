@@ -1,10 +1,10 @@
 # Handoff to a fresh lead
 
-When to hand off (long conversation, before a big wave) is the lead skill's rule (L23). How, in T3:
+When to hand off is the lead skill's rule (L23: factory-lead › Handoff and resuming). How, in T3:
 
 ## 1. Write the handoff record
 
-One comment on the status issue (the open issue labelled `factory:status`; see the lead skill's handoff-and-status reference), headed `Lead handoff <UTC time>`. It keeps
+One comment on the status issue (the open issue labelled `factory:status`; see the lead skill's handoff-and-status reference), headed `Lead handoff <YYYY-MM-DD HH:MM> UTC`. It keeps
 what the board cannot rebuild (L24):
 
 - **Outgoing lead:** thread link and id.

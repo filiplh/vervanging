@@ -15,7 +15,8 @@ On a re-run, `factory.yaml`, `AGENTS.md` and `.factory/roles/` answer most of th
 | 5 | **Verify command** (the one command every change must pass)? | the project has its own verify or check script or target, or the repo has [no stack yet](#a-repo-with-no-stack-yet) | the detected script or target; otherwise the chain of lint, type check, unit tests and build, passing `${FACTORY_TEST_WORKERS:-2}` the runner's way |
 | 6 | **A command that serves the app** on `$PORT`, so hunters and the validator can test it black-box? | the repo is a library or a tool with nothing to serve (say so in the findings), or it has [no stack yet](#a-repo-with-no-stack-yet) | the detected preview or start command with the port flag; "none for now" when unsure |
 | 6b | **The browser tool the validator drives the app's screens with?** | the project has no screens a browser shows: no web stack was detected ([detect.md](detect.md) › Browser tool) and the person did not describe a web app | see [below](#the-browser-tool-question-6b) |
-| 7 | **Checks beyond verify, and what runs nightly?** | no slow suite was detected | each detected slow suite as a check with its `when` paths, nightly (`ci.nightly`), not on every PR, because CI minutes are shared by all private repos of the account |
+| 6c | **The ui pack, and its screen lines?** | the project has no screens: no web stack and no app shown in a simulator was detected, and the person described none | see [below](#the-ui-pack-and-its-screen-lines-question-6c) |
+| 7 | **Checks beyond verify, and what runs nightly?** | no slow suite was detected | each detected slow suite as a check with its `when` paths, nightly (`ci.nightly`), not on every PR, because CI minutes are shared by all private repos of the account. A native app's simulator tests ([detect.md](detect.md) › Swift and Xcode): a heavy check with its `when`, never nightly; offer `ci.pr` with a macOS runner in `ci.runners`, saying that a macOS minute counts as ten of `ci.minutes_per_month` in a private repo (standard runners are free in a public one; larger runners are billed in every repo at their own rate), and the Xcode version for `.xcode-version` |
 | 8 | **Roles and their owned paths?** | solo mode, unless the person wants roles | team mode: the roles proposed from the code ([detect.md](detect.md) › Roles); solo mode: none |
 | 9 | **Hosts and cache folders the sandbox should allow?** | no sandbox template in the source has a sandbox section (see below), or the repo has no stack yet | the hosts and caches of the detected stack ([detect.md](detect.md)); nothing else |
 | 10 | **Where do the plan, the decisions and spike write-ups live?** | they were found, or the repo is new (then "none yet") | the found paths; "none yet" |
@@ -97,6 +98,41 @@ unchecked and the validation cannot pass.
   the PR: "`ui` assertions cannot be validated in this project. Tickets write their acceptance contract with
   `command` or `http` assertions instead (`http` also needs `commands.serve`)." Name a browser tool later in
   `AGENTS.md` (a rules change, so a human gate) to make `ui` assertions checkable.
+
+## The ui pack and its screen lines (question 6c)
+
+The ui pack gives the reviewer a UI checklist and the agents a way to look at a screen at the project's own sizes
+(the pack's README, in the factory source at `packs/ui/README.md`). It reads its settings from lines in
+`AGENTS.md` › Stack.
+
+- **Ask** when the project has screens: a web stack (question 6b) or an app a simulator shows ([detect.md](detect.md)
+  › Swift and Xcode). First whether to turn the pack on (recommend yes for a product with screens: it adds no
+  dependency), then, only when it is on, the lines below, all in this one question: show your recommendation for each
+  and take corrections in one answer.
+- **Recommend** what the repo says ([detect.md](detect.md) › Browser tool); where it says nothing, ask the person to
+  name it rather than picking a device or a size for them. Leave out a line the person cannot answer yet: each
+  pack file says what an agent does without it.
+- **Record** `ui` in `packs` (`PACKS` in the values folder), and each answered line in `AGENTS.md` › Stack, worded
+  exactly so (the agents read them there; SKILL.md step 5 says when it is written):
+
+  ```markdown
+  - Target viewport for ui: <a name>, <width>x<height>
+  - Narrowest supported width for ui: <width>
+  - Colour modes for ui: <light | dark | light and dark>
+  - Simulator devices for ui: <device type> (<runtime>); <device type> (<runtime>)
+  - Simulator build for ui: <command that builds the app for the simulator inside the worktree and prints the .app path last>
+  ```
+
+  The first two are for screens in a browser, the last two for an app in a simulator, the colour modes for both.
+  Device types and runtimes are worded as `xcrun simctl list devicetypes` and `runtimes` show them.
+- **Say in the PR** that the validator has no simulator surface yet: it never boots a simulator, so a `ui` assertion
+  on a simulator screen is unchecked. A command that runs the app's UI tests is no way around it: those tests boot a
+  simulator, write outside the worktree and are a heavy check, all of which the validator refuses. So a ticket whose
+  criteria are simulator screens takes the factory-tickets rule for a screen the validator has no surface for (its
+  `none` reason, when the installed factory-tickets has it): the builder's UI tests, the reviewer's screen evidence
+  (the ui pack's `simulator.md`) and the person at the exit test check those screens. Only behaviour the validator
+  can observe safely from inside its worktree (a command-line tool, an API, shared logic with tests that need no
+  simulator) gets `command` or `http` assertions. This holds until the validator has a simulator surface.
 
 In a brownfield repo ([brownfield.md](brownfield.md)), two more, after these and only when they apply:
 

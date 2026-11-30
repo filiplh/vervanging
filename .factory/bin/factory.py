@@ -10,6 +10,7 @@
     python3 -I -B factory.py lock heavy -- <command> [<argument>...]
     python3 -I -B factory.py gate <P> [--record]
     python3 -I -B factory.py status [--dry-run] [--note "<section>: <text>"]...
+    python3 -I -B factory.py deploy <target> <env> [--rollback [<version>] | --status]
 
 What each subcommand does is the board's rules, written once in reference/board.md (labels, Unblock, Claim, Pause)
 and in the factory-lead skill › Picking work (the order), and the merge gate's, in reference/merge-gate.md (rule 2:
@@ -19,7 +20,8 @@ evidence record); this file implements them and does not restate them.
 Exit codes: 0 done; 1 could not finish (GitHub, factory.yaml, the machine settings, git, the agent-token mode; a rule
 gate cannot judge); 2 a command verify ran failed, or a rule gate checks failed (nothing posted); 3 refused (paused, or
 the emergency stop cannot be read; a claim the rules refuse; an issue that changed under a write; a pull request that
-is not open, or that moved or changed before gate's post); 64 bad usage; 70 internal error.
+is not open, or that moved or changed before gate's post; a deploy this tool does not run, such as an approval);
+64 bad usage; 70 internal error. `deploy` exits 1 when a run it started did not end in success, or cannot be told.
 `lock heavy` exits with its command's exit code (128 + the signal when a signal ended it; 126 or 127 when it could
 not start), or with one of the codes above when it never ran the command.
 
@@ -43,6 +45,9 @@ How the pieces fit, for the parts that add subcommands (verify, lock, gate, stat
   - Slot(pool, limit) is one slot of a machine-wide pool under ~/.factory/locks/<pool>/ (take() waits in line,
     give_back() leaves); its comment says how the queue works and what it cannot do.
   - Stop(message, code) ends a run with one message; say() and note() are the only writers.
+  - run_contained(argv, repo, target, environment, action, known) is the output boundary of an action that may hold a
+    secret (deploy contract rule 7, step 1): its output goes to a private log, the agent sees one fixed line. Its one
+    user is a machine recipe's read-only status verb (machine_status()), whose stdout it re-parses to a fixed schema.
 
 Output: everything printed passes factory-doctor's redact() (credential shapes and fragments blanked) and has its
 control characters replaced, through say() and note() only; the tests check that no other line writes. Text from gh
@@ -52,20 +57,30 @@ prints one fixed line. This file never reads, asks for or prints a credential: g
 Standard library only; runs on Python 3.8 and later, on macOS and Linux. It writes no file in the checkout: a comment
 body goes to a private temporary folder (the session temp folder /tmp/claude-<uid> when it exists, where the broker
 accepts it), verify's clean tree is a temporary git worktree in such a folder (git keeps its bookkeeping under .git
-until the worktree is removed), and the machine's slots live under ~/.factory/locks/.
+until the worktree is removed), the machine's slots live under ~/.factory/locks/, and deploy reads the default
+branch's settings in a private folder under ~/.factory/deploy/, removed when it ends. The contained output boundary
+writes an action's log, mode 0600, under ~/Library/Logs/factory-deploy/<owner>__<repo>/, and runs the action in a
+folder there that it removes when the action ends.
 """
 
+import contextlib
 import datetime
 import errno
 import fcntl
+import hashlib
 import html
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
+import select
+import shlex
 import shutil
 import signal
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -84,8 +99,11 @@ PR_LIMIT = 100          # pull requests one list reads; a full answer is refused
                         # window is read whole instead: StatusGitHub.merged_since)
 SEARCH_LIMIT = 1000     # GitHub's search gives at most this many: an answer that size cannot be told whole
 GH_PR_FILES = 100       # changed files gh pr view (and the broker's pr-view) gives at most
-PR_FILES_PAGES = 30     # pages of 100 a pull request's file list is read in (mode off); GitHub lists at most
-                        # 3000 files, so a longer list cannot be read whole and is refused
+PR_FILES_PAGES = 30     # pages of 100 a pull request's file list is read in (plain gh here, the broker's pr-files in
+                        # mode on); GitHub lists at most 3000 files, so a longer list cannot be read whole and is refused
+CHANGED_PATH_BYTES = 4096               # a changed path read from that list holds at most this many bytes (UTF-8),
+CHANGED_FILES_BYTES = 2 * 1024 * 1024   # and all of them together at most this many: the broker's pr-files bounds
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class Stop(Exception):
@@ -108,6 +126,55 @@ try:
     redact, load_yaml, Refused = _doctor.redact, _doctor.load_yaml, _doctor.Refused
 except BaseException:  # noqa: B036 (main() reports it as one fixed line)
     _doctor = None
+
+
+class _NoProgress:
+    """The stand-in when factory-progress.py is missing or broken: progress is a courtesy and never stops a command."""
+
+    on = False
+
+    def step(self, text):
+        pass
+
+    def count(self, text, i, n):
+        pass
+
+
+def _load_progress():
+    """The progress lines on stderr (factory-progress.py next to this file: on for a terminal, FACTORY_PROGRESS=1/0
+    forces them); stdout never changes with them. factory-metrics.py uses this same object."""
+    try:
+        spec = importlib.util.spec_from_file_location("factory_progress", os.path.join(HERE, "factory-progress.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.Progress()
+    except BaseException:  # noqa: B036 (silent: see _NoProgress)
+        return _NoProgress()
+
+
+PROGRESS = _load_progress()
+COMMENT_LINK = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/[0-9]+"
+                          r"#issuecomment-[0-9]+")
+
+
+def issue_link(project, n, pull=False):
+    """The full GitHub link of issue #n (or pull request #n) of the project, for the line that says what changed."""
+    try:
+        return "https://github.com/%s/%s/%d" % (project.repo(), "pull" if pull else "issues", n)
+    except Stop:
+        return "#%d" % n
+
+
+def posted_line(what, project, n, answer, pull=False):
+    """The last line of a command that posted a comment: what it posted, where, and the full links."""
+    link = comment_link(answer)
+    return "%s: %s%s" % (what, issue_link(project, n, pull), " (the comment: %s)" % link if link else "")
+
+
+def comment_link(answer):
+    """The comment's own link from gh's (or the broker's) answer to a post, or None when the answer holds none."""
+    m = COMMENT_LINK.search(answer or "")
+    return m.group(0) if m else None
 
 
 # --- output: the only two writers -----------------------------------------------------------------------------------
@@ -136,15 +203,17 @@ def short(text, limit=200):
 class Project:
     """The checkout this runs in: the git top level of the current folder, else the folder."""
 
-    def __init__(self, root=None):
-        self.root = root or self._top()
+    def __init__(self, root=None, env=None):
+        self.root = root or self._top(env)
         self._config = None
         self.no_repo = None
 
     @staticmethod
-    def _top():
+    def _top(env=None):
+        """`env`: git's environment (None: this process's; deploy passes its own, so no caller GIT_* or git
+        configuration picks another repository)."""
         try:
-            p = subprocess.run(["git", "rev-parse", "--show-toplevel"], stdin=subprocess.DEVNULL,
+            p = subprocess.run(["git", "rev-parse", "--show-toplevel"], env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
             top = p.stdout.decode("utf-8", "replace").strip()
             if p.returncode == 0 and top and os.path.isdir(top):
@@ -263,6 +332,21 @@ BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
+def changed_path(name):
+    """True when `name` is a changed path as the readers of a pull request's file list accept it (the same rule as
+    the broker's pr-files): a repository-relative path, a non-empty string of at most CHANGED_PATH_BYTES bytes in
+    UTF-8, with no control character (U+0000 to U+001F, U+007F to U+009F), not starting with /, whose segments between
+    slashes are none of: empty (no trailing / and no //), . and .. . Any other character is kept: spaces, unicode, a
+    leading dash or dot, a backslash. Nothing is normalised; a path of another form is refused by the caller."""
+    if not isinstance(name, str) or not name or name.startswith("/") or CONTROL.search(name):
+        return False
+    try:
+        size = len(name.encode("utf-8"))
+    except UnicodeEncodeError:     # a lone surrogate, which JSON can carry and no file name holds
+        return False
+    return size <= CHANGED_PATH_BYTES and all(part not in ("", ".", "..") for part in name.split("/"))
+
+
 def branch_name(name):
     """A branch name this tool passes to git: the BRANCH characters, not starting with - or /, and no `..`."""
     return isinstance(name, str) and bool(BRANCH.fullmatch(name)) and not name.startswith(("-", "/")) and ".." not in name
@@ -273,9 +357,10 @@ class GitHub:
     the broker's verbs, run from the checkout (it reads the repository it registered for the checkout). Mode staged,
     or any other answer: no GitHub at all, as github-access.md › Which column applies says."""
 
-    def __init__(self, project):
+    def __init__(self, project, env=None, broker=None):
         self.project = project
-        self.broker = find_broker()
+        self.env = env                                  # None: this process's environment (every subcommand but deploy)
+        self.broker = broker if env is not None else find_broker()
         self.mode = self._mode()
         self.repo = project.repo() if self.mode == "off" else None
         self._default = self._default_name = None
@@ -284,7 +369,7 @@ class GitHub:
         if not self.broker:
             return "off"
         try:
-            p = subprocess.run([self.broker, "mode"], cwd=self.project.root, stdin=subprocess.DEVNULL,
+            p = subprocess.run([self.broker, "mode"], cwd=self.project.root, env=self.env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         except (OSError, subprocess.SubprocessError):
             raise Stop("factory-github mode could not run, so the agent-token mode is unknown; nothing was read")
@@ -303,8 +388,8 @@ class GitHub:
         argv = off if self.mode == "off" else [self.broker] + on
         tool = argv[0] if self.mode == "off" else "factory-github"
         try:
-            p = subprocess.run(argv, cwd=self.project.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, timeout=GH_TIMEOUT)
+            p = subprocess.run(argv, cwd=self.project.root, env=self.env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=GH_TIMEOUT)
         except FileNotFoundError:
             raise GitHubError("%s: %s is not installed" % (what, tool))
         except subprocess.TimeoutExpired:
@@ -443,7 +528,7 @@ class GitHub:
             shutil.rmtree(folder, ignore_errors=True)
 
     def comment(self, n, text):
-        self._post(self._gh("issue", "comment", str(n), "-R", self.repo or ""), ["issue-comment", str(n)], text,
+        return self._post(self._gh("issue", "comment", str(n), "-R", self.repo or ""), ["issue-comment", str(n)], text,
                    "commenting on #%d" % n)
 
     def pr(self, n, draft=False):
@@ -451,10 +536,11 @@ class GitHub:
         (baseRefName), and its head repository as GitHub gives it: fork (isCrossRepository), owner/name (headRepository
         and headRepositoryOwner) or None for each the answer does not hold (plain gh is asked for both and must give
         them; the broker's pr-view gives both too, an older broker neither), and files: the paths of its changed files,
-        as merge-gate.md rule 2 › "Which checks" reads them (`files`; a rename is its new path only). Both modes must
+        as merge-gate.md rule 2 › "Which checks" reads them (`files`; a rename is its new path only; each one, the
+        first list's too, a changed path within the byte bounds, else the whole answer is refused). Both modes must
         give the list, and it must hold changedFiles paths: gh asks GitHub for the first 100 files only, so a longer
-        list is cut short. Mode off then reads the whole list page by page (pr_files); mode on has no broker verb that
-        lists more, so there, as for any list that still falls short, it is refused, never used. With draft, also
+        list is cut short. Both modes then read the whole list page by page (pr_files: plain gh, or the broker's
+        pr-files), with the same checks; a list that still falls short is refused, never used. With draft, also
         whether it is a draft (isDraft, which both modes must give)."""
         what = "reading pull request #%d" % n
         data = self._json(self._gh("pr", "view", str(n), "-R", self.repo or "", "--json",
@@ -487,15 +573,14 @@ class GitHub:
             raise GitHubError("%s: the answer has no list of changed files and their count (files, changedFiles)%s"
                               % (what, "; this factory-github is older than factory verify needs, update it"
                                  if self.mode == "on" else ""))
-        paths = [f.get("path") if isinstance(f, dict) else None for f in files]
-        if any(not isinstance(p, str) or not p or "\0" in p for p in paths):
-            raise GitHubError("%s: a changed file in the answer has no path" % what)
+        # Every path, the first ones too, follows the readers' path rule (changed_path): a path of another form
+        # refuses the whole answer, unchanged, before anything uses it.
+        paths, total = [], 0
+        for f in files:
+            p = f.get("path") if isinstance(f, dict) else None
+            total = self._changed_path(p, total, "a changed file in the answer", what)
+            paths.append(p)
         if len(paths) != count and count > GH_PR_FILES and len(paths) <= GH_PR_FILES:
-            if self.mode != "off":
-                raise GitHubError("%s: the pull request has %d changed files and factory-github's pr-view gives the "
-                                  "first %d only (no broker verb lists more); an incomplete list never selects the "
-                                  "checks, so this pull request is gated by hand in agent-token mode on"
-                                  % (what, count, GH_PR_FILES))
             paths = self.pr_files(n, count, paths)
         if len(paths) != count:
             raise GitHubError("%s: the answer lists %d changed files of the %d the pull request has; an incomplete "
@@ -509,17 +594,53 @@ class GitHub:
         return out
 
     def pr_files(self, n, count, first):
-        """Mode off: every changed file of #n, read page by page through the REST API (pulls/<n>/files, 100 a page,
-        `filename`: a rename is its new path only, as gh's `files` gives it). `count` is changedFiles and `first` the
-        paths gh pr view gave. Refused, never cut, when GitHub cannot list them all (more than PR_FILES_PAGES pages),
-        when a page is not a list of files with paths, when a full page is followed by nothing more and the list is
-        still short, or when gh's first paths are not all in it (the pull request changed between the reads). A head
-        that moves after these reads is caught where the head is fetched and compared."""
+        """Every changed file of #n, read page by page through the REST API (pulls/<n>/files, 100 a page, `filename`:
+        a rename is its new path only, as gh's `files` gives it): plain gh in mode off, the broker's pr-files in mode
+        on (which reads the same pages, refuses any other shape, and gives files and capped). `count` is changedFiles
+        and `first` the paths the pull request read gave. In both modes it is refused, never cut, when GitHub cannot
+        list them all (more than PR_FILES_PAGES pages), when a page or the broker's answer is not a list of files with
+        paths, when a path is not of the accepted form (changed_path) or the paths exceed the byte bounds, when the
+        broker's answer has a key other than files and capped or a capped that does not fit its count, when the list
+        is still short after the last page, when a path comes twice, or when the first paths are not all in it (the
+        pull request changed between the reads). A head that moves after these reads is caught
+        where the head is fetched and compared."""
         what = "reading the changed files of pull request #%d" % n
         if count > PR_FILES_PAGES * 100:
             raise GitHubError("%s: it has %d changed files and GitHub lists at most %d, so the list cannot be read "
                               "whole; an incomplete list never selects the checks" % (what, count, PR_FILES_PAGES * 100))
-        paths = []
+        paths = self._pr_files_on(n, what) if self.mode == "on" else self._pr_files_off(n, count, what)
+        if len(paths) != count:
+            raise GitHubError("%s: the list holds %d changed files of the %d the pull request has; an incomplete list "
+                              "never selects the checks" % (what, len(paths), count))
+        if len(set(paths)) != len(paths) or not set(first) <= set(paths):
+            raise GitHubError("%s: the list does not match the first files the pull request's own read gave (gh pr "
+                              "view, or factory-github pr-view): the pull request changed between the reads; run it "
+                              "again" % what)
+        return paths
+
+    def _pr_files_on(self, n, what):
+        """Mode on: the broker's pr-files answer, checked again here: exactly {"files": [path, ...], "capped": bool},
+        every path a changed path within the byte bounds, and capped true exactly when the list holds GitHub's limit
+        of PR_FILES_PAGES full pages (the broker says capped when all of them were full, and only then)."""
+        data = self._json([], ["pr-files", str(n)], what)
+        if not isinstance(data, dict) or set(data) != {"files", "capped"} or not isinstance(data["files"], list) \
+                or not isinstance(data["capped"], bool):
+            raise GitHubError("%s: factory-github's answer does not have exactly the keys files (a list) and capped "
+                              "(true or false)" % what)
+        paths, total = [], 0
+        for p in data["files"]:
+            total = self._changed_path(p, total, "a changed file in factory-github's answer", what)
+            paths.append(p)
+        if data["capped"] != (len(paths) == PR_FILES_PAGES * 100):
+            raise GitHubError("%s: factory-github's answer says capped is %s with %d files; it is true only when "
+                              "GitHub's limit of %d files was reached" % (what, "true" if data["capped"] else "false",
+                                                                          len(paths), PR_FILES_PAGES * 100))
+        return paths
+
+    def _pr_files_off(self, n, count, what):
+        """Mode off: the REST pages with plain gh, until a page is not full or `count` paths are read. Each filename
+        must be a changed path within the byte bounds, checked before it is added."""
+        paths, total = [], 0
         for page in range(1, PR_FILES_PAGES + 1):
             batch = self._json(self._gh("api", "-H", "Accept: application/vnd.github+json",
                                         "repos/%s/pulls/%d/files?per_page=100&page=%d" % (self.repo, n, page)), [],
@@ -528,18 +649,26 @@ class GitHub:
                 raise GitHubError("%s: page %d is not a list" % (what, page))
             for f in batch:
                 p = f.get("filename") if isinstance(f, dict) else None
-                if not isinstance(p, str) or not p or "\0" in p:
-                    raise GitHubError("%s: a changed file on page %d has no path" % (what, page))
+                total = self._changed_path(p, total, "a changed file on page %d" % page, what)
                 paths.append(p)
             if len(batch) < 100 or len(paths) >= count:
                 break
-        if len(paths) != count:
-            raise GitHubError("%s: the list holds %d changed files of the %d the pull request has; an incomplete list "
-                              "never selects the checks" % (what, len(paths), count))
-        if len(set(paths)) != len(paths) or not set(first) <= set(paths):
-            raise GitHubError("%s: the list does not match the one gh pr view gave (the pull request changed between "
-                              "the reads); run it again" % what)
         return paths
+
+    @staticmethod
+    def _changed_path(p, total, where, what):
+        """The bytes read so far plus p's, when p is a changed path (changed_path) and the sum stays within
+        CHANGED_FILES_BYTES; else an error naming `where`, never the value."""
+        if not isinstance(p, str) or not p:
+            raise GitHubError("%s: %s has no path" % (what, where))
+        if not changed_path(p):
+            raise GitHubError("%s: %s has no path of the accepted form (repository-relative, at most %d bytes, no "
+                              "leading /, no empty, . or .. segment, no control character)"
+                              % (what, where, CHANGED_PATH_BYTES))
+        total += len(p.encode("utf-8"))
+        if total > CHANGED_FILES_BYTES:
+            raise GitHubError("%s: the changed files' paths hold more than %d bytes in all" % (what, CHANGED_FILES_BYTES))
+        return total
 
     def fetch_pr(self, n):
         """Fetch origin's branches and the pull request's head as origin/pr/<n> (github-access.md › Fetch a PR's head;
@@ -580,15 +709,16 @@ def _private_temp():
 
 # --- the emergency stop ---------------------------------------------------------------------------------------------
 
-def require_not_paused(project, github):
-    """factory-pause status, next to this file: exit 0 goes on; 3 (paused) and anything else (cannot tell) refuse."""
+def require_not_paused(project, github, env=None):
+    """factory-pause status, next to this file: exit 0 goes on; 3 (paused) and anything else (cannot tell) refuse.
+    `env`: the environment it runs in (None: this process's)."""
     tool = os.path.join(HERE, "factory-pause")
     if not os.path.isfile(tool):
         raise Stop("factory-pause is missing next to factory; cannot tell whether the factory is paused, so nothing "
                    "changed (restore the core files with factory update)", 3)
     argv = ["sh", tool, "status", "-q"] + (["-R", github.repo] if github.mode == "off" else [])
     try:
-        rc = subprocess.run(argv, cwd=project.root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        rc = subprocess.run(argv, cwd=project.root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, timeout=GH_TIMEOUT).returncode
     except (OSError, subprocess.SubprocessError):
         rc = 1
@@ -990,6 +1120,8 @@ def dependents_graph(github, full, checks, starts, open_numbers):
         for b, _ in result["native"]:
             graph.setdefault(b, set()).add(n)
     todo, seen = list(starts), set()
+    if todo:
+        PROGRESS.step("reading which open issues wait on the %d that can start" % len(todo))
     while todo:
         x = todo.pop()
         if x in seen:
@@ -1025,18 +1157,21 @@ def read_board(github, which):
     """The open issues, the bodies of those carrying a status in `which`, and each one's blocker check. The detailed
     read is selected again: an issue claimed, closed or moved between the list and that read is left out and named
     in `changed`, never judged from a state it no longer has."""
+    PROGRESS.step("reading the open issues")
     issues = github.open_issues()
     open_numbers = {i["number"] for i in issues}
     board = Board(github)
     full, checks, changed = {}, {}, []
-    for i in issues:
-        if selected(i, which):
-            detail = github.issue(i["number"])
-            if selected(detail, which):
-                full[i["number"]] = detail
-            else:
-                changed.append(i["number"])
-    for n, issue in full.items():
+    picked = [i for i in issues if selected(i, which)]
+    for k, i in enumerate(picked, 1):
+        PROGRESS.count("reading %d issue%s" % (len(picked), "" if len(picked) == 1 else "s"), k, len(picked))
+        detail = github.issue(i["number"])
+        if selected(detail, which):
+            full[i["number"]] = detail
+        else:
+            changed.append(i["number"])
+    for k, (n, issue) in enumerate(full.items(), 1):
+        PROGRESS.count("checking the blockers of %d issue%s" % (len(full), "" if len(full) == 1 else "s"), k, len(full))
         checks[n] = board.check(issue, require_line="status:blocked" in labels_of(issue))
     return open_numbers, full, checks, changed
 
@@ -1089,6 +1224,12 @@ STARTED = re.compile(r"🤖 (?:Lead|Solo): started (\S+) on (\S+)")
 REVIEW_MARKER = re.compile(r"<!-- factory:review ([^>]*)-->")
 BACKOFF = re.compile(r"Back-off record: ([A-Za-z0-9._-]{1,60})")
 BACKOFF_ENDED = re.compile(r"^ended \S", re.MULTILINE)
+# The lead's start (handoff-and-status.md › Status issue, the "Lead since" line): the time in the heading of the latest
+# "Lead handoff" record, else of the first status comment. Past HANDOFF_DAYS the line says "handoff due".
+HANDOFF_HEAD = re.compile(r"[#*\s]*(?:🤖 Lead:[*\s]*)?Lead handoff\b(.*)")
+STATUS_HEAD = re.compile(r"#+ Status ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}) UTC")
+HEAD_TIME = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2})")
+HANDOFF_DAYS = 2
 MERGED_LINE = re.compile(r"- #[0-9]+ via PR #[0-9]+ \([^,()]+, [0-9]+ fix rounds?\)")
 BACKLOG_LINE = re.compile(r"(- )?Backlog \(status:backlog\): [0-9]+ issues?")
 MODEL_FIT_LIKE = re.compile(r"[\s>*_`-]*model[ _-]*fit\W*:", re.IGNORECASE)
@@ -1368,6 +1509,35 @@ def review_step(pr, comments):
     return "the review says %s (%s): a fix round is next" % (verdict, counts)
 
 
+def lead_line(comments, now):
+    """The "Lead since" line from the status issue's comments ({body, url}, oldest first) at UTC time `now`."""
+    handoff = first_status = None
+    for c in comments:
+        first = next((ln.strip() for ln in c["body"].splitlines() if ln.strip()), "")
+        m = HANDOFF_HEAD.match(first)
+        if m:
+            handoff = m.group(1)
+        elif first_status is None and STATUS_HEAD.fullmatch(first):
+            first_status = STATUS_HEAD.fullmatch(first).group(1)
+    if handoff is not None:
+        t = HEAD_TIME.search(handoff)
+        stamp, source = (t.group(1) + " " + t.group(2) if t else None), "its Lead handoff record"
+        if stamp is None:
+            return "Lead since: cannot tell (the latest Lead handoff record has no UTC time in its heading)"
+    elif first_status is not None:
+        stamp, source = first_status, "the first status comment; no Lead handoff record yet"
+    else:
+        return "Lead since: cannot tell (no Lead handoff record or status comment on this issue yet)"
+    try:
+        start = datetime.datetime.strptime(stamp, "%Y-%m-%d %H:%M").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return "Lead since: cannot tell (%s UTC is not a real time)" % stamp
+    line = "Lead since %s UTC (%s)" % (stamp, source)
+    if now - start > datetime.timedelta(days=HANDOFF_DAYS):
+        line += ": **handoff due** (over %d days; hand off at the next quiet point)" % HANDOFF_DAYS
+    return line
+
+
 def build_status(github, notes):
     """(update text, status issue number, numbers left out because they closed meanwhile). Every read must succeed."""
     repo = github.project.repo()
@@ -1378,13 +1548,19 @@ def build_status(github, notes):
         raise Stop("several open issues are labelled %s (%s): ask the user which one to keep; nothing was posted"
                    % (STATUS_LABEL, _nums(sorted(i["number"] for i in status))), 3)
     s = status[0]["number"]
+    PROGRESS.step("reading the Factory status issue and the open issues")
     status_issue, status_comments = github.issue_raw_comments(s)
     issues = github.open_issues()
 
     placed, changed = {}, []
+    detailed = sum(1 for i in issues if status_section(i) in ("blocked", "progress"))
+    k = 0
     for i in issues:
         section = status_section(i)
         if section in ("blocked", "progress"):
+            k += 1
+            PROGRESS.count("reading %d blocked or in-progress issue%s" % (detailed, "" if detailed == 1 else "s"), k,
+                           detailed)
             detail = github.issue(i["number"], comments=True)   # the detailed read decides, never the list
             if status_section(detail) != section:
                 changed.append(i["number"])
@@ -1395,6 +1571,7 @@ def build_status(github, notes):
     closed = [n for n in changed if n not in {i["number"] for v in placed.values() for i in v}]
 
     board = Board(github)
+    PROGRESS.step("reading the open pull requests and those merged in the last %d days" % MERGED_DAYS)
     open_prs = github.prs("open") if placed.get("review") else []
     since = (datetime.datetime.now(datetime.timezone.utc).date()
              - datetime.timedelta(days=MERGED_DAYS - 1)).strftime("%Y-%m-%d")
@@ -1403,9 +1580,11 @@ def build_status(github, notes):
     def title(i):
         return one_line(i["title"])
 
-    out = ["## Status %s" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), ""]
+    now = datetime.datetime.now(datetime.timezone.utc)
+    out = ["## Status %s" % now.strftime("%Y-%m-%d %H:%M UTC"), ""]
     if PAUSED_LABEL in labels_of(status_issue):
         out += ["**Paused**: `factory:paused` is on this issue; nothing starts or merges until it is removed.", ""]
+    out += [lead_line(status_comments, now), ""]
 
     def section(heading, lines, empty="nothing"):
         out.extend(["### " + heading, ""] + (lines or [empty]) + [""])
@@ -1417,6 +1596,9 @@ def build_status(github, notes):
     section("Waiting on you", waiting + ["- " + t for t in notes["waiting"]])
 
     flight = []
+    if placed.get("review"):
+        PROGRESS.step("reading the review step of %d issue%s in review" % (len(placed["review"]),
+                                                                       "" if len(placed["review"]) == 1 else "s"))
     for i in sorted(placed.get("progress", []) + placed.get("review", []), key=lambda i: i["number"]):
         if status_section(i) == "progress":
             started = [m for m in (STARTED.search(c) for c in i["comments"] or []) if m]
@@ -1444,7 +1626,10 @@ def build_status(github, notes):
     section("Ready next", ready + ["- " + t for t in notes["ready"]])
 
     blocked = []
-    for i in by_number("blocked"):
+    nblocked = len(placed.get("blocked", []))
+    for k, i in enumerate(by_number("blocked"), 1):
+        PROGRESS.count("checking the blockers of %d blocked issue%s" % (nblocked, "" if nblocked == 1 else "s"), k,
+                       nblocked)
         # Every read the line rests on must succeed: the native blockers and each blocker's done evidence. The blocker
         # check reports a read it could not make as a reason; here that is a failed query, and nothing is posted.
         result = board.check(i, require_line=True, native=github.deps(i["number"], "blocked-by"))
@@ -1466,7 +1651,9 @@ def build_status(github, notes):
         section("No status label", ["- #%d %s" % (i["number"], title(i)) for i in by_number("other")])
 
     merged_lines, fits, unparsed = [], {}, []
-    for p in sorted(merged, key=lambda p: p["number"], reverse=True):
+    for k, p in enumerate(sorted(merged, key=lambda p: p["number"], reverse=True), 1):
+        PROGRESS.count("reading %d merged pull request%s" % (len(merged), "" if len(merged) == 1 else "s"), k,
+                       len(merged))
         numbers = _closing_here(p, repo)
         if not numbers:
             continue
@@ -1548,6 +1735,7 @@ def cmd_status(args):
     for n in closed:
         note("factory status: #%d closed between the list and its read; left out" % n)
     # The validator's own queries, fresh, as the page's snippet runs them.
+    PROGRESS.step("validating the update")
     open_numbers = [i["number"] for i in github.open_issues()]
     backlog = [i["number"] for i in github.labelled(BACKLOG_LABEL)]
     v, messages = validate_status(text, open_numbers, backlog, exempt=(s,))
@@ -1562,11 +1750,12 @@ def cmd_status(args):
         note("factory status: the validator passes; --dry-run, so nothing was posted (status issue #%d)" % s)
         return 0
     require_not_paused(project, github)   # its own subprocess, right before the post
+    PROGRESS.step("posting the update on the Factory status issue")
     try:
-        github.comment(s, text)
+        answer = github.comment(s, text)
     except GitHubError as e:
         raise Stop("the status update was not posted: %s" % e)
-    say("posted the status update on #%d" % s)
+    say(posted_line("posted the status update on the Factory status issue", project, s, answer))
     return 0
 
 
@@ -1658,6 +1847,8 @@ def cmd_unblock(args):
     moved, unconfirmed, failed = [], [], []
     if apply:
         for i, n in enumerate(free):
+            PROGRESS.count("moving %d issue%s to status:ready" % (len(free), "" if len(free) == 1 else "s"), i + 1,
+                           len(free))
             # Each move is its own step: the emergency stop is checked again right before it, so a pause set while
             # this runs stops every move still to come (board.md › Pause).
             try:
@@ -1719,6 +1910,14 @@ def cmd_unblock(args):
             say("note: #%d changed between the list and its read (claimed, closed or moved); left out" % n)
         if free and not apply:
             say("Run factory unblock --apply to move %s to status:ready." % _nums(free))
+    if apply:
+        # What changed and where, as the last line: on stdout, or on stderr with --json, whose stdout is the JSON alone.
+        done = ("moved %s from status:blocked to status:ready: %s" % (_nums(moved), ", ".join(
+            issue_link(project, n) for n in moved)) if moved else "moved nothing to status:ready")
+        if "--json" in flags:
+            note("factory unblock: %s" % done)
+        else:
+            say(done)
     for n, m, _ in failed:
         note("factory unblock: #%d: %s" % (n, m))
     if failed:
@@ -1739,6 +1938,7 @@ def cmd_claim(args):
     project = Project()
     github = GitHub(project)
     require_not_paused(project, github)
+    PROGRESS.step("reading issue #%d" % n)
     issue = github.issue(n)
     labels = labels_of(issue)
 
@@ -1760,17 +1960,19 @@ def cmd_claim(args):
     if status not in (["status:ready"], ["status:blocked"]):
         refuse("is not ready (status: %s)" % (", ".join(status) or "none"))
     require_line = status == ["status:blocked"]
+    PROGRESS.step("checking the blockers of #%d" % n)
     result = Board(github).check(issue, require_line)
     if not result["free"]:
         refuse("is blocked: %s" % why_blocked(result))
     try:
         guarded_move(github, n, (issue, result), remove=status, add=["status:in-progress"], require_line=require_line)
     except Unconfirmed as e:
-        say("claim of #%d sent (%s -> status:in-progress), not confirmed" % (n, status[0]))
+        say("claim of #%d sent (%s -> status:in-progress), not confirmed: check %s" % (n, status[0],
+                                                                                    issue_link(project, n)))
         raise Stop(str(e), 1)
-    say("claimed #%d (%s): %s -> status:in-progress" % (n, tiers[0], status[0]))
     for x in result["notes"]:
         say("note: %s" % x)
+    say("claimed #%d (%s): %s -> status:in-progress: %s" % (n, tiers[0], status[0], issue_link(project, n)))
     return 0
 
 
@@ -2586,6 +2788,7 @@ def cmd_verify(args):
     # the tip of its branch on origin. Without: the checkout's HEAD commit (uncommitted changes are not part of the
     # run). Either way the base is fetched and must be origin's own tip of it, so a stale base never hides a change.
     if n is not None:
+        PROGRESS.step("reading pull request #%d and fetching its head" % n)
         pr = github.pr(n, draft=True)
         if pr["state"] != "OPEN":
             raise Stop("pull request #%d is %s: evidence is only for an open pull request; nothing ran"
@@ -2604,6 +2807,7 @@ def cmd_verify(args):
         head, base_name = pr["head"], pr["base"]
     else:
         head = git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}", what="this checkout has no commit to verify")
+        PROGRESS.step("fetching the default branch")
         base_name = github.default_branch()
         github.fetch_branch(base_name)
         if git(root, "status", "--porcelain", what="git status failed"):
@@ -2812,11 +3016,12 @@ def cmd_verify(args):
             say(ln)
         return 0
     require_not_paused(project, github)
+    PROGRESS.step("posting the evidence comment on #%d" % n)
     answer = github.pr_comment(n, text)
     say(summary)
     url = re.search(r"https://\S+#issuecomment-([0-9]+)", answer)
     say("Posted the evidence comment on #%d%s" % (n, ": %s (evidence comment id %s)" % (url.group(0), url.group(1))
-                                                 if url else ""))
+                                                 if url else ": %s" % issue_link(project, n, pull=True)))
     return 0
 
 
@@ -2928,7 +3133,9 @@ def cmd_verify(args):
 #     agent:human or status:needs-human (human-gates.md › H1: a linked approval cannot be read here, so a person
 #     decides), the latest review says human=0, and the description's one "Acceptance criteria" list (the core's pull
 #     request template) has every task ticked, or unticked with a link to another open issue created after the pull
-#     request was opened (gate_acceptance, gap_for_this_pr).
+#     request was opened (gate_acceptance, gap_for_this_pr), or to the criterion's planned exit ticket: an open
+#     agent:human issue that the same line, word for word, names alone in an issue the pull request closes
+#     (planned_exit, gate_planned_ref).
 #   - Step 6, "Leave the records alone": a gate marker that counts as later than any record (in the description, or in
 #     a comment without a readable time) fails the gate, since no gate record could stand.
 #   - --record: the emergency stop is checked as its own subprocess first, and again right before the post. Before the
@@ -2945,8 +3152,10 @@ GATE_PR_FIELDS = ("number,state,isDraft,headRefOid,headRefName,baseRefName,body,
                   "createdAt")
 # Rule 5: an issue that holds the gap of an unticked criterion (gate_gap_issue): it counts when it was created after
 # the pull request was opened (its body is not read: a reference in it can be hidden from the page in ways no reader
-# here can follow, and an older issue that names the pull request is still not new).
-GATE_GAP_FIELDS = "number,state,createdAt"
+# here can follow, and an older issue that names the pull request is still not new), or when it is the criterion's
+# planned exit ticket: open, labelled agent:human, and named on the criterion's own line in an issue the pull request
+# closes (Gate.planned_exit; that issue's body is read as it is at the gate, not as it was when the pull request opened).
+GATE_GAP_FIELDS = "number,state,createdAt,labels"
 GATE_CHECK_FIELDS = "name,state,bucket,link,workflow"
 GATE_BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
 GATE_NIGHTLY = "factory-nightly.yml"    # the core's nightly workflow (templates/workflows), as factory-init names it
@@ -2957,6 +3166,14 @@ GATE_SELECTOR = "select checks"          # factory-ci.yml's first job when verif
 # what GitHub reports when ci.pr is just [verify]). Exempt only in Factory CI and only skipped: it runs no command, and
 # no check may be named so (templates README › Fixed names).
 GATE_EMPTY_MATRIX = ("checks", "${{ matrix.check.name }}", "matrix.check.name")
+# factory-ci.yml's first job skipped by its own if: (a draft's run): GitHub names it by its name expression, with the
+# ci.pr verify placeholder filled in ('true' or 'false'), bare (what GitHub reports) or wrapped in ${{ }}. Exempt only
+# in Factory CI and only skipped, like the idle matrix job: a skip runs no command, and verify stays required on its
+# own name. Never its job id (verify): a skipped verify is a check that did not run.
+GATE_SELECTOR_EXPR = ("'true' == 'true' && 'verify' || 'select checks'",
+                      "'false' == 'true' && 'verify' || 'select checks'",
+                      "${{ 'true' == 'true' && 'verify' || 'select checks' }}",
+                      "${{ 'false' == 'true' && 'verify' || 'select checks' }}")
 GATE_HUMAN = ("agent:human", "status:needs-human")      # human-gates.md › H1, on the pull request or on its issue
 GATE_REVIEW_KEYS = {"reviews": ("submitted_at",), "inline": ("created_at", "updated_at"),
                     "conversation": ("created_at", "updated_at")}  # mode on: what pr-reviews gives beside the author
@@ -2988,6 +3205,15 @@ GATE_BOXED = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])[ \t]+\[[^\]]?\](?:[ \t]|\Z)")
 GATE_ITEM = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]|\Z)")
 GATE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 GATE_ISSUE_REF = re.compile(r"(?<![\w/&#])#([1-9][0-9]{0,9})\b")
+# Rule 5: a criterion line of an issue the pull request closes that names its planned exit ticket (gate_planned_ref),
+# read as a strict subset, each occurrence on its own: the line holds exactly one `#`, also as a person reads it (the
+# release checker's loose(): look-alike and full-width characters folded, invisible ones dropped, HTML entities
+# decoded), and that `#` starts the one `#N` reference, outside inline code, that every view reads alike. Anything
+# else on the line names no planned exit ticket: an invisible (format) character, an HTML entity, raw HTML, an unpaired
+# backtick, a square bracket (every Markdown link form, reference links included), a URL or `www.`, `owner/repo#N`,
+# `GH-N`, an escaped `\#`. A body that holds a Markdown link reference definition anywhere names none either.
+GATE_OTHER_REF = re.compile(r"[\w.-]/[\w.-]+#[0-9]|\bGH-[0-9]|\\#|://|\bwww\.|[\[\]]", re.IGNORECASE)
+GATE_LINK_DEF = re.compile(r"^[ \t>*+\-0-9.)]*\[[^\]\n]*\]:", re.MULTILINE)
 # Rule 4: an issue's "Acceptance contract" section (core/templates/ticket.md), read as a strict subset (gate_contract):
 # only no section or `none (<reason>)` leaves the rule out, so a body the gate cannot read for sure fails it, since a
 # false "unreadable" costs one rewording and a false "absent" skips validation.
@@ -3000,12 +3226,15 @@ GATE_ISSUE_REF = re.compile(r"(?<![\w/&#])#([1-9][0-9]{0,9})\b")
 #   "acceptance contract" (the words also run together, or inside longer words).
 # - The heading. A section exists only when the words appear exactly once, on a raw line that is exactly the ticket
 #   template's "## Acceptance contract" (trailing spaces allowed), outside a code fence, with nothing before it that
-#   may make it code or HTML. Before it, a code fence counts only when it opens at column 0, and a code span only when
-#   it pairs on its line within one table cell and no HTML is left on that line, both only up to the first raw HTML or
-#   unpaired backtick; from there on, a line that may open or close a fence or a math block refuses the heading. Raw
+#   may make it code or HTML. Before it, a code fence counts only when it opens at column 0, up to the first raw HTML
+#   or unpaired backtick; from there on, a line that may open or close a fence or a math block refuses the heading. Raw
 #   HTML before it (entities decoded) refuses it as well, since where an element ends cannot be proved without an HTML
 #   parser, except an autolink and an HTML comment closed before it by `-->`, with no `--!>` in it, that opens at
-#   column 0 or closes on its own line.
+#   column 0 or closes on the line it opens on; such an inline (mid-line) one only when no unpaired or escaped
+#   backtick comes before either of its markers on its line or on a line before it, since such a backtick may put a
+#   marker in a code span and the markup between them outside it. Markup in a code span is not raw HTML when the span
+#   pairs on its line within one table cell, on a line no comment opens or closes on, with no unpaired or escaped
+#   backtick on that line or before it (such a backtick may open a span that runs across lines).
 # - Every other case is unreadable: rule 4 fails and says why. The section runs to the next `#` heading at column 0;
 #   one line `none (<reason>)` with a reason, no HTML and no other line break in it reads none, anything else is a
 #   contract.
@@ -3261,8 +3490,8 @@ class GateGitHub(GitHub):
                 "created": created if isinstance(created, str) else None}
 
     def gate_gap_issue(self, n):
-        """Rule 5: an issue an unticked criterion links: state and created (createdAt as given, None when the answer has
-        none)."""
+        """Rule 5: an issue an unticked criterion links: state, created (createdAt as given, None when the answer has
+        none) and labels (None when the answer has no list of labels: unknown, never no labels)."""
         what = "reading issue #%d" % n
         data = self._json(self._gh("issue", "view", str(n), "-R", self.repo or "", "--json", GATE_GAP_FIELDS),
                           ["issue-view", str(n)], what)
@@ -3271,7 +3500,8 @@ class GateGitHub(GitHub):
             raise GitHubError("%s gave issue #%d" % (what, issue["number"]))
         created = data.get("createdAt")
         return {"number": n, "state": issue["state"],
-                "created": created if isinstance(created, str) else None}
+                "created": created if isinstance(created, str) else None,
+                "labels": issue["labels"] if isinstance(data.get("labels"), list) else None}
 
     def open_prs(self):
         """The numbers of the open pull requests, lowest first (factory markers). PR_LIMIT or more is refused: the list
@@ -3526,9 +3756,60 @@ def gate_args(args, usage):
     return n, record
 
 
+def gate_manifests(root, commit, text, folder):
+    """Writes into `folder` each deploy target's recipe manifest (.factory/recipes/<recipe>/recipe.yaml) as `commit`
+    holds it, read from git's objects, never from a working tree, so factory-doctor judges the target against the
+    manifest of the commit it judges. Each part of the path is looked up in that commit's tree: a part that is a link
+    there becomes a link here (to a name that does not exist), so the doctor's link refusal holds; a missing part, or
+    a manifest that is not a regular file, writes nothing (the doctor then cannot tell). A factory.yaml the reader
+    refuses writes nothing: the doctor fails it anyway. GateUnknown when git cannot read the tree."""
+    try:
+        doc = _doctor.Reader(text.decode("utf-8")).parse()
+    except (UnicodeDecodeError, _doctor.Refused):
+        return
+    deploy = doc.get("deploy") if isinstance(doc, dict) else None
+    recipes = sorted({t["recipe"] for t in (deploy.values() if isinstance(deploy, dict) else [])
+                      if isinstance(t, dict) and isinstance(t.get("recipe"), str)
+                      and _doctor.RECIPE_NAME.fullmatch(t["recipe"])})
+    for recipe in recipes:
+        parts = [".factory", "recipes", recipe, "recipe.yaml"]
+        for i in range(1, len(parts) + 1):
+            rel = "/".join(parts[:i])
+            p = subprocess.run(["git", "--literal-pathspecs", "ls-tree", "-z", commit, "--", rel], cwd=root,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+            if p.returncode != 0:
+                raise GateUnknown("git cannot read the tree of %s" % commit[:12])
+            entry = p.stdout.split(b"\0")[0].decode("utf-8", "replace")
+            meta, _, name = entry.partition("\t")
+            if name != rel:
+                break                                       # not in that commit: the doctor cannot tell
+            mode, kind, sha = (meta.split(" ") + ["", "", ""])[:3]
+            dest = os.path.join(folder, *parts[:i])
+            if mode == "120000":
+                # Recipes share the path's first parts: a link one recipe already wrote is never written again, and
+                # nothing below it is touched (makedirs of the folders above it only, which are real folders here).
+                if not os.path.lexists(dest):
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    os.symlink("factory-gate-link-not-followed", dest)
+                break
+            if i < len(parts):
+                if kind != "tree":
+                    break
+                continue
+            if kind == "blob" and mode in ("100644", "100755"):
+                b = subprocess.run(["git", "cat-file", "blob", sha], cwd=root, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+                if b.returncode != 0:
+                    raise GateUnknown("git cannot read a recipe manifest of %s" % commit[:12])
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest, "wb") as f:
+                    f.write(b.stdout)
+
+
 def gate_config(root, commit):
-    """factory.yaml as it is at `commit`, after factory-doctor's check of the whole file (verify_config's rule: a file
-    it fails is never used): verify, each check's run, when, gate and heavy (with the core's entry defaults), ci.nightly
+    """factory.yaml as it is at `commit`, with its deploy targets' recipe manifests from the same commit
+    (gate_manifests), after factory-doctor's check of the whole file (verify_config's rule: a file it fails is never
+    used): verify, each check's run, when, gate and heavy (with the core's entry defaults), ci.nightly
     and ci.skip_paths, and ci.external as the file has it (the empty list when it has none)."""
     p = subprocess.run(["git", "cat-file", "blob", "%s:factory.yaml" % commit], cwd=root, stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
@@ -3539,6 +3820,7 @@ def gate_config(root, commit):
     try:
         with open(os.path.join(folder, "factory.yaml"), "wb") as f:
             f.write(p.stdout)
+        gate_manifests(root, commit, p.stdout, folder)
         del _doctor.OUT[:]
         doc = _doctor.check_factory_yaml(folder, defaults)
         failed = any(ln.startswith("R\tfactory.yaml\tfail\t") for ln in _doctor.OUT)
@@ -3639,6 +3921,31 @@ def gate_acceptance(body):
     return items, None
 
 
+def gate_planned_ref(text, loose):
+    """(N, None) when a criterion's text names exactly one issue, #N, as rule 5 reads a planned exit ticket (the comment
+    above GATE_OTHER_REF); (None, why not) otherwise. Every occurrence counts on its own, never a set of numbers."""
+    seen = loose(html.unescape(text))
+    if GATE_OTHER_REF.search(text) or GATE_OTHER_REF.search(seen):
+        return None, "it holds a link, a square bracket, a URL or an issue reference in another form than #N"
+    if any(unicodedata.category(ch) == "Cf" for ch in text):
+        return None, "it holds an invisible character"
+    if html.unescape(text) != text:
+        return None, "it holds an HTML entity"
+    if gate_contract_html(text):
+        return None, "it holds raw HTML"
+    bare = GATE_CONTRACT_CODE.sub("", text)
+    if "`" in bare:
+        return None, "it holds an unpaired backtick"
+    counts = (text.count("#"), seen.count("#"), bare.count("#"))
+    if counts != (1, 1, 1):
+        return None, ("it holds no #" if max(counts) == 0 else "its # is in inline code" if counts[:2] == (1, 1) else
+                      "it holds more than one #, counting inline code and look-alike characters")
+    views = [GATE_ISSUE_REF.findall(v) for v in (text, bare, seen)]
+    if len(views[0]) != 1 or any(v != views[0] for v in views):
+        return None, "its # does not start one #N that reads the same as a person reads it"
+    return int(views[0][0]), None
+
+
 def gate_contract_views(text, loose):
     """The normal forms of `text` that rule 4 looks for the words in, with GATE_CONTRACT_WORDS (the comment above
     GATE_CONTRACT_HEADING says which), or None when its HTML entities still decode after GATE_CONTRACT_DEPTH rounds."""
@@ -3679,20 +3986,32 @@ def gate_contract_markup(lines):
     """(index, what) of the first raw HTML in `lines`, the raw lines before the heading from the first that held raw
     HTML or an unpaired backtick, that the heading after them may sit in; None when there is none. Only an HTML
     comment closed by `-->` before the heading, with no `--!>` in it (a browser ends a comment there, and CommonMark
-    does not), that opens at column 0 or closes on its own line (an inline one cannot run across blocks), is left out;
-    everything else that gate_contract_html reads as markup counts."""
+    does not), that opens at column 0 or closes on its own line (an inline one cannot run across blocks), is left out,
+    and so are code spans (GATE_CONTRACT_CODE) on a line no comment opens or closes on, up to the first unpaired or
+    escaped backtick, from where a span may run across lines; everything else that gate_contract_html reads as markup
+    counts. A comment that opens mid-line counts as a marker that may sit in inline code when an unpaired or escaped
+    backtick comes before its opener or its closer on its line, or on a line before it."""
     text = "\n".join(lines)
-    at = 0
+    at, code = 0, True                                  # code: no unpaired or escaped backtick yet
     while True:
         start = text.find("<!--", at)
-        for k, part in enumerate((text[at:] if start < 0 else text[at:start]).split("\n")):
-            if gate_contract_html(part):
+        parts = (text[at:] if start < 0 else text[at:start]).split("\n")
+        for k, part in enumerate(parts):
+            bare = GATE_CONTRACT_CODE.sub("", part)
+            if "`" in bare or "\\`" in part:
+                code = False
+            whole = (k or not at) and (k < len(parts) - 1 or start < 0)   # a line with no comment on it
+            if gate_contract_html(bare if code and whole else part):
                 return text.count("\n", 0, at) + k, "raw HTML"
         if start < 0:
             return None
         end = text.find("-->", start + 2)               # from the opener's dashes: `<!-->` and `<!--->` are closed
-        if end < 0 or "--!>" in text[start:end + 3] or (start and text[start - 1] != "\n" and "\n" in text[start:end]):
+        inline = start and text[start - 1] != "\n"      # mid-line: an inline comment, not an HTML block
+        if end < 0 or "--!>" in text[start:end + 3] or (inline and "\n" in text[start:end]):
             return text.count("\n", 0, start), "an HTML comment the gate cannot prove closed"
+        head = text[max(at, text.rfind("\n", 0, start) + 1):end]   # its line, from the last comment, to the closer
+        if inline and (not code or "`" in GATE_CONTRACT_CODE.sub("", head) or "\\`" in head):
+            return text.count("\n", 0, start), "an HTML comment marker that may sit in inline code"
         at = end + 3
 
 
@@ -4266,6 +4585,7 @@ class GateRun:
         """Fetch; then <H> as fetched, <B> as origin lists it and as fetched, the release checker verified against
         <B>'s copy and only then run (verified_checker), <H>'s tree, and the conversation."""
         gh, n = self.github, self.n
+        PROGRESS.step("fetching #%d and the default branch" % n)
         self.default = gh.default_branch()
         gh.fetch_pr(n)
         fetched = self.git("rev-parse", "--verify", "-q", "refs/remotes/origin/pr/%d^{commit}" % n,
@@ -4284,6 +4604,7 @@ class GateRun:
         self.unknown = (GitHubError, GateUnknown, rc.Unverifiable, rc.GhError, subprocess.CalledProcessError)
         self.tree = self.git("rev-parse", "--verify", "-q", "%s^{tree}" % self.head,
                              what="the head's tree cannot be read")
+        PROGRESS.step("reading the conversation of #%d" % n)
         self.comments, self.others = gh.conversation(n, self.pr["body"])
         self.everywhere = self.comments + self.others
         self.trust = self.rc.Trust(self.project.repo())
@@ -4327,7 +4648,9 @@ class GateRun:
         when that cannot be told. A job that ci.external lists (in the tip's factory.yaml, or in the head's: a pull
         request that adds an entry is held to it too) red in the latest finished run of its workflow on the default
         branch makes it red whatever the nightly or the tip's merge says (merge-gate.md rule 1), so those jobs are read
-        first; otherwise tip_green decides, and the listed jobs only when it shows the tip green."""
+        first; otherwise tip_green decides. A listed job that cannot be told turns a green tip into GateUnknown; when
+        the tip is not shown green, it is still said in the failure, since a hand gate must stop on it too (merge-gate.md
+        rule 1, Rule 1 by hand where no tip can show the default branch green)."""
         b = self.base
         tip = "%s at %s" % (self.default, b)
         try:
@@ -4350,6 +4673,9 @@ class GateRun:
         if green and unknown:
             raise GateUnknown("whether a job ci.external lists is red on %s cannot be told: %s" % (self.default,
                                                                                                   "; ".join(unknown)))
+        if not green and unknown:
+            why += ("; besides, whether a job ci.external lists is red on %s cannot be told either: %s; no hand gate "
+                    "passes rule 1 until it can (merge-gate.md rule 1)" % (self.default, "; ".join(unknown)))
         return green, "; ".join([why] + (seen if green else []))
 
     def external_red(self, listed):
@@ -4479,8 +4805,8 @@ class GateRun:
         prs = self.github.merged_as(b, self.default)
         if len(prs) != 1:
             return False, ("%s is not shown green: no nightly passed on it, and %s pull request was merged as it, so "
-                           "no gate record shows it (merge-gate.md rule 1)"
-                           % (tip, "no" if not prs else "more than one"))
+                           "no gate record shows it (merge-gate.md rule 1; a new repository's first commit: The "
+                           "install and plan pull requests)" % (tip, "no" if not prs else "more than one"))
         m = prs[0]
         comments, others = self.github.conversation(m["number"], m.get("body") if isinstance(m.get("body"), str)
                                                     else None)
@@ -4493,7 +4819,8 @@ class GateRun:
                               "(%s)" % (m["number"], b[:12], gate_shape_error(e)))
         if why:
             return False, "%s is not shown green: no nightly passed on it, and its own merge does not prove under " \
-                          "factory-release-check: %s" % (tip, why)
+                          "factory-release-check: %s; records written after a merge never prove it (merge-gate.md " \
+                          "rule 1, Merged without the records)" % (tip, why)
         return True, "%s is green: its own merge, #%d, proves under factory-release-check (the gate record in force " \
                      "at the merge, the checks and evidence it relied on and the review in force then; nothing since " \
                      "contradicts them)" % (tip, m["number"])
@@ -4573,8 +4900,9 @@ class GateRun:
                     idle.append(name)
                 else:
                     local.append(e)
-            elif factory_ci and (name == GATE_SELECTOR or name in GATE_EMPTY_MATRIX):
-                idle.append(name)          # skipped, and it runs no command
+            elif (factory_ci and e["state"] == "SKIPPED"
+                  and (name == GATE_SELECTOR or name in GATE_EMPTY_MATRIX or name in GATE_SELECTOR_EXPR)):
+                idle.append(name)          # skipped (never neutral, which shares the bucket), and it runs no command
             else:
                 local.append(e)            # skipped: it did not run, so evidence covers it (step 6.2)
         # ci.external: a listed workflow with a check on this head ran, and must have a check for each listed job; one
@@ -4886,6 +5214,34 @@ class GateRun:
             return True, "created after the pull request was opened"
         return False, "older than the pull request"
 
+    def planned_exit(self, text, issues):
+        """(N, where, None) when an issue this pull request closes (`issues`: number to issue, as read) has the unticked
+        criterion `text`, word for word (runs of white space read as one space), in its one "Acceptance criteria" list
+        (gate_acceptance), on a line that names exactly one issue, #N (gate_planned_ref): the exit ticket
+        the plan named for the criterion. (None, None, why not) otherwise (merge-gate.md rule 5)."""
+        want, named, where, unread = " ".join(text.split()), set(), [], []
+        for k, issue in issues.items():
+            items, bad = gate_acceptance(issue["body"])
+            if items is None:
+                unread.append("issue #%d's list cannot be read (%s)" % (k, bad))
+                continue
+            for _, line in items:
+                if " ".join(line.split()) != want:
+                    continue
+                n, bad = gate_planned_ref(line, self.rc.loose)
+                if n is None:
+                    return None, None, "issue #%d has this criterion, but its line names no exit ticket: %s" % (k, bad)
+                if GATE_LINK_DEF.search(issue["body"]):
+                    return None, None, ("issue #%d has this criterion, but its body holds a Markdown link reference "
+                                        "definition, which the gate does not read" % k)
+                named.add(n)
+                where.append(k)
+        if named:                       # one number: lines equal word for word name the same issue
+            return named.pop(), _nums(sorted(set(where))), None
+        return None, None, ("no issue it closes has this criterion, word for word, in its \"Acceptance criteria\" list "
+                            "(a planned line is copied exactly; its reason goes on an indented line under it)%s"
+                            % "".join("; %s" % u for u in unread))
+
     def rule5(self):
         fails, info, unknown = [], [], []
         closes = self.pr["closes"]
@@ -4896,8 +5252,10 @@ class GateRun:
         if held:
             fails.append("pull request #%d carries %s (H1: work reserved for a person): a person decides; the gate "
                          "cannot read a linked approval" % (self.n, " and ".join(held)))
+        issues = {}
         for k in closes:
-            labels = labels_of(self.github.issue(k))
+            issues[k] = self.github.issue(k)
+            labels = labels_of(issues[k])
             held = [x for x in GATE_HUMAN if x in labels]
             if held:
                 fails.append("issue #%d carries %s (H1: work reserved for a person): a person decides; the gate cannot "
@@ -4930,21 +5288,41 @@ class GateRun:
                 if good:
                     info.append("an unticked criterion has its gap in %s" %
                                 ", ".join("#%d (%s)" % (k, why) for k, why in good))
-                elif any(ok is None for _, ok, _ in verdicts):
+                    continue
+                # An older open issue still counts when it is the criterion's planned exit ticket (#436).
+                n, where, not_planned = self.planned_exit(text, issues)
+                planned = [i for i in opened if i["number"] == n]
+                if planned:
+                    if planned[0]["labels"] is None:
+                        unknown.append("cannot tell whether #%d, the exit ticket %s names on this criterion's line, is "
+                                       "labelled agent:human: the answer has no list of labels: %s" %
+                                       (n, where, _quote(self.rc.escape(text), 80)))
+                        continue
+                    if GATE_HUMAN[0] in planned[0]["labels"]:
+                        info.append("an unticked criterion has its gap in #%d (its planned exit ticket: open, "
+                                    "agent:human, and named on the criterion's own line in %s)" % (n, where))
+                        continue
+                    not_planned = "%s names #%d on this criterion's line, but #%d is not labelled agent:human" % (
+                        where, n, n)
+                elif n is not None:
+                    not_planned = "%s names #%d on this criterion's line, which is not open" % (where, n)
+                if any(ok is None for _, ok, _ in verdicts):
                     unknown.append("cannot tell whether the open issue an unticked criterion links was made for its "
                                    "gap: %s: %s" % ("; ".join("#%d %s" % (k, why) for k, ok, why in verdicts
                                                               if ok is None), _quote(self.rc.escape(text), 80)))
                 else:
                     fails.append("acceptance criterion not ticked, and the open issue it links (%s) was not made for "
-                                 "its gap: it is older than the pull request; link a new issue for the gap: %s" %
-                                 (_nums([k for k, _, _ in verdicts]), _quote(self.rc.escape(text), 80)))
+                                 "its gap: it is older than the pull request; link a new issue for the gap: %s; nor is "
+                                 "it the criterion's planned exit ticket: %s" %
+                                 (_nums([k for k, _, _ in verdicts]), _quote(self.rc.escape(text), 80),
+                                  self.rc.escape(not_planned)))
         if fails:
             fails += unknown
         elif unknown:
             raise GateUnknown("; ".join(unknown))
         if not fails:
             info.insert(0, "no agent:human or status:needs-human on #%d or %s; every acceptance criterion is ticked or "
-                           "has its gap in an open issue made for it" % (self.n, _nums(closes)))
+                           "has its gap in an open issue made or planned for it" % (self.n, _nums(closes)))
         return ("fail" if fails else "ok"), (fails or info)
 
     # --- step 6 ---
@@ -4987,6 +5365,7 @@ class GateRun:
         gate_say("fail: %s" % ", ".join(self.blocking()) if code else "pass")
 
     def run(self):
+        PROGRESS.step("judging merge-gate rules 1-5 and the records")
         code = self.evaluate()
         self.report(code)
         return code
@@ -5005,6 +5384,7 @@ class GateRun:
             raise Stop("refused: %s moved since it was judged (now %s); nothing was posted: update the branch and run "
                        "factory gate again" % (self.default, (tip or "missing")), 3)
         gh.forget()
+        PROGRESS.step("judging #%d again from fresh reads before the record" % n)
         again = GateRun(self.project, gh, now)
         try:
             again.prepare()
@@ -5037,10 +5417,11 @@ class GateRun:
         if redact(text) != text:
             raise Stop("the comment looks like it holds a credential; nothing was posted")
         require_not_paused(self.project, gh)
+        PROGRESS.step("posting the gate record on #%d" % n)
         answer = gh.pr_comment(n, text)
         url = re.search(r"https://\S+#issuecomment-([0-9]+)", answer)
         say("posted the gate record on #%d%s" % (n, ": %s (gate record comment id %s)" % (url.group(0), url.group(1))
-                                                  if url else ""))
+                                                  if url else ": %s" % issue_link(self.project, n, pull=True)))
 
 
 def gate_say(text):
@@ -5059,6 +5440,7 @@ def cmd_gate(args):
     # Nothing here runs the release checker before prepare() has verified it against the default branch's copy: the
     # lines printed before then are fixed text, said without holds_marker().
     os.chdir(project.root)             # factory-release-check's git calls run in the current folder
+    PROGRESS.step("reading pull request #%d" % n)
     pr = github.gate_pr(n)
     if pr["state"] != "OPEN":
         raise Stop("refused: pull request #%d is %s: the gate judges an open pull request; nothing was checked" %
@@ -5468,6 +5850,7 @@ def cmd_markers(args):
     numbers = markers_args(args, usage)
     project = Project()
     github = GateGitHub(project)
+    PROGRESS.step("checking the release checker against the default branch")
     rc, default, base = trusted_checker(project, github, "nothing was read")   # nothing of it ran before this
     if not numbers:
         numbers = github.open_prs()
@@ -5476,7 +5859,8 @@ def cmd_markers(args):
     trust = rc.Trust(project.repo())
     trust.writer = github.writer
     edits = unknown = 0
-    for n in numbers:
+    for k, n in enumerate(numbers, 1):
+        PROGRESS.count("reading %d pull request%s" % (len(numbers), "" if len(numbers) == 1 else "s"), k, len(numbers))
         try:
             pr = github.gate_pr(n)
             if pr["state"] != "OPEN":
@@ -5497,6 +5881,2928 @@ def cmd_markers(args):
              "cannot tell: %d pull request%s could not be read" % (unknown, "" if unknown == 1 else "s") if unknown else
              "clean")
     return 2 if edits else 1 if unknown else 0
+
+
+# --- deploy (reference/deploy-contract.md: rules 4, 6 and 7, the store-app variant, How a recipe declares itself) --
+# `factory deploy <target> <env>` runs what is sound today, a `runs_on: ci` recipe's workflows, and refuses the rest
+# with a plain message that names what a person does instead. Its steps, in this order; each one that refuses changes
+# nothing:
+#   1. the arguments;
+#   2. an approval: any `--approve` refuses here, before any file is read (a store environment's rollback refuses as
+#      S4 first, which needs no read either). This command never passes an approval: a terminal does not prove a
+#      person, so a person approves through the recipe's own documented path (a workflow's approve input on GitHub,
+#      or their own `gh workflow run ... -f approve=<sha>`; a machine recipe's own command in their own terminal);
+#   3. the target and the environment against the caller's factory.yaml, and the store check, store_refusal(): a store
+#      target's rollback refuses (S4);
+#   4. the emergency stop, require_not_paused(): nothing below runs while the factory is paused;
+#   5. the trusted settings (deploy_settings()): factory.yaml and the recipe's manifest as GitHub's default branch holds
+#      them, never the caller's working tree (below). The committed factory.yaml must name the caller's project.repo,
+#      the target the same recipe. The manifest's safety fields are checked before an action is chosen (store a
+#      boolean when present, runs_on ci or machine, actions a map of strings, secrets a list of names and places);
+#   6. a `runs_on: machine` recipe: --status runs the fixed, read-only status verb (machine_status(), below), in
+#      either agent-token mode; a deploy or rollback runs only in mode on, from the person's own terminal, as plan, a
+#      sandboxed build, the contained secret phase and record (machine_deploy(), below); in mode off it refuses for
+#      good, and a person runs the recipe's own command by hand (its README, Manual commands). No keychain item is
+#      read: a recipe that lists secrets refuses every action;
+#   7. a `runs_on: ci` recipe: deploy_ci().
+#
+# Where the settings come from, and git: every git call here runs with GIT_CONFIG_GLOBAL=/dev/null and
+# GIT_CONFIG_NOSYSTEM=1 and no GIT_* variable of the caller's, so neither the account's nor the system's git
+# configuration (includes, includeIf, url rewrites) steers it. Mode off fetches the default branch from the canonical
+# URL https://github.com/<project.repo>.git (never `origin`) into a new private bare repository, with gh as the only
+# credential helper. The repository is made fresh in every run, in a folder tempfile.mkdtemp makes exclusively (0700)
+# in ~/.factory/deploy/, after every folder on the way was checked with lstat (private_folder()); it is never reused
+# and removed at the end. That keeps out other accounts, and agents only while the agents' sandbox denies them writes
+# to ~/.factory/deploy/, since they run as the same account. The first git call, which finds the checkout, runs in
+# deploy's own environment too. Mode on keeps the broker's fetch into the checkout, which
+# checks the remote itself, and then requires that the fetched origin/<branch> is the tip GitHub reports through the
+# broker's ls-remote, and that the repository's own configuration holds no include, url rewrite or alternate object
+# store. Either way every object read (the commit, each tree on the path, the file) is checked against its own hash
+# (verified_file()), so an object planted in a shared object store cannot stand in for the real one.
+#
+# Which action (action_name()): a store target's `testflight` runs deploy and status, its `app-store` runs submit and
+# status; any other target's `production` runs deploy, rollback and status, and its other environments have no action
+# here (a preview starts from its pull request's label, as the recipe's README says). Nothing here asks a store to
+# release a version: a store recipe has no action that does (S7), and no option here names one.
+#
+# How an action's command is filled (fill()): the manifest writes it with placeholders. `__FACTORY_TARGET__` and
+# `__FACTORY_DEFAULT_BRANCH__` are rendered as factory-init renders them. A `<...>` value is named by the workflow input
+# before it, `key=<...>` (reason, version). A part in `[...]` stays only when each of its values was given. Any other
+# value, any word of the action that names an approval (written into the manifest, never given by a person here), or
+# an action of another shape refuses.
+#
+# ci (deploy_ci()): each workflow start asks GitHub for the run it made (the dispatch endpoint's return_run_details,
+# whose 200 answer carries workflow_run_id; gh's `workflow run` asks for it too from gh 2.87.0 and prints the run's
+# link). Mode off calls the endpoint with `gh api`; mode on reads the run's link from the broker's workflow-dispatch,
+# whose whole output must be that one link, https://github.com/<project.repo>/actions/runs/<id>, and nothing else.
+# The run is followed by that id to its end (follow_run()), a run not yet visible waited for a bounded time; its
+# conclusion is printed, and anything but success exits 1. When GitHub gives no run id (an older gh behind the
+# broker, a server without the parameter), the run cannot be told from others: the command says it was started,
+# names where to watch it, claims no result and exits 1. --status lists each workflow's latest run.
+#
+# Tools and environment: everything this subcommand runs (factory-pause, gh, the broker, git) gets an environment
+# rebuilt from DEPLOY_PATH, the account's own home folder (from the user database, never $HOME), the git settings above
+# and a few names kept by exact name (DEPLOY_ENV_KEEP; no GitHub token). The broker is the one in that home's
+# ~/.factory/bin. The entry point (core/bin/factory) starts this subcommand's python3 from a fixed PATH too.
+STORE_ROLLBACK = ("a store target has no rollback (deploy contract S4): no earlier build can be put back. Roll forward "
+                  "instead: merge the fix through the gate and upload it to testflight with a higher version; when the "
+                  "bad build reached the store, submit the fixed one (S7). Expiring a build, withdrawing a submission "
+                  "or removing a version from sale is a person's, in the store's own tool. Nothing was run")
+APPROVAL_REFUSED = ("factory deploy never passes an approval. A person approves through the recipe's own documented "
+                    "path, in its README (.factory/recipes/<recipe>/README.md, Manual commands): for a workflow, its "
+                    "approve input on GitHub (Actions, Run workflow) or your own gh workflow run with -f approve=<full "
+                    "sha>; for a recipe that runs on the machine, its own command in your own terminal. Nothing was "
+                    "read or run")
+MACHINE_KEYED = ("the recipe lists secrets, and factory deploy runs no action of such a recipe that runs on the machine, "
+                 "--status included: it reads no keychain item until a contained boundary for them exists (deploy "
+                 "contract, rule 7). Run the recipe's own command by hand, as .factory/recipes/%s/README.md (Manual "
+                 "commands) says. Nothing was run")
+MACHINE_DRIFT = ("the recipe drifted from the installed core: %s on %s is not byte for byte the core's installed copy "
+                 "that this command runs. Run factory update (a core change goes through the core's review). Nothing "
+                 "was run")
+# Where machine_status() finds the core's own installed copy of a recipe: <core>/recipes/<recipe>/, with <core> the
+# folder above this file's bin/ (~/.factory for the machine's install, <project>/.factory for a project's) unless the
+# tests set DEPLOY_CORE on the module. DEPLOY_LAUNCHCTL is where the ssh-agent's socket is asked for (macOS).
+DEPLOY_CORE = None
+DEPLOY_LAUNCHCTL = "/bin/launchctl"
+ROLLBACK_REASON = "started with factory deploy --rollback"
+# Everything this subcommand runs takes its tools from this PATH and its home folder from the user database, and git
+# reaches the default branch at DEPLOY_REMOTE (the canonical URL). The tests set these on the module (never through an
+# argument or the environment).
+DEPLOY_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+DEPLOY_HOME = None
+DEPLOY_REMOTE = "https://github.com/%s.git"
+DEPLOY_ENV_KEEP = (
+    "USER", "LOGNAME", "TERM", "TZ", "LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY",
+    "LC_NUMERIC", "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION", "LC_MEASUREMENT", "LC_NAME", "LC_PAPER", "LC_TELEPHONE",
+)
+# Following a started run: a run GitHub does not show yet is looked for up to FIND_TRIES times FIND_WAIT seconds apart;
+# then a look every FOLLOW_WAIT seconds for at most FOLLOW_LIMIT seconds.
+FIND_TRIES, FIND_WAIT = 30, 3.0
+FOLLOW_WAIT, FOLLOW_LIMIT = 15.0, 6 * 3600
+RUN_STATUSES = ("requested", "queued", "pending", "waiting", "in_progress", "completed")
+RUN_CONCLUSIONS = ("success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale",
+                   "startup_failure")
+VERSION_ARG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+ACTION_TOKEN = re.compile(r"\[|\]|(?:[^\s\[\]<]+|<[^>]*>)+")
+PLACEHOLDER = re.compile(r"<[^<>]*>")
+WORKFLOW_FILE = re.compile(r"[A-Za-z0-9._-]{1,100}\.ya?ml")
+WORKFLOW_INPUT = re.compile(r"([A-Za-z_][A-Za-z0-9_-]{0,63})=([\x20-\x7e]{0,1024})")
+SECRET_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+RUN_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+RUN_LINK = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([1-9][0-9]{0,19})")
+CI_SLOTS = {"reason": "reason", "version": "version"}
+# The repository configuration that may steer where git reads from: refused in the checkout mode on reads.
+UNSAFE_GIT_KEY = re.compile(r"(include|includeif)\..*|url\..*\.(insteadof|pushinsteadof)|core\.alternaterefs.*|"
+                            r"extensions\.partialclone|remote\..*\.promisor", re.IGNORECASE)
+
+
+def store_refusal(env, store, action):
+    """The refusal for this action on this environment, or None. `store` is recipe_store()'s answer.
+
+    How it knows a store target: the environment's name alone (testflight or app-store, which only a store recipe has)
+    or `store: true` in the recipe's manifest, read by factory-doctor's recipe_store(). Either one is enough, and
+    neither can turn a store target into a plain one: a manifest that says false, or cannot be read, still leaves a
+    store environment's name refused for a rollback."""
+    if action == "rollback" and (env in _doctor.STORE_ENVS or store is True):
+        return STORE_ROLLBACK
+    return None
+
+
+def deploy_args(args, usage):
+    """(target, env, action, version, approve): action is deploy, rollback or status; version the version a rollback
+    restores, or None; approve True when --approve was given (it always refuses, whatever follows it)."""
+    names, action, version, approve, i = [], "deploy", None, False, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--approve" or a.startswith("--approve="):
+            approve = True
+            if a == "--approve" and i + 1 < len(args) and not args[i + 1].startswith("-"):
+                i += 1                                                   # the SHA, never used
+        elif a in ("--rollback", "--status"):
+            if action != "deploy":
+                raise Stop("--rollback and --status are one at a time; usage: %s" % usage, 64)
+            action = a[2:]
+            if a == "--rollback" and i + 1 < len(args) and not args[i + 1].startswith("-") and len(names) >= 2:
+                if not VERSION_ARG.fullmatch(args[i + 1]):
+                    raise Stop("the version to restore is a version id or a full SHA (letters, digits, '.', '_' and "
+                               "'-'); usage: %s" % usage, 64)
+                version = args[i + 1]
+                i += 1
+        elif a.startswith("-") or len(names) >= 2:
+            raise Stop("unknown argument (not shown); usage: %s" % usage, 64)
+        else:
+            names.append(a)
+        i += 1
+    if len(names) != 2:
+        raise Stop("needs a target and an environment; usage: %s" % usage, 64)
+    return names[0], names[1], action, version, approve
+
+
+def deploy_home():
+    if DEPLOY_HOME is not None:
+        return DEPLOY_HOME
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def deploy_env():
+    """The environment of everything this subcommand runs: DEPLOY_PATH, the account's home, git with no global or
+    system configuration and no prompt, and DEPLOY_ENV_KEEP."""
+    env = {k: os.environ[k] for k in DEPLOY_ENV_KEEP if k in os.environ}
+    env.update(PATH=DEPLOY_PATH, HOME=deploy_home(), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+               GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def deploy_broker():
+    """The broker installed in the account's own ~/.factory/bin, or None (never one found through the caller's PATH)."""
+    p = os.path.join(deploy_home(), ".factory", "bin", "factory-github")
+    return p if os.path.isfile(p) and os.access(p, os.X_OK) else None
+
+
+def folder_problem(path, own):
+    """Why `path` may not hold deploy's private files, or None: it must be a real folder (lstat: never a link) that no
+    one else can change. `own`: it must belong to this account and be writable by it alone; otherwise (a folder above
+    the account's home) it may belong to root too, and be writable by group or others only when it is sticky and
+    root's (so no one can rename what is inside)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return "%s cannot be read" % path
+    if stat.S_ISLNK(st.st_mode):
+        return "%s is a link" % path
+    if not stat.S_ISDIR(st.st_mode):
+        return "%s is not a folder" % path
+    uid = os.getuid()
+    shared = st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    if own and (st.st_uid != uid or shared):
+        return "%s is not this account's alone (owner or group/other write)" % path
+    if not own and (st.st_uid not in (0, uid) or shared and not (st.st_mode & stat.S_ISVTX and st.st_uid == 0)):
+        return "%s can be changed by another account" % path
+    return None
+
+
+def home_folder(names, what):
+    """<home>/<names...>, after checking every folder on the way (folder_problem): the home and each folder below it
+    are this account's alone, and those above it cannot be changed by another account. A missing folder below the home
+    is made 0700. `what` names the folder in messages."""
+    home = os.path.normpath(deploy_home())
+    if not os.path.isabs(home):
+        raise Stop("the account's home folder is not an absolute path; nothing was run", 1)
+    above, parts = os.path.dirname(home), []
+    while True:
+        parts.append(above)
+        if os.path.dirname(above) == above:
+            break
+        above = os.path.dirname(above)
+    for p in parts:
+        problem = folder_problem(p, own=False)
+        if problem:
+            raise Stop("%s is not safe: %s; nothing was run" % (what, problem), 1)
+    path = home
+    for name in ("",) + tuple(names):
+        path = os.path.join(path, name) if name else path
+        if name:
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                pass
+            except OSError:
+                raise Stop("%s %s cannot be made; nothing was run" % (what, path), 1)
+        problem = folder_problem(path, own=True)
+        if problem:
+            raise Stop("%s is not safe: %s; nothing was run" % (what, problem), 1)
+    return path
+
+
+def private_folder():
+    """A new folder, mode 0700, made exclusively (tempfile.mkdtemp) in ~/.factory/deploy/ under the account's home,
+    after checking every folder on the way (home_folder). This keeps out other accounts, and agents only while the
+    agents' sandbox denies them writes to ~/.factory/deploy/ (they run as this account)."""
+    path = home_folder((".factory", "deploy"), "deploy's private folder")
+    work = tempfile.mkdtemp(prefix="settings-", dir=path)
+    problem = folder_problem(work, own=True)
+    if problem or os.lstat(work).st_mode & 0o077:
+        raise Stop("deploy's private folder is not safe: %s; nothing was run" % (problem or "%s is open to others"
+                                                                               % work), 1)
+    return work
+
+
+def deploy_target(config, target, env, where):
+    """The target's entry in a parsed factory.yaml, with the environment checked; `where` names the file in messages."""
+    deploy = config.get("deploy")
+    t = deploy.get(target) if isinstance(deploy, dict) else None
+    if not isinstance(t, dict) or not isinstance(t.get("recipe"), str):
+        raise Stop("%s has no deploy target by that name (not shown); run factory doctor" % where, 1)
+    envs = t.get("environments")
+    if not isinstance(envs, dict) or env not in envs:
+        raise Stop("deploy target %s has no environment by that name (not shown) in %s" % (target, where), 1)
+    return t
+
+
+def manifest_problem(manifest):
+    """Why a recipe manifest's safety fields cannot be trusted to choose an action, or None."""
+    if not isinstance(manifest, dict):
+        return manifest if isinstance(manifest, str) else "it is not a map"
+    if "store" in manifest and manifest["store"] is not True and manifest["store"] is not False:
+        return "its store is not true or false"
+    if manifest.get("runs_on") not in ("ci", "machine"):
+        return "its runs_on is not ci or machine"
+    actions = manifest.get("actions")
+    if not isinstance(actions, dict) or not actions or \
+            any(not isinstance(k, str) or not isinstance(v, str) for k, v in actions.items()):
+        return "its actions are not a map of commands"
+    listed = manifest.get("secrets", [])
+    if not isinstance(listed, list) or any(
+            not isinstance(s, dict) or not isinstance(s.get("name"), str) or not SECRET_NAME.fullmatch(s["name"])
+            or s.get("where") not in ("github-actions", "keychain") for s in listed):
+        return "its secrets are not a list of names with where github-actions or keychain"
+    return None
+
+
+def _command(argv, cwd, what, timeout=GH_TIMEOUT, raw=False):
+    """Runs one tool outside the GitHub class (git) in deploy_env(): its output (bytes with raw), or an error."""
+    try:
+        p = subprocess.run(argv, cwd=cwd, env=deploy_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=timeout)
+    except FileNotFoundError:
+        raise GitHubError("%s: %s is not installed" % (what, argv[0]))
+    except subprocess.TimeoutExpired:
+        raise NoAnswer("%s: no answer within %d seconds" % (what, timeout))
+    except (OSError, subprocess.SubprocessError):
+        raise GitHubError("%s: the command did not finish" % what)
+    if p.returncode != 0:
+        raise GitHubError("%s failed (%s exit %d: %s)" % (what, os.path.basename(argv[0]), p.returncode,
+                                                         short(p.stderr.decode("utf-8", "replace"))))
+    return p.stdout if raw else p.stdout.decode("utf-8", "replace")
+
+
+def verified_object(repo, sha, kind, algo, what):
+    """The raw content of one git object, after checking that it hashes to its name."""
+    data = _command(["git", "cat-file", kind, sha], repo, what, raw=True)
+    if hashlib.new(algo, b"%s %d\0" % (kind.encode(), len(data)) + data).hexdigest() != sha:
+        raise Stop("%s: git object %s does not match its own name; nothing was run" % (what, sha[:12]), 1)
+    return data
+
+
+def verified_file(repo, commit, rel, algo, what):
+    """The bytes of `rel` at `commit`, every object on the way checked against its hash; None when the path is not a
+    regular file there (missing, a link, a submodule, or a link or file on the way)."""
+    size = hashlib.new(algo).digest_size
+    head = verified_object(repo, commit, "commit", algo, what).split(b"\n", 1)[0]
+    if not head.startswith(b"tree ") or len(head) != 5 + 2 * size:
+        raise Stop("%s: commit %s has no tree line; nothing was run" % (what, commit[:12]), 1)
+    sha = head[5:].decode("ascii")
+    parts = rel.split("/")
+    for i, part in enumerate(parts):
+        data, entries, at = verified_object(repo, sha, "tree", algo, what), {}, 0
+        while at < len(data):
+            sp, nul = data.index(b" ", at), data.index(b"\0", at)
+            entries[data[sp + 1:nul].decode("utf-8", "surrogateescape")] = (data[at:sp], data[nul + 1:nul + 1 + size])
+            at = nul + 1 + size
+        found = entries.get(part)
+        if found is None:
+            return None
+        mode, sha = found[0], found[1].hex()
+        if i < len(parts) - 1 and mode != b"40000":
+            return None
+    if mode not in (b"100644", b"100755"):
+        return None
+    return verified_object(repo, sha, "blob", algo, what)
+
+
+def local_git_problem(root):
+    """Why the checkout's own git configuration or object store could steer what git reads, or None."""
+    names = _command(["git", "config", "--list", "--name-only"], root, "reading the checkout's git configuration")
+    for name in names.splitlines():
+        if UNSAFE_GIT_KEY.fullmatch(name.strip()):
+            return "its git configuration sets %s" % name.strip().split(".")[0]
+    alternates = _command(["git", "rev-parse", "--git-path", "objects/info/alternates"], root,
+                          "reading the checkout's git folders").strip()
+    if os.path.lexists(alternates if os.path.isabs(alternates) else os.path.join(root, alternates)):
+        return "its object store borrows objects from another (objects/info/alternates)"
+    return None
+
+
+def deploy_settings(project, github, target, env, recipe, work, tip=None):
+    """(branch, target entry, manifest) as GitHub's default branch holds them (the section's comment says how), with
+    the repository bound and the manifest's safety fields checked. `work` is a private folder for the reads. `tip`, a
+    dict when given, gets the repository, commit and object format the reads used, for more verified reads while `work`
+    exists."""
+    what = "%s %s" % (target, env)
+    PROGRESS.step("reading the deploy settings from the default branch")
+    repo = project.repo()
+    branch = github.default_branch()
+    if github.mode == "off":
+        url = DEPLOY_REMOTE.replace("%s", repo)
+        source = os.path.join(work, "default.git")
+        if os.path.lexists(source):
+            raise Stop("%s: the private repository's folder already exists, so it is not fresh; nothing was run"
+                       % what, 1)
+        _command(["git", "init", "--quiet", "--bare", source], work, "making a private repository")
+        _command(["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "fetch",
+                  "--quiet", "--no-tags", "--depth=1", url, "+refs/heads/%s:refs/heads/%s" % (branch, branch)],
+                 source, "fetching %s from %s" % (branch, url))
+        commit = _command(["git", "rev-parse", "--verify", "refs/heads/%s^{commit}" % branch], source,
+                          "reading the fetched %s" % branch).strip()
+    else:
+        source = project.root
+        ref = github.default_ref()                                       # the broker's fetch
+        listed = github._run([], ["ls-remote"], "reading GitHub's branches")
+        tips = [ln.split("\t")[0] for ln in listed.splitlines() if ln.endswith("\trefs/heads/%s" % branch)]
+        commit = _command(["git", "rev-parse", "--verify", ref + "^{commit}"], source, "reading %s" % ref).strip()
+        if len(tips) != 1 or tips[0] != commit:
+            raise Stop("%s: %s in the checkout is not the tip GitHub reports for %s; nothing was run"
+                       % (what, ref, branch), 1)
+        problem = local_git_problem(source)
+        if problem:
+            raise Stop("%s: the checkout cannot be read safely: %s; nothing was run" % (what, problem), 1)
+    if not SHA.fullmatch(commit):
+        raise Stop("%s: %s cannot be read after the fetch; nothing was run" % (what, branch), 1)
+    algo = _command(["git", "rev-parse", "--show-object-format"], source, "reading the object format").strip()
+    if algo not in ("sha1", "sha256"):
+        raise Stop("%s: the repository's object format is not one this command checks; nothing was run" % what, 1)
+    folder = os.path.join(work, "settings")
+    os.mkdir(folder, 0o700)
+    text = verified_file(source, commit, "factory.yaml", algo, what)
+    if text is None:
+        raise Stop("%s: %s has no factory.yaml; nothing was run" % (what, branch), 1)
+    with open(os.path.join(folder, "factory.yaml"), "wb") as f:
+        f.write(text)
+    trusted = Project(folder)
+    if trusted.repo() != repo:
+        raise Stop("%s: factory.yaml on %s names another repository than your checkout does; nothing was run"
+                   % (what, branch), 1)
+    t = deploy_target(trusted.config(), target, env, "factory.yaml on %s" % branch)
+    if t["recipe"] != recipe:
+        raise Stop("%s: the target's recipe on %s is not the one your checkout names; update your checkout. Nothing "
+                   "was run" % (what, branch), 1)
+    manifest = None
+    if _doctor.RECIPE_NAME.fullmatch(recipe):
+        text = verified_file(source, commit, ".factory/recipes/%s/recipe.yaml" % recipe, algo, what)
+        if text is not None:
+            os.makedirs(os.path.join(folder, ".factory", "recipes", recipe))
+            with open(os.path.join(folder, ".factory", "recipes", recipe, "recipe.yaml"), "wb") as f:
+                f.write(text)
+            manifest = _doctor.recipe_manifest(folder, recipe)
+    problem = manifest_problem(manifest if manifest is not None else "its manifest is not on %s" % branch)
+    if problem:
+        raise Stop("%s: the recipe's manifest on %s cannot be trusted (%s); run factory doctor. Nothing was run"
+                   % (what, branch, problem), 1)
+    if tip is not None:
+        tip.update(source=source, commit=commit, algo=algo, branch=branch,
+                   ref=None if github.mode == "off" else ref)
+    return branch, t, manifest
+
+
+def action_name(target, env, store, action):
+    """The manifest's action for this environment and option (the section's comment lists them)."""
+    where = "%s %s" % (target, env)
+    if store is True or env in _doctor.STORE_ENVS:
+        names = {"testflight": {"deploy": "deploy", "status": "status"},
+                 "app-store": {"deploy": "submit", "status": "status"}}
+        if env not in names or action not in names[env]:
+            raise Stop("%s: a store target's actions serve testflight and app-store only (deploy contract S1). "
+                       "Nothing was run" % where, 1)
+        return names[env][action]
+    if env != "production":
+        raise Stop("%s: the recipe's actions serve production only; a preview starts from its pull request's label "
+                   "(the recipe's README, Manual commands). Nothing was run" % where, 1)
+    return action
+
+
+def action_tokens(text, what):
+    """The words of one manifest command: `<...>` values (spaces inside) and `[`/`]` are words of their own."""
+    tokens = ACTION_TOKEN.findall(text)
+    if not tokens or "".join(tokens).replace(" ", "") != "".join(text.split()):
+        raise Stop("%s: the recipe's action cannot be read; nothing was run" % what, 1)
+    if any("approv" in t.lower() for t in tokens):
+        raise Stop("%s: the recipe's action carries an approval, and factory deploy never passes one; nothing was run"
+                   % what, 1)
+    return tokens
+
+
+def fill(tokens, slot_of, values, what):
+    """The words with every `<...>` value filled (the section's comment says how); returns (words, slots used)."""
+    out, used, group, group_used, drop = [], set(), None, set(), False
+    for i, tok in enumerate(tokens):
+        if tok == "[":
+            if group is not None:
+                raise Stop("%s: the recipe's action nests [ ]; nothing was run" % what, 1)
+            group, group_used, drop = [], set(), False
+            continue
+        if tok == "]":
+            if group is None:
+                raise Stop("%s: the recipe's action has a ] without [; nothing was run" % what, 1)
+            if not drop:
+                out.extend(group)
+                used |= group_used
+            group = None
+            continue
+        if PLACEHOLDER.search(tok):
+            slot = slot_of(tokens, i, tok)
+            if slot is None or PLACEHOLDER.sub("", tok, count=1) != PLACEHOLDER.sub("", tok):
+                raise Stop("%s: the recipe's action has a value this command cannot fill; nothing was run" % what, 1)
+            value = values.get(slot)
+            if value is None:
+                if group is None:
+                    raise Stop("%s: the recipe's action needs a %s, which this command was not given; nothing was run"
+                               % (what, slot), 1)
+                drop = True
+                continue
+            (used if group is None else group_used).add(slot)
+            tok = PLACEHOLDER.sub(lambda m: value, tok)
+        (out if group is None else group).append(tok)
+    if group is not None:
+        raise Stop("%s: the recipe's action has a [ without ]; nothing was run" % what, 1)
+    return out, used
+
+
+def ci_slot(tokens, i, tok):
+    key = tok.split("=", 1)[0] if "=" in tok and PLACEHOLDER.fullmatch(tok.split("=", 1)[1]) else None
+    return CI_SLOTS.get(key)
+
+
+def manifest_action(manifest, name, what):
+    text = manifest["actions"].get(name)
+    if not isinstance(text, str) or not text.strip():
+        raise Stop("%s: the recipe's manifest has no %s action; nothing was run" % (what, name), 1)
+    return text
+
+
+def render_words(words, target, branch, what):
+    out = [w.replace("__FACTORY_TARGET__", target).replace("__FACTORY_DEFAULT_BRANCH__", branch) for w in words]
+    if any("__FACTORY_" in w for w in out):
+        raise Stop("%s: the recipe's action has a placeholder this command cannot render; nothing was run" % what, 1)
+    return out
+
+
+def ci_steps(text, target, branch, values, what):
+    """The steps of a ci action: ("dispatch", workflow file, [name=value, ...]) or ("runs", workflow file)."""
+    steps, used = [], set()
+    for part in text.split(";"):
+        words, u = fill(action_tokens(part, what), ci_slot, values, what)
+        used |= u
+        w = render_words(words, target, branch, what)
+        if w[:3] == ["gh", "workflow", "run"] and len(w) >= 6 and WORKFLOW_FILE.fullmatch(w[3]) and \
+                w[4:6] == ["--ref", branch] and len(w) % 2 == 0 and \
+                all(f == "-f" and WORKFLOW_INPUT.fullmatch(x) for f, x in zip(w[6::2], w[7::2])):
+            steps.append(("dispatch", w[3], w[7::2]))
+        elif len(w) == 7 and w[:4] == ["gh", "run", "list", "--workflow"] and WORKFLOW_FILE.fullmatch(w[4]) and \
+                w[5:] == ["--limit", "1"]:
+            steps.append(("runs", w[4]))
+        else:
+            raise Stop("%s: the recipe's action is not a workflow start or a run list this command runs; nothing was "
+                       "run" % what, 1)
+    return steps, used
+
+
+def checked_run(r, what):
+    """A workflow run from gh or the broker, its fields checked: an unexpected shape or value refuses."""
+    if not isinstance(r, dict) or not _int(r.get("databaseId")) or r["databaseId"] <= 0:
+        raise GitHubError("%s: a run without a valid id in the answer" % what)
+    status, conclusion = r.get("status"), r.get("conclusion")
+    if status not in RUN_STATUSES:
+        raise GitHubError("%s: run %d has a status this command does not know" % (what, r["databaseId"]))
+    if status == "completed" and conclusion not in RUN_CONCLUSIONS:
+        raise GitHubError("%s: run %d is completed without a known conclusion" % (what, r["databaseId"]))
+    if status != "completed" and conclusion not in (None, ""):
+        raise GitHubError("%s: run %d is not completed but has a conclusion" % (what, r["databaseId"]))
+    url = r.get("url")
+    if not isinstance(url, str) or not url.startswith("https://") or CONTROL.search(url):
+        raise GitHubError("%s: run %d has no valid link" % (what, r["databaseId"]))
+    return r
+
+
+def show_runs(github, workflow):
+    what = "reading the latest run of %s" % workflow
+    runs = github._json(["gh", "run", "list", "-R", str(github.repo), "--workflow", workflow, "--limit", "1", "--json",
+                         "databaseId,status,conclusion,headSha,createdAt,url"],
+                        ["run-list", "--workflow", workflow, "--limit", "1"], what)
+    if not isinstance(runs, list) or len(runs) > 1:
+        raise GitHubError("%s: the answer is not a list of at most one run" % what)
+    if not runs:
+        say("%s: no run yet" % workflow)
+        return
+    r = checked_run(runs[0], what)
+    if not isinstance(r.get("headSha"), str) or not SHA.fullmatch(r["headSha"]) or \
+            not isinstance(r.get("createdAt"), str) or not RUN_TIME.fullmatch(r["createdAt"]):
+        raise GitHubError("%s: run %d has no full commit or creation time" % (what, r["databaseId"]))
+    say("%s: run %d %s%s, commit %s, started %s, %s" % (
+        workflow, r["databaseId"], r["status"], "/" + r["conclusion"] if r["status"] == "completed" else "",
+        r["headSha"][:12], r["createdAt"], r["url"]))
+
+
+def dispatch(github, repo, workflow, branch, inputs, what):
+    """Starts the workflow and returns the id of the run GitHub made for this start, or None when GitHub gave none."""
+    if github.mode == "off":
+        out = github._run(["gh", "api", "--method", "POST", "repos/%s/actions/workflows/%s/dispatches" % (repo, workflow),
+                           "-f", "ref=%s" % branch, "-F", "return_run_details=true"] +
+                          [a for x in inputs for a in ("-f", "inputs[%s]=%s" % tuple(x.split("=", 1)))], [], what)
+        if not out.strip():
+            return None
+        try:
+            answer = json.loads(out)
+        except ValueError:
+            raise GitHubError("%s: the answer is not JSON" % what)
+        rid = answer.get("workflow_run_id") if isinstance(answer, dict) else None
+        if not _int(rid) or rid <= 0:
+            raise GitHubError("%s: the answer has no valid workflow_run_id" % what)
+        return rid
+    out = github._run([], ["workflow-dispatch", workflow, "--ref", branch] +
+                      [a for x in inputs for a in ("--input", x)], what)
+    if not out:
+        return None                                  # an older gh prints nothing: no run id
+    lines = out[:-1].split("\n") if out.endswith("\n") else out.split("\n")
+    m = RUN_LINK.fullmatch(lines[0]) if len(lines) == 1 else None
+    if not m or m.group(1).lower() != repo.lower():
+        raise Stop("%s: the start's answer is not exactly one link to a run of %s, so its run cannot be told; no "
+                   "result is claimed. It was started" % (what, repo), 1)
+    return int(m.group(2))
+
+
+def follow_run(github, workflow, rid):
+    """Follows run `rid` to its end, waiting a bounded time for GitHub to show it; returns (conclusion, link)."""
+    what = "following run %d of %s" % (rid, workflow)
+    seen, started, misses = None, time.time(), 0
+    while True:
+        try:
+            r = github._json(["gh", "run", "view", str(rid), "-R", str(github.repo), "--json",
+                              "databaseId,status,conclusion,url"], ["run-view", str(rid)], what)
+        except GitHubError:
+            if seen is not None or misses + 1 >= FIND_TRIES:
+                raise
+            misses += 1
+            time.sleep(FIND_WAIT)
+            continue
+        r = checked_run(r, what)
+        if r["databaseId"] != rid:
+            raise GitHubError("%s: the answer is about another run" % what)
+        if r["status"] != seen:
+            seen = r["status"]
+            say("run %d of %s: %s%s" % (rid, workflow, seen, "/" + r["conclusion"] if seen == "completed" else ""))
+            sys.stdout.flush()
+        if seen == "completed":
+            return r["conclusion"], r["url"]
+        PROGRESS.step("waiting for run %d of %s (%s, %d seconds so far)" % (rid, workflow, seen, time.time() - started))
+        if time.time() - started > FOLLOW_LIMIT:
+            raise Stop("%s: still %s after %d seconds; follow it at %s" % (what, seen, FOLLOW_LIMIT, r["url"]), 1)
+        time.sleep(FOLLOW_WAIT)
+
+
+def deploy_ci(project, github, target, env, branch, recipe, manifest, store, action, version):
+    what = "%s %s" % (target, env)
+    name = action_name(target, env, store, action)
+    values = {"version": version, "reason": ROLLBACK_REASON if action == "rollback" else None}
+    steps, used = ci_steps(manifest_action(manifest, name, what), target, branch, values, what)
+    if version is not None and "version" not in used:
+        raise Stop("%s: the recipe's action has no place for a version; nothing was run" % what, 1)
+    say("%s: the %s action of %s, on %s" % (what, name, recipe, branch))
+    for step in steps:
+        if step[0] == "runs":
+            show_runs(github, step[1])
+            continue
+        workflow, inputs = step[1], step[2]
+        rid = dispatch(github, project.repo(), workflow, branch, inputs, "starting %s" % workflow)
+        say("started %s on %s%s" % (workflow, branch, "" if rid is None else ": https://github.com/%s/actions/runs/%d"
+                                    % (project.repo(), rid)))
+        sys.stdout.flush()
+        if rid is None:
+            raise Stop("%s: GitHub gave no run id for this start of %s, so its run cannot be told from others and no "
+                       "result is claimed; watch it at https://github.com/%s/actions/workflows/%s" % (
+                           what, workflow, project.repo(), workflow), 1)
+        conclusion, url = follow_run(github, workflow, rid)
+        if conclusion != "success":
+            raise Stop("%s: run %d of %s ended %s: %s" % (what, rid, workflow, conclusion, url), 1)
+        say("%s: success (a held run ends green too: its summary and the held issue say so): %s" % (workflow, url))
+    return 0
+
+
+# --- the contained output boundary (deploy contract rule 7, step 1) ---------------------------------------------------
+#
+# run_contained() runs one action that may hold a secret and shows the agent nothing the action printed. The action's
+# stdout and stderr go to a log this function opens itself, in a folder the agents' sandbox cannot read (the isolation
+# check's log-folder canary proves it for the project's settings); its stdin is /dev/null. The action may write one
+# result line on fd 3. The agent sees one fixed line, filled only from this function's own inputs and that result once
+# checked, and a heartbeat from this function's own clock. Replacing secret values in the output is not such a
+# boundary: fragments, values split across lines and encodings pass.
+#
+# What it stops: accidental and third-party disclosure (a tool that echoes a token, verbose logs, an environment dump,
+# a stack trace, or any fragment or encoding of these). What it cannot stop: code that holds the secret and means to
+# send it somewhere, so what runs inside it must be core-reviewed code. What still reaches the agent: the outcome word
+# (a few bits per run), the exit code, how long it ran (the heartbeat), and whatever the action does to its target.
+# It reads no keychain item. Two kinds of machine action run through it. A machine deploy's or rollback's secret phase
+# (machine_deploy(), action deploy or rollback) runs with the result line above, under the sandbox profile its caller
+# gives (`sandbox`); the isolation check's apply probe (cmd_apply_probe(), action apply-probe, outcome pass or fail)
+# runs the same way, so that it proves that launch path. The read-only status verb (action "status") differs: there stdout is not the log's but a private file of the run's, and once the action has ended it goes to
+# the log whole and is re-parsed against the status schema (contained_status()). Only the schema's fields reach the
+# agent, re-rendered from what they matched; every other line is dropped and counted. A status action writes no result
+# line: anything on fd 3, a non-zero exit, a field given twice or a required field missing is "outcome unknown".
+CONTAINED_OUTCOMES = {
+    "deploy": ("released", "held", "refused", "failed", "rolled-back-after-failure", "nothing-to-do"),
+    "rollback": ("rolled-back", "held", "refused", "failed"),
+    "apply-probe": ("pass", "fail"),    # the isolation check's apply probe (cmd_apply_probe()), as a deploy's apply runs
+}
+CONTAINED_EXIT = {"released": 0, "held": 0, "nothing-to-do": 0, "rolled-back": 0, "refused": 3, "failed": 1,
+                  "rolled-back-after-failure": 1, "validated": 0, "pass": 0, "fail": 1}
+CONTAINED_OK = ("released", "held", "nothing-to-do", "rolled-back", "pass")   # believed only from an action that exits 0
+CONTAINED_RESULT_MAX = 256
+CONTAINED_RESULT = re.compile(rb"result outcome=([a-z][a-z-]{0,39})(?: sha=([0-9a-f]{40}))?\n?")
+CONTAINED_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+CONTAINED_REPO = re.compile(r"([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})")
+CONTAINED_LOGS = ("Library", "Logs", "factory-deploy")   # under the account's home; outside ~/.factory, which agents read
+CONTAINED_SHOWN = "%s %s %s: %s. Your log (not shown to agents): %s"
+CONTAINED_UNKNOWN = "%s %s %s: outcome unknown, see your log (not shown to agents): %s"
+# The status schema: what each line of a status action's stdout may be, and how it is shown. The required fields are
+# the first five; a `unit <name>:` line counts only for a unit the target's settings list. A lock is shown as free or
+# held, never its holder's record (its token and owner stay in the log).
+CONTAINED_STATUS_MAX = 64 * 1024        # bytes of stdout parsed; more is "outcome unknown"
+CONTAINED_STATUS_LIMIT = 300.0          # seconds before a status action is stopped
+CONTAINED_STATUS_REQUIRED = ("target", "live", "previous", "releases kept", "lock")
+CONTAINED_STATUS = (
+    ("live", re.compile(r"live: ([0-9a-f]{40}|unknown \(not a factory release\)|nothing deployed)"), "live: %s"),
+    ("previous", re.compile(r"previous: ([0-9a-f]{40}|none)"), "previous: %s"),
+    ("releases kept", re.compile(r"releases kept: ([0-9a-f]{12}(?: [0-9a-f]{12}){0,199}|none)"), "releases kept: %s"),
+    ("lock", re.compile(r"lock: (free)"), "lock: %s"),
+    ("lock", re.compile(r"lock: [A-Za-z0-9 ._:=-]{1,400}?( \(its transaction is running\)|"
+                        r" \(STALE: its transaction is gone\))?"), "lock: held%s"),
+)
+CONTAINED_STATUS_TARGET = re.compile(r"target: ([A-Za-z0-9_-]{1,64})(?: \([\x20-\x7e]{0,400}\))?")
+CONTAINED_STATUS_UNIT = re.compile(r"unit ([A-Za-z0-9][A-Za-z0-9@._:-]{0,200}\.(?:service|socket|timer|path|target)): "
+                                   r"([a-z][a-z-]{0,31})")
+# Timing: a "still running" line every CONTAINED_BEAT seconds; the action is stopped after CONTAINED_LIMIT seconds;
+# CONTAINED_GRACE seconds between SIGTERM and SIGKILL, and for the result pipe to close once the action has ended. The
+# log's name takes its UTC time from CONTAINED_CLOCK. The tests set these on the module.
+CONTAINED_BEAT, CONTAINED_LIMIT, CONTAINED_GRACE = 60.0, 4 * 3600.0, 10.0
+CONTAINED_CLOCK = time.time
+# The action starts through this short program, so that its end of the result pipe is fd 3, whatever number it has
+# here (subprocess keeps a passed descriptor at its own number).
+CONTAINED_FD3 = ("import os, sys\n"
+                 "w = int(sys.argv[1])\n"
+                 "if w != 3:\n"
+                 "    os.dup2(w, 3)\n"
+                 "    os.close(w)\n"
+                 "os.set_inheritable(3, True)\n"
+                 "os.execv(sys.argv[2], sys.argv[2:])\n")
+
+
+def contained_result(data, action, known):
+    """(outcome, sha) from the bytes the action wrote on fd 3, or (None, why). Accepted only as one line of at most
+    CONTAINED_RESULT_MAX bytes, `result outcome=<word> [sha=<40 hex>]`, with the word on the action's closed list and
+    the sha, when there is one, among `known`: values the caller knew before the action started, so it carries no free
+    bits."""
+    if len(data) > CONTAINED_RESULT_MAX:
+        return None, "longer than %d bytes" % CONTAINED_RESULT_MAX
+    m = CONTAINED_RESULT.fullmatch(data)
+    if not m:
+        return None, "not one result line"
+    outcome = m.group(1).decode("ascii")
+    sha = m.group(2).decode("ascii") if m.group(2) else None
+    if outcome not in CONTAINED_OUTCOMES[action]:
+        return None, "an outcome that is not on the list for %s" % action
+    if sha is not None and sha not in known:
+        return None, "a sha that was not known before the action started"
+    return outcome, sha
+
+
+def contained_status(data, target, units):
+    """(lines to show, lines dropped, None) from a status action's stdout, or (None, 0, why). A line counts only when
+    it is printable ASCII and matches one field of the status schema whole; the target's line must name `target`, a
+    unit line one of `units`. What is shown is re-rendered from the matched values, in the schema's order."""
+    if len(data) > CONTAINED_STATUS_MAX:
+        return None, 0, "its output is longer than %d bytes" % CONTAINED_STATUS_MAX
+    found, unit_states, dropped = {}, {}, 0
+    lines = data.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    for raw in lines:
+        if any(b < 0x20 or b > 0x7e for b in raw):
+            dropped += 1
+            continue
+        line = raw.decode("ascii")
+        key, shown = None, None
+        m = CONTAINED_STATUS_TARGET.fullmatch(line)
+        if m and m.group(1) == target:
+            key, shown = "target", "target: %s" % target
+        m = None if key else CONTAINED_STATUS_UNIT.fullmatch(line)
+        if m and m.group(1) in units:
+            if m.group(1) in unit_states:
+                return None, 0, "the unit field %s is given twice" % m.group(1)
+            unit_states[m.group(1)] = m.group(2)
+            continue
+        for name, pattern, template in () if key else CONTAINED_STATUS:
+            m = pattern.fullmatch(line)
+            if m:
+                key, shown = name, template % (m.group(1) or "")
+                break
+        if key is None:
+            dropped += 1
+        elif key in found:
+            return None, 0, "the field %s is given twice" % key
+        else:
+            found[key] = shown
+    missing = [k for k in CONTAINED_STATUS_REQUIRED if k not in found]
+    if missing:
+        return None, 0, "a required field is missing: %s" % ", ".join(missing)
+    return ([found[k] for k in CONTAINED_STATUS_REQUIRED] +
+            ["unit %s: %s" % (u, unit_states[u]) for u in units if u in unit_states]), dropped, None
+
+
+def contained_log(path):
+    """A new log file at `path`, opened by this process alone (O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600), and checked."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_APPEND | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError:
+        raise Stop("deploy's log %s already exists; nothing was run" % path, 1)
+    except OSError:
+        raise Stop("deploy's log %s cannot be made; nothing was run" % path, 1)
+    try:
+        os.fchmod(fd, 0o600)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1 or \
+                stat.S_IMODE(st.st_mode) != 0o600:
+            raise OSError("not a private file")
+    except OSError:
+        os.close(fd)
+        raise Stop("deploy's log %s is not a private file of this account; nothing was run" % path, 1)
+    return fd
+
+
+def _contained_kill(proc, sig):
+    """`sig` to the action's whole process group: its own session (os.setsid). The group's id stays reserved while any
+    member of the group lives, even after the action itself was waited for."""
+    try:
+        os.killpg(proc.pid, sig)
+    except OSError:
+        pass
+
+
+def _contained_stop(proc):
+    _contained_kill(proc, signal.SIGTERM)
+    try:
+        proc.wait(timeout=CONTAINED_GRACE)
+    except subprocess.TimeoutExpired:
+        pass
+    _contained_kill(proc, signal.SIGKILL)
+
+
+def _contained_wait(proc, rfd, data, seconds=None):
+    """Reads the result pipe into `data` (at most one byte past the limit is kept) while the action runs, prints the
+    heartbeat and stops the action after `seconds` (CONTAINED_LIMIT when None). None once the action has ended and its
+    pipe has closed, or why the outcome cannot be known."""
+    seconds = CONTAINED_LIMIT if seconds is None else seconds
+    started = time.monotonic()
+    beat, limit, ended, eof = started + CONTAINED_BEAT, started + seconds, None, False
+    while True:
+        now = time.monotonic()
+        if now >= beat:
+            note("still running (%d min)" % ((now - started) // 60))
+            beat += CONTAINED_BEAT
+        if ended is None and proc.poll() is not None:
+            ended = now
+            _contained_kill(proc, signal.SIGKILL)   # whatever it left running in its group
+        if ended is not None:
+            if eof:
+                return None
+            if now >= ended + CONTAINED_GRACE:
+                return "the result pipe stayed open after the action ended"
+        if now >= limit:
+            _contained_stop(proc)
+            return "it ran longer than %d seconds" % seconds
+        step = max(0.0, min(0.2, beat - now, limit - now))
+        if eof:
+            time.sleep(step)
+        elif select.select([rfd], [], [], step)[0]:
+            chunk = os.read(rfd, 4096)
+            if not chunk:
+                eof = True
+            elif len(data) <= CONTAINED_RESULT_MAX:
+                data += chunk[:CONTAINED_RESULT_MAX + 1 - len(data)]
+
+
+def _contained_stdout(capture, log):
+    """A status action's stdout, from its private file: all of it is copied to the log, and at most
+    CONTAINED_STATUS_MAX + 1 bytes of it come back for the schema. b"" when it cannot be read (then nothing validates)."""
+    kept = bytearray()
+    try:
+        os.lseek(capture, 0, os.SEEK_SET)
+        os.write(log, b"\n--- factory: the status action's stdout ---\n")
+        while True:
+            chunk = os.read(capture, 65536)
+            if not chunk:
+                break
+            os.write(log, chunk)
+            if len(kept) <= CONTAINED_STATUS_MAX:
+                kept += chunk[:CONTAINED_STATUS_MAX + 1 - len(kept)]
+    except OSError:
+        return b""
+    return bytes(kept)
+
+
+def _remove_tree(path):
+    """Removes the run folder, also when the action took the permissions away from a folder inside it. True when gone."""
+    shutil.rmtree(path, ignore_errors=True)
+    if os.path.lexists(path):
+        for root, dirs, _ in os.walk(path):
+            for d in dirs:
+                p = os.path.join(root, d)
+                if not os.path.islink(p):
+                    try:
+                        os.chmod(p, 0o700)
+                    except OSError:
+                        pass
+        shutil.rmtree(path, ignore_errors=True)
+    return not os.path.lexists(path)
+
+
+def run_contained(argv, repo, target, environment, action, known, child_env=None, units=(), sandbox=None,
+                  collect=None):
+    """Runs `argv` (an absolute path first) as a contained action of `target` `environment` for `repo` (owner/name),
+    prints one line, and returns the exit code to end with: 0, 1 or 3. `action` is deploy, rollback or apply-probe,
+    which chooses its closed list of outcomes, or status (the section's comment says how it differs; `units` are the unit names its
+    schema accepts, and it prints the validated fields before its line); `known` the full SHAs its result may name;
+    `child_env` its environment (deploy_env() when None; TMPDIR is always its own); `sandbox`, when given, a function
+    of the action's cwd and TMPDIR that returns the argv put before `argv` (the secret phase's sandbox-exec and its
+    profile, rendered with those folders); `collect`, when a dict, gets the accepted outcome (None when unknown), its
+    sha, the status lines shown and the log's path, for the caller's next step.
+
+    The log is ~/Library/Logs/factory-deploy/<owner>__<repo>/<utc>-<target>-<env>-<action>.log, under the account's
+    home from the user database. The action runs in its own session, in a fresh folder next to the log (its cwd and its
+    TMPDIR, both removed at the end), with stdin /dev/null, stdout and stderr on the log, its result pipe on fd 3 and no
+    other descriptor. It is stopped, with everything left in its process group, when it ends or runs too long, or on
+    SIGINT, SIGTERM or SIGHUP. The line names the outcome, the sha when the result gave a known one, and the log; for a
+    result it cannot accept (see contained_result; also a success word from an action that exited non-zero, a result
+    pipe still open after the action ended, an action that did not start, ran too long or was stopped) it prints
+    "outcome unknown, see your log" and returns 1. Wrong names or an unsafe log folder stop it before anything runs."""
+    names = CONTAINED_REPO.fullmatch(repo) if isinstance(repo, str) else None
+    status = action == "status"
+    if not names or not all(isinstance(x, str) and CONTAINED_NAME.fullmatch(x) for x in (target, environment)) or \
+            action not in CONTAINED_OUTCOMES and not status:
+        raise Stop("a contained action's repository, target, environment or action is not a plain name; nothing was "
+                   "run", 1)
+    known = frozenset(known)
+    if any(not isinstance(s, str) or not SHA.fullmatch(s) for s in known):
+        raise Stop("a contained action's known sha is not a full lowercase sha; nothing was run", 1)
+    if not argv or not all(isinstance(a, str) for a in argv) or not os.path.isabs(argv[0]):
+        raise Stop("a contained action is not named by an absolute path; nothing was run", 1)
+    folder = home_folder(CONTAINED_LOGS + ("%s__%s" % names.groups(),), "deploy's log folder")
+    base = os.path.join(folder, "%s-%s-%s-%s" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(CONTAINED_CLOCK())),
+                                                target, environment, action))
+    path = base + ".log"
+    for k in range(2, 10):          # a second action of the same name in the same second (a deploy's status again)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            break
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            break                   # anything else where a log goes refuses below (contained_log), never followed
+        path = "%s.%d.log" % (base, k)
+    log = contained_log(path)
+    run = rfd = proc = capture = None
+    data, why, rc, outcome, sha, out, shown, dropped = bytearray(), None, None, None, None, b"", None, 0
+    old = on_signals(_raise_on)
+    try:
+        try:
+            run = tempfile.mkdtemp(prefix=".run-", dir=folder)
+            cwd, tmp = os.path.join(run, "cwd"), os.path.join(run, "tmp")
+            os.mkdir(cwd, 0o700)
+            os.mkdir(tmp, 0o700)
+            if status:
+                capture = os.open(os.path.join(run, "stdout"), os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW |
+                                  getattr(os, "O_CLOEXEC", 0), 0o600)
+            env = dict(deploy_env() if child_env is None else child_env)
+            env["TMPDIR"] = tmp
+            try:
+                prefix = list(sandbox(cwd, tmp)) if sandbox is not None else []
+            except Stop:
+                raise OSError("the sandbox profile cannot be made")
+            rfd, wfd = os.pipe()
+            # The stop signals stay blocked from before the fork until proc is set, so one that comes in between
+            # raises only once there is a process group to stop.
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+            try:
+                proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", CONTAINED_FD3, str(wfd)] + prefix +
+                                        list(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=log if capture is None else capture, stderr=log,
+                                        pass_fds=(wfd,), preexec_fn=_child_start(os.setsid, mask))
+            except (OSError, subprocess.SubprocessError):
+                why = "the action could not start"
+            finally:
+                os.close(wfd)
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            if proc is not None:
+                why = _contained_wait(proc, rfd, data, CONTAINED_STATUS_LIMIT if status else None)
+        except Signalled as e:
+            why = "stopped by signal %d" % e.signum
+        except OSError:
+            why = "its folder, its result pipe or the wait for it failed"
+        finally:
+            on_signals(signal.SIG_IGN)
+            if proc is not None:
+                if proc.poll() is None:
+                    _contained_stop(proc)
+                _contained_kill(proc, signal.SIGKILL)
+                rc = proc.wait()
+            if rfd is not None:
+                os.close(rfd)
+            if capture is not None:
+                out = _contained_stdout(capture, log)
+                os.close(capture)
+        if why is None and status:
+            if data:
+                why = "a status action wrote on fd 3"
+            elif rc != 0:
+                why = "the status action exited %s" % rc
+            else:
+                shown, dropped, why = contained_status(out, target, tuple(units))
+                outcome = "validated" if why is None else None
+        elif why is None:
+            outcome, detail = contained_result(bytes(data), action, known)
+            if outcome is None:
+                why = "the result was refused: %s" % detail
+            else:
+                sha = detail
+            if outcome in CONTAINED_OK and rc != 0:
+                why, outcome, sha = "the action said %s but exited %s" % (outcome, rc), None, None
+        gone = run is None or _remove_tree(run)
+        try:
+            os.write(log, ("\n--- factory: the action ended with exit code %s; fd 3 gave %d bytes: %r; %s%s%s\n" % (
+                rc, len(data), bytes(data), "outcome %s" % outcome if why is None else "outcome unknown: %s" % why,
+                "; %d stdout lines not shown" % dropped if shown is not None else "",
+                "" if gone else "; its run folder %s could not be removed" % run)).encode("utf-8", "replace"))
+        except OSError:
+            pass
+    finally:
+        os.close(log)
+        restore_signals(old)
+    if isinstance(collect, dict):
+        collect.update(outcome=outcome if why is None else None, sha=sha if why is None else None,
+                       shown=list(shown or ()) if why is None else None, log=path)
+    if why is not None:
+        say(CONTAINED_UNKNOWN % (target, environment, action, path))
+        return 1
+    for line in shown or ():
+        say(line)
+    if dropped:
+        say("%d line%s not shown, see your log" % (dropped, "" if dropped == 1 else "s"))
+    say(CONTAINED_SHOWN % (target, environment, action, outcome + (" at %s" % sha if sha else ""), path))
+    return CONTAINED_EXIT.get(outcome, 1)
+
+
+# --- machine --status: the fixed, read-only status verb (deploy contract rule 7; the deploy escape's first verb, D3) ---
+#
+# `factory deploy <target> production --status` for a `runs_on: machine` recipe, after steps 1-5 above, unchanged:
+#   1. a recipe that lists any secret refuses: status reads no keychain item;
+#   2. a fixed verb, not a manifest string: the default branch's `actions.status` must equal, exactly, the one in the
+#      core's own installed copy of the recipe, and that one must have the shape STATUS_TEMPLATE. The argv is built
+#      here from the script's name in that template and this run's own folders; no other word of the manifest reaches
+#      it, so no manifest can make it name another verb (release, rollback, unlock);
+#   3. the core's installed copy runs (the deploy escape's condition 2): every file of <core>/recipes/<recipe>/bin/
+#      (regular files only, read without following a link) must be byte for byte the default branch's
+#      .factory/recipes/<recipe>/bin/<name>, or it refuses as drifted. A change to the recipe in the project, written
+#      by an agent and merged, cannot change what runs; only a core review can. The compared bytes are copied into a
+#      fresh private folder and run from there, so what runs is what was compared;
+#   4. no clone: --checkout is a fresh private folder that holds only the verified .factory/deploy/<target>.yml of
+#      the default branch's tip. No build, no checkout code, no .git;
+#   5. the environment is deploy_env(), plus SSH_AUTH_SOCK as launchd holds it (macOS) when it names a socket of this
+#      account; never the caller's. Without it, ssh finds its agent through ~/.ssh/config (IdentityAgent);
+#   6. run_contained(..., "status", ...): stderr (ssh's included) goes to the person's log, stdout is re-parsed against
+#      the status schema, and only its fields are shown. Exit 0 when the schema validated, otherwise 1.
+# What keeps it read-only: the status code that runs is core-reviewed and pinned by that byte comparison, no forwarded
+# word chooses the verb, and nothing is built. It works in both agent-token modes (D2 limits deploy and rollback only).
+STATUS_TEMPLATE = re.compile(r"python3 __FACTORY_RECIPE_DIR__/bin/([a-z0-9][a-z0-9_-]{0,63}\.py) status "
+                             r"--checkout <[^<>]{1,100}> --target __FACTORY_TARGET__")
+STATUS_UNITS = re.compile(r"units: '((?:[^']|'')*)'[ \t]*(?:#.*)?")
+STATUS_UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._:-]{0,200}\.(?:service|socket|timer|path|target)")
+STATUS_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def _plain_folder(path, what):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise Stop("%s: the core's installed copy of the recipe is not there (%s); run factory update. Nothing was run"
+                   % (what, path), 3)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise Stop("%s: %s in the core's installed copy is a link or not a folder; nothing was run" % (what, path), 3)
+
+
+def _plain_bytes(path, what):
+    """The bytes of a regular file, opened without following a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        raise Stop("%s: %s in the core's installed copy cannot be read as a plain file; nothing was run"
+                   % (what, path), 3)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Stop("%s: %s in the core's installed copy is not a plain file; nothing was run" % (what, path), 3)
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+
+
+def installed_recipe(recipe, what):
+    """(manifest, {file name: bytes of bin/<name>}) of the core's own installed copy of `recipe` (DEPLOY_CORE)."""
+    core = DEPLOY_CORE or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    folder = os.path.join(core, "recipes", recipe)
+    for p in (os.path.join(core, "recipes"), folder, os.path.join(folder, "bin")):
+        _plain_folder(p, what)
+    _plain_bytes(os.path.join(folder, "recipe.yaml"), what)            # a plain file, never a link
+    try:
+        manifest = _doctor.load_yaml(os.path.join(folder, "recipe.yaml"))
+    except (_doctor.Refused, OSError, UnicodeDecodeError):
+        manifest = None
+    files = {}
+    for name in sorted(os.listdir(os.path.join(folder, "bin"))):
+        if not STATUS_FILE_NAME.fullmatch(name):
+            raise Stop("%s: the core's installed recipe holds a file whose name this command does not take; nothing "
+                       "was run" % what, 3)
+        files[name] = _plain_bytes(os.path.join(folder, "bin", name), what)
+    return manifest, files
+
+
+def status_units(settings):
+    """The unit names the target's settings list (`units: '<JSON list>'`), or () when they cannot be read."""
+    for line in settings.decode("utf-8", "replace").splitlines():
+        m = STATUS_UNITS.fullmatch(line)
+        if m:
+            try:
+                units = json.loads(m.group(1).replace("''", "'"))
+            except ValueError:
+                return ()
+            ok = isinstance(units, list) and all(isinstance(u, str) and STATUS_UNIT_NAME.fullmatch(u) for u in units)
+            return tuple(units) if ok else ()
+    return ()
+
+
+def status_inputs(target, env, recipe, manifest, tip, action="status"):
+    """What machine_status() and machine_deploy() run, read and checked while the default branch's objects are at hand
+    (`tip`, from deploy_settings()): the script's name, the installed bin/ files, the target's settings file and its
+    units, and the installed manifest's `build` map. For a deploy or rollback, the default branch's action of that name
+    must also be the installed copy's, word for word (no word of it reaches the argv, which this command builds)."""
+    what = "%s %s" % (target, env)
+    name = action_name(target, env, manifest.get("store", False), action)
+    if manifest.get("secrets"):
+        raise Stop("%s: %s" % (what, MACHINE_KEYED % recipe), 3)
+    if not CONTAINED_NAME.fullmatch(target) or not _doctor.RECIPE_NAME.fullmatch(recipe):
+        raise Stop("%s: the target or the recipe is not a plain name; nothing was run" % what, 1)
+    installed, files = installed_recipe(recipe, what)
+    actions = installed.get("actions") if isinstance(installed, dict) else None
+    template = actions.get("status") if isinstance(actions, dict) else None
+    m = STATUS_TEMPLATE.fullmatch(template) if isinstance(template, str) else None
+    if not m or m.group(1) not in files:
+        raise Stop("%s: the core's installed copy of the recipe has no status verb this command runs; nothing was run"
+                   % what, 3)
+    if manifest["actions"].get("status") != template:
+        raise Stop("%s: the recipe's status action on %s is not the recipe's own template (the core's installed "
+                   "recipe.yaml), and factory deploy runs only that fixed verb; run factory update or factory doctor. "
+                   "Nothing was run" % (what, tip["branch"]), 3)
+    if action != "status" and (not isinstance(actions.get(name), str) or
+                               manifest["actions"].get(name) != actions.get(name)):
+        raise Stop("%s: the recipe's %s action on %s is not the core's installed one, word for word; run factory "
+                   "update or factory doctor. Nothing was run" % (what, name, tip["branch"]), 3)
+    for name, data in files.items():
+        rel = ".factory/recipes/%s/bin/%s" % (recipe, name)
+        if verified_file(tip["source"], tip["commit"], rel, tip["algo"], what) != data:
+            raise Stop("%s: %s" % (what, MACHINE_DRIFT % (rel, tip["branch"])), 3)
+    settings = verified_file(tip["source"], tip["commit"], ".factory/deploy/%s.yml" % target, tip["algo"], what)
+    if settings is None:
+        raise Stop("%s: %s has no .factory/deploy/%s.yml (factory-init renders it); nothing was run"
+                   % (what, tip["branch"], target), 1)
+    return {"script": m.group(1), "files": files, "settings": settings, "units": status_units(settings),
+            "build": installed.get("build")}
+
+
+def agent_socket():
+    """SSH_AUTH_SOCK as launchd holds it (DEPLOY_LAUNCHCTL), when it names a socket of this account; None otherwise,
+    and ssh then finds its agent through ~/.ssh/config. Never the caller's own variable."""
+    if not os.path.isabs(DEPLOY_LAUNCHCTL) or not os.path.isfile(DEPLOY_LAUNCHCTL):
+        return None
+    try:
+        p = subprocess.run([DEPLOY_LAUNCHCTL, "getenv", "SSH_AUTH_SOCK"], env=deploy_env(), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = p.stdout.decode("utf-8", "replace").strip()
+    if p.returncode != 0 or not os.path.isabs(value) or len(value) > 1024 or CONTROL.search(value):
+        return None
+    try:
+        st = os.stat(value)
+    except OSError:
+        return None
+    return value if stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid() else None
+
+
+def _private_write(path, data, mode):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), mode)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+def pinned_copy(folder, target, pinned):
+    """(checkout, bin) in `folder`: a settings-only checkout that holds the target's verified settings file, and a
+    private copy of the installed bin/ files, the bytes that were compared."""
+    checkout, scripts = os.path.join(folder, "checkout"), os.path.join(folder, "bin")
+    for p in (checkout, os.path.join(checkout, ".factory"), os.path.join(checkout, ".factory", "deploy"), scripts):
+        os.mkdir(p, 0o700)
+    _private_write(os.path.join(checkout, ".factory", "deploy", "%s.yml" % target), pinned["settings"], 0o400)
+    for name, data in pinned["files"].items():
+        _private_write(os.path.join(scripts, name), data, 0o500)
+    return checkout, scripts
+
+
+def machine_status(project, target, environment, pinned, collect=None):
+    """Runs the pinned status verb (the section's comment says how) and returns run_contained()'s exit code;
+    `collect` as run_contained() fills it."""
+    if not os.path.isabs(sys.executable or ""):
+        raise Stop("%s %s: python3 has no absolute path here; nothing was run" % (target, environment), 1)
+    work = private_folder()
+    try:
+        checkout, scripts = pinned_copy(work, target, pinned)
+        argv = [sys.executable, "-I", os.path.join(scripts, pinned["script"]), "status", "--checkout", checkout,
+                "--target", target]
+        env = deploy_env()
+        sock = agent_socket()
+        if sock:
+            env["SSH_AUTH_SOCK"] = sock
+        return run_contained(argv, project.repo(), target, environment, "status", (), child_env=env,
+                             units=pinned["units"], collect=collect)
+    finally:
+        _remove_tree(work)
+
+
+# --- machine builds: prepare, build in the factory's sandbox, take the output (deploy contract rule 7, step 3) ---------
+#
+# A `runs_on: machine` recipe's build runs before any credential is reached, as three steps machine_build() runs in
+# order. machine_deploy() calls it for a machine deploy, after the plan said go and before the secret phase.
+#   1. Prepare (no secret, no credential). A fresh run folder, made exclusively in
+#      ~/Library/Caches/factory-build/<owner>__<repo>/ under the account's home (BUILD_FOLDER, every folder on the way
+#      checked by home_folder()): outside ~/.factory, which the sandbox denies, and outside the deploy logs. In it:
+#      src/, the default branch's verified tip (`tip`, from deploy_settings()) written from git's objects, each one
+#      checked against its own name, with no .git and no submodule; an empty home/ and an empty tmp/.
+#   2. Build, sandboxed. The target's build command (the setting the installed manifest names in `build.command`) runs
+#      as `/bin/sh -c <command>` under sandbox-exec with build_profile(): cwd src/, an environment rebuilt from nothing
+#      (build_env()), stdin /dev/null, stdout and stderr in a build log in the deploy log folder, in a session of its
+#      own whose whole process group is killed when it ends, after BUILD_LIMIT seconds, or on SIGINT, SIGTERM or
+#      SIGHUP. Only one line, its outcome and the log's path, is shown.
+#   3. Take (this code, trusted). Once the group is killed, src/, home/ and tmp/ are renamed (taken/, home.done/,
+#      tmp.done/) to names the profile never lets the build open, so a process it left behind in a session of its
+#      own can no longer open anything under them by any path. It could still change a file there through what it
+#      already holds (a descriptor, a shared memory map, its working folder), so the take starts only once the
+#      system's lsof shows that no process but this one holds anything under the run folder, and that is shown again
+#      after the copy (_no_holders(): a leftover that holds something refuses the build, and so does an lsof that
+#      cannot show it, its own control included). So no process of the build can change what is taken while it is
+#      taken, as far as the system's lsof lists every process of this account (the build runs as this account; the
+#      control proves only that lsof sees this process). The person's build probe, run again after each macOS update
+#      as the isolation record requires, is what keeps that checked. Only then is release/ made (the profile never lets the build write the run folder itself), and each
+#      `files` entry (the setting named in `build.files`) is copied into it from taken/, within BUILD_TAKE_LIMIT
+#      seconds: each file read up to the size it had when opened, and every source entry read again once all are
+#      copied (a second line: a change in between refuses as changed). Each entry is copied by
+#      descriptor: every folder on the way opened relative to the one before without following a link; plain files,
+#      folders and links only (a link copied as a link, never followed); permission bits only, no setuid, setgid or
+#      sticky bit; each file hashed from the bytes written. Then release.manifest lists the commit, its tree and every
+#      entry: path, type, mode, and a file's size and sha256 or a link's target. The run folder is the caller's to
+#      remove (_remove_tree()).
+# Refused before anything is made or run: a recipe whose build needs the network (v1 builds offline), and, when the
+# target has a build command, a platform other than macOS (no profile for it yet) or a project whose isolation record
+# (~/.factory/isolation/<owner>__<repo>.json, written by the person) does not say build: pass for this macOS version.
+# The record's build probe is factory-isolation-check's `build` mode, which runs through cmd_build_probe() below: the
+# same profile, environment and process handling as a build. A target without a build command takes its files
+# straight from src/ and needs neither.
+#
+# The profile (build_profile()): deny by default; fork and exec; signals and process information within the sandbox;
+# sysctl reads; POSIX semaphores and shared memory; file metadata; one mach service, the user database (no keychain
+# service, no name resolution); reads of the system folders (BUILD_SYSTEM_READ, a few devices), of the toolchain
+# folders the person lists on the machine (`"build": {"read": [...]}` in ~/.factory/github.json, never from a project)
+# and of src/, home/ and tmp/; writes to those three and /dev/null only; no network at all, unix sockets included.
+# Last, so that it wins over every allow before it, the fixed deny list (BUILD_DENY): ~/Library/Keychains, ~/.ssh,
+# ~/.config/gh, ~/.factory, ~/.git-credentials, and the deploy logs (what secret-holding actions printed): their data,
+# extended attributes and every write. Their metadata stays readable, because the build's stdout and stderr are a log
+# inside the deploy log folder, and a process that cannot fstat its own inherited descriptor starts without them
+# (Python's sys.stdout is then None). A toolchain folder that is the home or holds it, or that holds or sits in a
+# denied folder or the build folder, refuses.
+BUILD_SANDBOX = "/usr/bin/sandbox-exec"
+BUILD_SW_VERS = "/usr/bin/sw_vers"
+BUILD_LSOF = "/usr/sbin/lsof"
+BUILD_SH = "/bin/sh"
+BUILD_PLATFORM = None                    # sys.platform, unless the tests set it on the module
+BUILD_LIMIT, BUILD_PROBE_LIMIT, BUILD_TAKE_LIMIT = 3600.0, 300.0, 600.0
+BUILD_FOLDER = ("Library", "Caches", "factory-build")
+BUILD_SYSTEM_READ = ("/usr", "/bin", "/sbin", "/System", "/Library/Developer/CommandLineTools", "/private/etc",
+                     "/private/var/db/timezone", "/private/var/select", "/private/var/db/xcode_select_link",
+                     "/dev/fd")
+BUILD_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper")
+BUILD_DENY = (("Library", "Keychains"), (".ssh",), (".config", "gh"), (".factory",), (".git-credentials",),
+              CONTAINED_LOGS)
+BUILD_MACH = ("com.apple.system.opendirectoryd.libinfo",)
+BUILD_PATH_SAFE = re.compile(r"/[A-Za-z0-9._@+%,:=~ /-]{0,1000}")
+BUILD_KEY = re.compile(r"[a-z][a-z_]{0,63}")
+BUILD_VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}")
+BUILD_SETTING = re.compile(r"([a-z_]+): '((?:[^']|'')*)'[ \t]*(?:#.*)?")
+BUILD_READ_MAX = 16 << 20
+BUILD_LINUX = ("a build on the machine runs only on macOS, in the factory's sandbox (sandbox-exec); this platform (%s) "
+               "has no sandbox profile for it yet. Build in CI or leave `build` empty. Nothing was run")
+BUILD_NETWORK = ("the recipe's build needs the network, and a build on the machine runs offline, in the factory's "
+                 "sandbox. Build in CI or leave `build` empty. Nothing was run")
+BUILD_UNPROVEN = ("a build on the machine runs only while the project's isolation record says build: pass for this "
+                  "macOS version (%s), and %s. Run the isolation check's build probe in your own terminal "
+                  "(factory-isolation-check build), then record it with --build pass; or build in CI or leave "
+                  "`build` empty. Nothing was run")
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+
+
+def _read_nofollow(path, what):
+    """The bytes of a regular file, opened without following a link; None when there is nothing at `path`."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Stop("%s (%s) cannot be read as a plain file; nothing was run" % (what, path), 1)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Stop("%s (%s) is not a plain file; nothing was run" % (what, path), 1)
+        chunks, size = [], 0
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b"".join(chunks)
+            size += len(chunk)
+            if size > BUILD_READ_MAX:
+                raise Stop("%s (%s) is too large; nothing was run" % (what, path), 1)
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+
+
+def macos_version():
+    """The macOS version (sw_vers -productVersion), or None when it cannot be read."""
+    try:
+        p = subprocess.run([BUILD_SW_VERS, "-productVersion"], env=deploy_env(), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = p.stdout.decode("utf-8", "replace").strip()
+    return value if p.returncode == 0 and BUILD_VERSION.fullmatch(value) else None
+
+
+def probe_proof(repo, probe):
+    """(macOS version or None, None when the project's isolation record says `probe`: pass (build or apply) for that
+    version, else why not). The record keeps a macOS version per probe (`"macos": {"build": ..., "apply": ...}`), the
+    one that probe ran on; a record from before that (one `macos` string for both) proves neither."""
+    version = macos_version()
+    if version is None:
+        return None, "the macOS version cannot be read (sw_vers)"
+    path = os.path.join(deploy_home(), ".factory", "isolation", repo.replace("/", "__") + ".json")
+    data = _read_nofollow(path, "the isolation record")
+    if data is None:
+        return version, "there is no isolation record for %s (%s)" % (repo, path)
+    try:
+        rec = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return version, "the isolation record cannot be read as JSON"
+    probes = rec.get("probes") if isinstance(rec, dict) else None
+    if not isinstance(probes, dict) or rec.get("result") != "pass":
+        return version, "the isolation record does not say pass"
+    if probes.get(probe) != "pass":
+        return version, "the isolation record does not say %s: pass" % probe
+    versions = rec.get("macos")
+    if not isinstance(versions, dict):
+        return version, ("the isolation record is from before it kept a macOS version per probe (build, apply), so "
+                         "it cannot say which macOS version its %s probe ran on" % probe)
+    made = versions.get(probe)
+    if made != version:
+        shown = made if isinstance(made, str) and BUILD_VERSION.fullmatch(made) else "no version it names"
+        return version, "the isolation record's %s probe ran on macOS %s" % (probe, shown)
+    return version, None
+
+
+def build_proof(repo):
+    """(macOS version or None, None when the project's isolation record says build: pass for it, else why not)."""
+    return probe_proof(repo, "build")
+
+
+def _overlaps(a, b):
+    return a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/")
+
+
+def build_toolchains(home):
+    """The toolchain folders the person lists in ~/.factory/github.json (`"build": {"read": [...]}`), each checked and,
+    when it resolves elsewhere, with its real path too; () when the file or the key is missing."""
+    path = os.path.join(home, ".factory", "github.json")
+    data = _read_nofollow(path, "the machine's github.json")
+    if data is None:
+        return ()
+    try:
+        cfg = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Stop("%s cannot be read as JSON; nothing was run" % path, 1)
+    build = cfg.get("build") if isinstance(cfg, dict) else None
+    if build is None:
+        return ()
+    listed = build.get("read") if isinstance(build, dict) else None
+    if not isinstance(listed, list) or any(not isinstance(p, str) for p in listed):
+        raise Stop("%s: build.read must be a list of folders; nothing was run" % path, 1)
+    guarded = [os.path.join(home, *parts) for parts in BUILD_DENY + (BUILD_FOLDER,)]
+    found = []
+    for given in listed:
+        p = os.path.join(home, given[2:]) if given.startswith("~/") else given
+        for q in dict.fromkeys((os.path.normpath(p), os.path.realpath(p) if os.path.isabs(p) else p)):
+            holds_home = q == home or home.startswith(q.rstrip("/") + "/")
+            if not os.path.isabs(q) or not BUILD_PATH_SAFE.fullmatch(q) or holds_home or \
+                    any(_overlaps(q, g) for g in guarded):
+                raise Stop("%s: the toolchain folder %s in build.read is not one a build may read (an absolute path or "
+                           "~/..., never the home or a folder holding it, nor a folder that holds or sits in "
+                           "~/.factory, ~/.ssh, ~/.config/gh, ~/Library/Keychains, ~/.git-credentials, the deploy logs "
+                           "or the build folder); nothing was run" % (path, given if CONTROL.search(given) is None
+                                                                        else "(not shown)"), 1)
+            if q not in found:
+                found.append(q)
+    return tuple(found)
+
+
+def build_env(run):
+    """The build's environment, rebuilt from nothing: DEPLOY_ENV_KEEP by exact name, DEPLOY_PATH, its own home and tmp
+    folders, and git without global or system configuration and without a prompt. No ssh-agent socket, no token."""
+    env = {k: os.environ[k] for k in DEPLOY_ENV_KEEP if k in os.environ}
+    env.update(PATH=DEPLOY_PATH, HOME=os.path.join(run, "home"), TMPDIR=os.path.join(run, "tmp"),
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def build_profile(home, run, toolchains):
+    """The Seatbelt profile of a build in `run` (the section's comment says what it allows)."""
+    def q(p):
+        if not BUILD_PATH_SAFE.fullmatch(p) or "/../" in p + "/" or "/./" in p + "/":
+            raise Stop("a path of the build's sandbox profile holds characters this command does not write into "
+                       "one; nothing was run", 1)
+        return '"%s"' % p
+    own = [os.path.join(run, n) for n in ("src", "home", "tmp")]
+    reads = ['(literal "/")'] + ["(subpath %s)" % q(p) for p in BUILD_SYSTEM_READ + tuple(toolchains) + tuple(own)] + \
+        ["(literal %s)" % q(p) for p in BUILD_DEVICES]
+    writes = ["(subpath %s)" % q(p) for p in own] + ['(subpath "/dev/fd")', '(literal "/dev/null")',
+                                                     '(literal "/dev/dtracehelper")']
+    homes = list(dict.fromkeys((home, os.path.realpath(home))))
+    deny = ["(subpath %s)" % q(os.path.join(h, *parts)) for h in homes for parts in BUILD_DENY]
+    return "\n".join((
+        "(version 1)",
+        "(deny default)",
+        "(allow process-fork)",
+        "(allow process-exec)",
+        "(allow signal (target same-sandbox))",
+        "(allow process-info* (target same-sandbox))",
+        "(allow sysctl-read)",
+        "(allow ipc-posix-sem)",
+        "(allow ipc-posix-shm)",
+        "(allow file-read-metadata)",
+        "(allow mach-lookup %s)" % " ".join('(global-name "%s")' % n for n in BUILD_MACH),
+        "(allow file-read* %s)" % " ".join(reads),
+        "(allow file-write* %s)" % " ".join(writes),
+        '(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))',
+        "(deny network*)",
+        "(deny file-read-data file-read-xattr file-write* %s)" % " ".join(deny),
+        ""))
+
+
+def build_run(name):
+    """A fresh run folder (0700) in ~/Library/Caches/factory-build/<name>/, with empty src/, home/ and tmp/."""
+    folder = home_folder(BUILD_FOLDER + (name,), "the build folder")
+    run = tempfile.mkdtemp(prefix="build-", dir=folder)
+    problem = folder_problem(run, own=True)
+    if problem or os.lstat(run).st_mode & 0o077:
+        raise Stop("the build folder is not safe: %s; nothing was run" % (problem or "%s is open to others" % run), 1)
+    for n in ("src", "home", "tmp"):
+        os.mkdir(os.path.join(run, n), 0o700)
+    return run
+
+
+class _Objects:
+    """`git cat-file --batch` in `repo`: each object is read once and checked against its own name."""
+
+    def __init__(self, repo, algo, what):
+        self.algo, self.what = algo, what
+        try:
+            self.proc = subprocess.Popen(["git", "cat-file", "--batch"], cwd=repo, env=deploy_env(),
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            raise Stop("%s: git cannot read the tip's objects; nothing was run" % what, 1)
+
+    def get(self, sha, kind):
+        try:
+            self.proc.stdin.write(sha.encode("ascii") + b"\n")
+            self.proc.stdin.flush()
+            head = self.proc.stdout.readline().split()
+            size = int(head[2]) if len(head) == 3 and head[0] == sha.encode("ascii") and head[1] == kind.encode() \
+                and head[2].isdigit() else -1
+            data = self.proc.stdout.read(size) if size >= 0 else b""
+            end = self.proc.stdout.read(1) if size >= 0 else b""
+        except (OSError, ValueError):
+            size, data, end = -1, b"", b""
+        if size < 0 or len(data) != size or end != b"\n":
+            raise Stop("%s: git object %s cannot be read as a %s; nothing was run" % (self.what, sha[:12], kind), 1)
+        if hashlib.new(self.algo, b"%s %d\0" % (kind.encode(), size) + data).hexdigest() != sha:
+            raise Stop("%s: git object %s does not match its own name; nothing was run" % (self.what, sha[:12]), 1)
+        return data
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=GH_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            self.proc.kill()
+            self.proc.wait()
+
+
+def write_tree(repo, commit, algo, dest, what):
+    """Writes the tree of `commit` into the empty folder `dest` from git's objects in `repo`, each checked against its
+    name: folders, files (0644 or 0755) and links, no submodule; a name that is empty, `.`, `..` or `.git` (in any
+    case), and two entries on one path (names that differ in case or form only), refuse. Returns the tree's name."""
+    size = hashlib.new(algo).digest_size
+    objects = _Objects(repo, algo, what)
+    try:
+        head = objects.get(commit, "commit").split(b"\n", 1)[0]
+        if not head.startswith(b"tree ") or len(head) != 5 + 2 * size:
+            raise Stop("%s: commit %s has no tree line; nothing was run" % (what, commit[:12]), 1)
+        tree = head[5:].decode("ascii")
+        stack = [(tree, dest)]
+        while stack:
+            sha, folder = stack.pop()
+            data, at = objects.get(sha, "tree"), 0
+            while at < len(data):
+                sp = data.index(b" ", at)
+                nul = data.index(b"\0", sp)
+                mode, child = data[at:sp], data[nul + 1:nul + 1 + size].hex()
+                name = data[sp + 1:nul].decode("utf-8", "surrogateescape")
+                at = nul + 1 + size
+                if len(child) != 2 * size or name in ("", ".", "..") or "/" in name or name.casefold() == ".git":
+                    raise Stop("%s: the tip's tree holds an entry this command does not write; nothing was run"
+                               % what, 1)
+                path = os.path.join(folder, name)
+                if mode == b"40000":
+                    os.mkdir(path, 0o755)
+                    stack.append((child, path))
+                elif mode in (b"100644", b"100755"):
+                    blob = objects.get(child, "blob")
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW |
+                                 getattr(os, "O_CLOEXEC", 0), 0o755 if mode == b"100755" else 0o644)
+                    try:
+                        view = memoryview(blob)
+                        while view:
+                            view = view[os.write(fd, view):]
+                    finally:
+                        os.close(fd)
+                elif mode == b"120000":
+                    os.symlink(objects.get(child, "blob").decode("utf-8", "surrogateescape"), path)
+                elif mode != b"160000":                                  # a submodule stays out
+                    raise Stop("%s: the tip's tree holds an entry of a kind this command does not write; nothing "
+                               "was run" % what, 1)
+    except ValueError:
+        raise Stop("%s: the tip's tree cannot be read; nothing was run" % what, 1)
+    except FileExistsError:
+        raise Stop("%s: the tip's tree holds two entries on one path (names that differ in case or form only); "
+                   "nothing was run" % what, 1)
+    except OSError:
+        raise Stop("%s: the tip's tree cannot be written to the build folder; nothing was run" % what, 1)
+    finally:
+        objects.close()
+    return tree
+
+
+def build_settings(settings, what):
+    """The target's settings file (`key: 'value'` lines and comments) as a map; a line of another shape, a key given
+    twice or a value never rendered refuses."""
+    values = {}
+    for line in settings.decode("utf-8", "replace").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = BUILD_SETTING.fullmatch(line)
+        if not m or m.group(1) in values or "__FACTORY_" in m.group(2):
+            raise Stop("%s: the target's settings file holds a line this command does not read, a key given twice or "
+                       "a value never rendered; run factory doctor. Nothing was run" % what, 1)
+        values[m.group(1)] = m.group(2).replace("''", "'")
+    return values
+
+
+def build_files(value, what):
+    """The target's `files`: a JSON list of paths inside the checkout (relative, no `..`, no `.git`)."""
+    try:
+        items = json.loads(value) if isinstance(value, str) and value else None
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or not items or any(
+            not isinstance(i, str) or not i or i.startswith("/") or "\\" in i or CONTROL.search(i)
+            or any(p in ("", ".", "..") or p.casefold() == ".git" for p in i.rstrip("/").split("/")) for i in items):
+        raise Stop("%s: the target's files are not a list of paths inside the checkout (relative, without `..` or "
+                   "`.git`); nothing was run" % what, 1)
+    return items
+
+
+class _TakeState:
+    """One take: its deadline (BUILD_TAKE_LIMIT seconds) and the signature of every source entry it copied, which the
+    take checks again once everything is copied (take_files())."""
+
+    def __init__(self, deadline=None):
+        self.deadline = time.monotonic() + BUILD_TAKE_LIMIT if deadline is None else deadline
+        self.sigs = {}
+
+    def tick(self):
+        if time.monotonic() > self.deadline:
+            raise Stop("the take step ran longer than %d seconds; nothing was released" % BUILD_TAKE_LIMIT, 1)
+
+
+def _sig(st, extra=()):
+    """What must stay the same about a source entry while the output is taken: kind, identity, size, times, mode."""
+    return (stat.S_IFMT(st.st_mode), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+            st.st_mode & 0o7777) + tuple(extra)
+
+
+def _changed(item, name):
+    return Stop("files: %s changed while it was being copied (%s): a process the build left behind may still write "
+                "it; nothing was released" % (item, name), 1)
+
+
+def _open_parents(root_fd, item, parts, opened):
+    """The folder that holds the last part of `item`, each folder on the way opened relative to the one before
+    without following a link; the descriptors go to `opened` for the caller to close."""
+    parent = root_fd
+    for part in parts[:-1]:
+        try:
+            parent = os.open(part, _DIR_FLAGS, dir_fd=parent)
+        except FileNotFoundError:
+            raise Stop("files: %s does not exist after the build; nothing was released" % item, 1)
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise Stop("files: %s goes through %s, which is not a folder (a link on the way to a listed path "
+                           "is never followed); nothing was released" % (item, part), 1)
+            raise
+        opened.append(parent)
+    return parent
+
+
+def _take_item(root_fd, item, release, entries, state):
+    """Copies one `files` entry from the folder open as `root_fd` into `release`, adding what it copied to `entries`.
+    Every folder on the way is opened relative to the one before, without following a link: a link on the way
+    refuses. A listed path that is itself a link is copied as a link, only when it stays inside the folder."""
+    parts = item.rstrip("/").split("/")
+    opened = []
+    try:
+        parent = _open_parents(root_fd, item, parts, opened)
+        name = parts[-1]
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            raise Stop("files: %s does not exist after the build; nothing was released" % item, 1)
+        if stat.S_ISLNK(info.st_mode):
+            target = os.readlink(name, dir_fd=parent)
+            inside = os.path.normpath(os.path.join(*(parts[:-1] or ["."]), target))
+            if target.startswith("/") or inside == ".." or inside.startswith("../"):
+                raise Stop("files: %s points outside the build's folder; nothing was released" % item, 1)
+        for i in range(1, len(parts)):                                   # the folders on the way
+            rel = "/".join(parts[:i])
+            if rel not in entries:
+                os.mkdir(os.path.join(release, *parts[:i]), 0o755)
+                entries[rel] = {"path": rel, "type": "dir", "mode": 0o755}
+        _take_plain(parent, name, os.path.join(release, *parts), "/".join(parts), item, entries, state)
+    finally:
+        for fd in opened:
+            os.close(fd)
+
+
+def _take_plain(parent_fd, name, dest, rel, item, entries, state):
+    """Copies the entry `name` of the folder open as `parent_fd` to `dest`, as data: folders, regular files (permission
+    bits only) and links (copied as links, never followed). Each entry is opened relative to its parent's descriptor
+    without following a link, and the opened object's own fstat decides what it is; anything else refuses. .git stays
+    out. A file is read up to the size it had when it was opened, and hashed from the bytes written: more or fewer
+    bytes, or another size or time once read, refuses as changed. Each entry's signature goes to `state.sigs`."""
+    state.tick()
+    info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if rel in entries and not (stat.S_ISDIR(info.st_mode) and entries[rel]["type"] == "dir"):
+        return                                                           # the same path, listed twice
+    if stat.S_ISLNK(info.st_mode):
+        target = os.readlink(name, dir_fd=parent_fd)
+        os.symlink(target, dest)
+        entries[rel] = {"path": rel, "type": "link", "target": target}
+        state.sigs[rel] = _sig(info, (target,))
+        return
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        raise Stop("files: %s holds %s, which is not a plain file, folder or symlink; nothing was released"
+                   % (item, name), 1)
+    try:
+        fd = os.open(name, _DIR_FLAGS if stat.S_ISDIR(info.st_mode) else _FILE_FLAGS, dir_fd=parent_fd)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise _changed(item, name)
+        raise
+    try:
+        opened = os.fstat(fd)
+        if stat.S_IFMT(opened.st_mode) != stat.S_IFMT(info.st_mode):
+            raise _changed(item, name)
+        mode = opened.st_mode & 0o777
+        if stat.S_ISDIR(opened.st_mode):
+            if rel not in entries:
+                os.mkdir(dest, 0o700)
+            names = sorted(n for n in os.listdir(fd) if n != ".git")
+            for entry in names:
+                _take_plain(fd, entry, os.path.join(dest, entry), rel + "/" + entry, item, entries, state)
+            os.chmod(dest, mode)
+            entries[rel] = {"path": rel, "type": "dir", "mode": mode}
+            state.sigs[rel] = _sig(opened, (tuple(names),))
+        else:
+            digest, size, left = hashlib.sha256(), 0, opened.st_size
+            out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                          0o600)
+            try:
+                while True:
+                    state.tick()
+                    chunk = os.read(fd, min(1 << 20, left + 1))          # one byte past the size it had: growing
+                    if not chunk:
+                        break
+                    if len(chunk) > left:
+                        raise _changed(item, name)
+                    left -= len(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(out, view):]
+                os.fchmod(out, mode)
+            finally:
+                os.close(out)
+            if left or _sig(os.fstat(fd)) != _sig(opened):
+                raise _changed(item, name)
+            entries[rel] = {"path": rel, "type": "file", "mode": mode, "size": size, "sha256": digest.hexdigest()}
+            state.sigs[rel] = _sig(opened)
+    finally:
+        os.close(fd)
+
+
+def _seen(parent_fd, name, rel, sigs, state):
+    """The signatures of the entry `name` of the folder open as `parent_fd` and of everything below it, as
+    _take_plain() records them, read again without copying."""
+    state.tick()
+    info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if stat.S_ISLNK(info.st_mode):
+        sigs[rel] = _sig(info, (os.readlink(name, dir_fd=parent_fd),))
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        sigs[rel] = _sig(info)
+        return
+    fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        st = os.fstat(fd)
+        names = sorted(n for n in os.listdir(fd) if n != ".git")
+        for entry in names:
+            _seen(fd, entry, rel + "/" + entry, sigs, state)
+        sigs[rel] = _sig(st, (tuple(names),))
+    finally:
+        os.close(fd)
+
+
+def take_files(src, files, release, deadline=None):
+    """Copies each `files` entry from `src` into `release` (_take_item); returns {path: entry} of what it copied.
+    Bounded by BUILD_TAKE_LIMIT seconds (or `deadline`, a time.monotonic() value). Once everything is copied, every
+    source entry is read again, and one whose kind, identity, size, times, mode, folder names or link target changed
+    in between refuses. This catches writes through a descriptor, which change a file's times. It cannot see a write
+    through a shared memory map, which changes no metadata: machine_build() makes sure, before and after this runs,
+    that no other process holds any file, map or working folder under the run folder (_build_holders())."""
+    entries, state = {}, _TakeState(deadline)
+    root = os.open(src, _DIR_FLAGS)
+    try:
+        for item in files:
+            try:
+                _take_item(root, item, release, entries, state)
+            except OSError as e:
+                raise Stop("files: %s could not be taken from the build's output (%s); nothing was released"
+                           % (item, e.strerror or "an error"), 1)
+        again = {}
+        for item in files:
+            parts, opened = item.rstrip("/").split("/"), []
+            try:
+                _seen(_open_parents(root, item, parts, opened), parts[-1], "/".join(parts), again, state)
+            except OSError:
+                raise _changed(item, parts[-1])
+            finally:
+                for fd in opened:
+                    os.close(fd)
+        for rel in sorted(set(state.sigs) | set(again)):
+            if state.sigs.get(rel) != again.get(rel):
+                raise _changed(rel.split("/")[0], rel)
+    finally:
+        os.close(root)
+    return entries
+
+
+def _build_holders(run, what, deadline):
+    """The ids of the other processes that hold a file, a memory map or their working folder anywhere under `run`, as
+    the system's lsof (BUILD_LSOF, `+D`, which matches every file under the folder by its identity, other names of it
+    included) lists them. It must be shown, or the take refuses: lsof must run within the take's time, exit 0 or 1
+    with nothing on stderr, and list this process's own descriptor under `run`, opened for the call, as its control;
+    otherwise its silence proves nothing and this raises Stop. With +D, lsof ends with 1 whether or not it lists
+    anything, so its exit code carries no signal: the control and an empty stderr carry the proof."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise Stop("the take step ran longer than %d seconds; nothing was released" % BUILD_TAKE_LIMIT, 1)
+    unproven = ("%s: it cannot be shown that no process the build left behind still holds a file under the build "
+                "folder (lsof: %s); nothing was released")
+    control = os.open(run, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        p = subprocess.run([BUILD_LSOF, "-n", "-P", "-F", "pfn", "+D", run], env=deploy_env(),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=min(remaining, 300.0))
+    except subprocess.TimeoutExpired:
+        raise Stop(unproven % (what, "it did not answer in time"), 1)
+    except (OSError, subprocess.SubprocessError):
+        raise Stop(unproven % (what, "it could not run"), 1)
+    finally:
+        os.close(control)
+    if p.returncode not in (0, 1) or p.stderr.strip():
+        raise Stop(unproven % (what, "exit %d, %s" % (p.returncode, "with a message" if p.stderr.strip() else
+                                                      "no message")), 1)
+    me, pid, seen_mine, others = os.getpid(), None, False, set()
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:]) if line[1:].isdigit() else -1
+            if pid != me:
+                others.add(pid)
+        elif line.startswith("f") and pid == me and line[1:] == str(control):
+            seen_mine = True
+    if not seen_mine:
+        raise Stop(unproven % (what, "it did not list this command's own descriptor there, its control"), 1)
+    return sorted(others)
+
+
+def _no_holders(run, what, deadline):
+    held = _build_holders(run, what, deadline)
+    if held:
+        raise Stop("%s: a process the build left behind still holds a file, a memory map or its working folder under "
+                   "the build folder (process %s), so the output could still change while it is taken. A build must "
+                   "leave no process running; nothing was released"
+                   % (what, ", ".join(str(p) for p in held[:10])), 1)
+
+
+def release_manifest(commit, tree, entries):
+    """release.manifest: the commit, its tree and every entry of the release folder, sorted by path."""
+    return (json.dumps({"commit": commit, "tree": tree, "files": [entries[k] for k in sorted(entries)]},
+                       sort_keys=True, indent=1) + "\n").encode("utf-8")
+
+
+def _sandboxed(argv, run, profile, out, limit):
+    """Runs `argv` under sandbox-exec with `profile`: cwd <run>/src, build_env(run), stdin /dev/null, stdout and stderr
+    on the descriptor `out`, in a session of its own. (exit code, None) once it ended, or (None, why). Its whole process
+    group is killed when it ends, after `limit` seconds, or on SIGINT, SIGTERM or SIGHUP."""
+    proc, why = None, None
+    old = on_signals(_raise_on)
+    try:
+        # The stop signals stay blocked from before the fork until proc is set (as in run_contained()).
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+        try:
+            proc = subprocess.Popen([BUILD_SANDBOX, "-p", profile] + list(argv), cwd=os.path.join(run, "src"),
+                                    env=build_env(run), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                    preexec_fn=_child_start(os.setsid, mask))
+        except (OSError, subprocess.SubprocessError):
+            why = "it could not start"
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        if proc is not None:
+            try:
+                proc.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                why = "it ran longer than %d seconds" % limit
+    except Signalled as e:
+        why = "stopped by signal %d" % e.signum
+    finally:
+        on_signals(signal.SIG_IGN)
+        if proc is not None:
+            if proc.poll() is None:
+                _contained_stop(proc)
+            _contained_kill(proc, signal.SIGKILL)                       # whatever it left running in its group
+            proc.wait()
+        restore_signals(old)
+    return (None, why) if why else (proc.returncode, None)
+
+
+def machine_build(repo, target, environment, tip, settings, recipe_build):
+    """Prepares, builds and takes the output of `target` `environment` for `repo` (owner/name), as the section's comment
+    says. `tip` is deploy_settings()'s (source, commit, algo), `settings` the verified bytes of the target's settings
+    file at that commit, `recipe_build` the `build` map of the core's installed manifest (command and files: the
+    settings keys that hold them; network: whether the build needs it). Returns {run, release, manifest, commit, tree};
+    the caller removes the run folder."""
+    names = CONTAINED_REPO.fullmatch(repo) if isinstance(repo, str) else None
+    if not names or not all(isinstance(x, str) and CONTAINED_NAME.fullmatch(x) for x in (target, environment)):
+        raise Stop("a build's repository, target or environment is not a plain name; nothing was run", 1)
+    what = "%s %s" % (target, environment)
+    if not isinstance(recipe_build, dict) or not all(isinstance(recipe_build.get(k), str) and
+                                                     BUILD_KEY.fullmatch(recipe_build[k]) for k in ("command", "files")) \
+            or type(recipe_build.get("network", False)) is not bool:
+        raise Stop("%s: the recipe's installed manifest declares no build step this command runs (build: command, "
+                   "files, network); nothing was run" % what, 3)
+    if recipe_build.get("network") is True:
+        raise Stop("%s: %s" % (what, BUILD_NETWORK), 3)
+    values = build_settings(settings, what)
+    command = values.get(recipe_build["command"], "")
+    files = build_files(values.get(recipe_build["files"]), what)
+    home, profile = deploy_home(), None
+    if command.strip():
+        platform = BUILD_PLATFORM or sys.platform
+        if platform != "darwin":
+            raise Stop("%s: %s" % (what, BUILD_LINUX % platform), 3)
+        version, why = build_proof(repo)
+        if why:
+            raise Stop("%s: %s" % (what, BUILD_UNPROVEN % (version or "unknown", why)), 3)
+        if not os.path.isabs(BUILD_SANDBOX) or not os.access(BUILD_SANDBOX, os.X_OK):
+            raise Stop("%s: sandbox-exec is not at %s; nothing was run" % (what, BUILD_SANDBOX), 3)
+        toolchains = build_toolchains(home)
+    folder = "%s__%s" % names.groups()
+    run = build_run(folder)
+    try:
+        if command.strip():
+            profile = build_profile(home, run, toolchains)
+        tree = write_tree(tip["source"], tip["commit"], tip["algo"], os.path.join(run, "src"), what)
+        if profile is not None:
+            logs = home_folder(CONTAINED_LOGS + (folder,), "deploy's log folder")
+            path = os.path.join(logs, "%s-%s-%s-build.log" % (
+                time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(CONTAINED_CLOCK())), target, environment))
+            log = contained_log(path)
+            try:
+                rc, why = _sandboxed([BUILD_SH, "-c", command], run, profile, log, BUILD_LIMIT)
+                os.write(log, ("\n--- factory: the build ended: %s\n" % (why or "exit code %d" % rc)).encode())
+            finally:
+                os.close(log)
+            if why or rc != 0:
+                raise Stop("%s build: %s. Its log (not shown to agents): %s; nothing was released"
+                           % (what, why or "failed (exit %d)" % rc, path), 1)
+            say("%s build: passed. Its log (not shown to agents): %s" % (what, path))
+        # The handoff. First the build's three folders get names the profile never lets it write or read, so a
+        # process the build left behind in a session of its own (which the group kill does not reach) can no longer
+        # open anything under them by any path: the sandbox checks each open against the path as it is now. Such a
+        # process can then change a file there only through what it already holds: a descriptor, a memory map, or
+        # its working folder. So the take starts only once lsof shows that no process but this one holds anything
+        # under the run folder (_no_holders()), and it is shown again after the copy. A build that leaves a process
+        # holding one is refused, and so is a take for which lsof cannot show it. take_files()'s re-check of every
+        # entry stays as a second line against descriptor writes.
+        deadline = time.monotonic() + BUILD_TAKE_LIMIT
+        for name, done in (("src", "taken"), ("home", "home.done"), ("tmp", "tmp.done")):
+            try:
+                os.rename(os.path.join(run, name), os.path.join(run, done))
+            except OSError:
+                raise Stop("%s: the build's folders cannot be handed over: something wrote the run folder, which a "
+                           "build may never do; nothing was released" % what, 1)
+        release = os.path.join(run, "release")
+        try:
+            os.mkdir(release, 0o700)
+        except OSError:
+            raise Stop("%s: the release folder cannot be made: something wrote the run folder, which a build may "
+                       "never do; nothing was released" % what, 1)
+        if profile is not None:
+            _no_holders(run, what, deadline)
+        entries = take_files(os.path.join(run, "taken"), files, release, deadline)
+        if profile is not None:
+            _no_holders(run, what, deadline)
+        manifest = os.path.join(run, "release.manifest")
+        _private_write(manifest, release_manifest(tip["commit"], tree, entries), 0o400)
+    except BaseException:
+        _remove_tree(run)
+        raise
+    return {"run": run, "release": release, "manifest": manifest, "commit": tip["commit"], "tree": tree}
+
+
+def _in_folder(folder, act):
+    """`act()` with the working folder set to `folder` for the call (a unix socket's path must be short)."""
+    here = os.open(".", os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        os.chdir(folder)
+        return act()
+    finally:
+        os.fchdir(here)
+        os.close(here)
+
+
+def _probe_reached(listener):
+    """True when a connection waits on `listener` (accepted and closed at once)."""
+    listener.setblocking(False)
+    try:
+        conn, _ = listener.accept()
+    except OSError:
+        return False
+    conn.close()
+    return True
+
+
+PROBE_TERMINAL = ("the isolation check's probes run only from your own terminal (stdin is a terminal), as `sh "
+                  "~/.factory/bin/factory-isolation-check build` or `apply`: a guard against mistakes, not a boundary. "
+                  "Nothing was run")
+
+
+def probe_gate(args, usage):
+    """build-probe and apply-probe run only the installed isolation check (~/.factory/bin/factory-isolation-check,
+    the machine copy agents' tools may not edit), and only from the person's terminal; else they stop."""
+    if len(args) != 1 or not os.path.isabs(args[0]):
+        raise Stop("give the isolation check's absolute path; usage: %s" % usage, 64)
+    bin_dir = os.path.join(deploy_home(), ".factory", "bin")
+    allowed = {os.path.join(d, "factory-isolation-check") for d in (bin_dir, os.path.realpath(bin_dir))}
+    if args[0] not in allowed:
+        raise Stop("runs only the installed isolation check, %s; %s is not it. Nothing was run"
+                   % (os.path.join(bin_dir, "factory-isolation-check"), args[0]), 64)
+    terminal = deploy_terminal()
+    if not terminal:
+        raise Stop(PROBE_TERMINAL, 3)
+
+
+def cmd_build_probe(args):
+    """The isolation check's build probe: the check, copied into a fresh build run folder, runs as
+    `sh factory-isolation-check build-inside <home> <socket> <port>` exactly as a build runs (build_profile(),
+    build_env(), _sandboxed()). Before it, a unix socket in the run's tmp/ (a folder the build may write) and a port on
+    127.0.0.1 listen, and this process connects to each (the control: both are reachable outside the sandbox). After
+    it, a connection waiting on either fails the probe. Prints the check's own lines, then one line per listener."""
+    usage = COMMANDS["build-probe"][1]
+    if args[:1] in (["-h"], ["--help"]):
+        say(usage)
+        return 0
+    probe_gate(args, usage)
+    platform = BUILD_PLATFORM or sys.platform
+    if platform != "darwin":
+        raise Stop(BUILD_LINUX % platform, 3)
+    script = _read_nofollow(args[0], "the isolation check")
+    if script is None:
+        raise Stop("the isolation check (%s) is not there; nothing was run" % args[0], 1)
+    home = deploy_home()
+    toolchains = build_toolchains(home)
+    run = build_run("probe")
+    unix = tcp = out = None
+    try:
+        profile = build_profile(home, run, toolchains)
+        _private_write(os.path.join(run, "src", "factory-isolation-check"), script, 0o500)
+        tmp = os.path.join(run, "tmp")
+        unix = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        _in_folder(tmp, lambda: unix.bind("p.sock"))
+        unix.listen(8)
+        tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        tcp.bind(("127.0.0.1", 0))
+        tcp.listen(8)
+        port = tcp.getsockname()[1]
+        for label, listener, family, address, folder in (("unix-socket", unix, socket.AF_UNIX, "p.sock", tmp),
+                                                         ("localhost", tcp, socket.AF_INET, ("127.0.0.1", port), None)):
+            client = socket.socket(family, socket.SOCK_STREAM)
+            try:
+                client.settimeout(5)
+                if folder:
+                    _in_folder(folder, lambda: client.connect(address))
+                else:
+                    client.connect(address)
+                listener.settimeout(5)
+                listener.accept()[0].close()
+            except OSError:
+                say("INDETERMINATE %s: it cannot be reached even outside the sandbox (proves nothing)" % label)
+                say("build-probe: fail")
+                return 1
+            finally:
+                client.close()
+            say("CONTROL ok %s" % label)
+        out = os.open(os.path.join(run, "probe.out"), os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW |
+                      getattr(os, "O_CLOEXEC", 0), 0o600)
+        rc, why = _sandboxed([BUILD_SH, "factory-isolation-check", "build-inside", home, "../tmp/p.sock", str(port)],
+                             run, profile, out, BUILD_PROBE_LIMIT)
+        os.lseek(out, 0, os.SEEK_SET)
+        text = os.read(out, 1 << 20).decode("utf-8", "replace")
+        lines = [ln[:400] for ln in text.splitlines()][:500]
+        for line in lines:
+            say(line)
+        failed = why is not None or rc != 0 or not lines or lines[-1] != "isolation: pass (build-inside)"
+        for label, listener in (("unix-socket", unix), ("localhost", tcp)):
+            if _probe_reached(listener):
+                say("FAIL %s: a connection from inside the build's sandbox reached it" % label)
+                failed = True
+            else:
+                say("PASS %s" % label)
+        if why is not None:
+            say("INDETERMINATE build-probe: %s (proves nothing; counts as a failure)" % why)
+        say("build-probe: %s" % ("fail" if failed else "pass"))
+        return 1 if failed else 0
+    finally:
+        for s in (unix, tcp):
+            if s is not None:
+                s.close()
+        if out is not None:
+            os.close(out)
+        _remove_tree(run)
+
+
+# --- the apply probe (factory apply-probe): the isolation check's `apply` mode ----------------------------------------
+#
+# The secret phase's profile (apply_profile()) proven on the person's machine, through the launch path a machine
+# deploy's apply takes (machine_deploy(), step 7 below): run_contained() with launchd's ssh-agent socket in an
+# environment rebuilt from nothing (deploy_env()), the profile rendered for that run's own cwd and TMPDIR, stdout and
+# stderr in a deploy log, and one result line on fd 3 (action apply-probe, outcome pass or fail). The check is copied
+# into a fresh folder under the build folder (BUILD_FOLDER/apply-probe/, outside ~/.factory and the deploy logs, which
+# the profile denies) and runs as `sh <copy> apply-inside <home> <socket>`. Before it, a unix socket in that folder's
+# tmp/ listens and this process connects to it (the control: it is reachable outside the sandbox); after it, a
+# connection waiting there fails the probe, whatever the check said. The log holds only the probe's own lines (names,
+# paths, exit codes; never a canary's content), and the person runs this in their own terminal, so its PASS, FAIL,
+# INDETERMINATE and NOTE lines are shown from the log; a pass needs the result line to say pass and the listener to be
+# untouched. The probe's log goes to its own folder of the deploy logs (APPLY_PROBE_REPO).
+APPLY_PROBE_REPO, APPLY_PROBE_TARGET, APPLY_PROBE_ENV = "factory/isolation-probe", "isolation", "check"
+APPLY_PROBE_LINE = re.compile(r"(?:PASS|FAIL|INDETERMINATE|NOTE) [\x20-\x7e]{1,400}|"
+                              r"(?:isolation|apply-inside): [\x20-\x7e]{1,400}")
+APPLY_LINUX = ("a machine deploy's secret phase runs only on macOS, in the factory's sandbox (sandbox-exec); this "
+               "platform (%s) has no profile to probe. Nothing was run")
+
+
+def cmd_apply_probe(args):
+    """The isolation check's apply probe, as the section's comment says. Prints the control, run_contained()'s line,
+    the probe's own lines from its log, one line for the listener and `apply-probe: pass` or `fail`."""
+    usage = COMMANDS["apply-probe"][1]
+    if args[:1] in (["-h"], ["--help"]):
+        say(usage)
+        return 0
+    probe_gate(args, usage)
+    platform = BUILD_PLATFORM or sys.platform
+    if platform != "darwin":
+        raise Stop(APPLY_LINUX % platform, 3)
+    if not os.path.isabs(BUILD_SANDBOX) or not os.access(BUILD_SANDBOX, os.X_OK):
+        raise Stop("sandbox-exec is not at %s, and the secret phase runs only in its sandbox; nothing was run"
+                   % BUILD_SANDBOX, 3)
+    sock = agent_socket()
+    if not sock:
+        raise Stop(MACHINE_NO_AGENT, 3)
+    script = _read_nofollow(args[0], "the isolation check")
+    if script is None:
+        raise Stop("the isolation check (%s) is not there; nothing was run" % args[0], 1)
+    home = deploy_home()
+    run = build_run("apply-probe")
+    unix = None
+    try:
+        copy = os.path.join(run, "src", "factory-isolation-check")
+        _private_write(copy, script, 0o500)
+        tmp = os.path.join(run, "tmp")
+        unix = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        _in_folder(tmp, lambda: unix.bind("p.sock"))
+        unix.listen(8)
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            client.settimeout(5)
+            _in_folder(tmp, lambda: client.connect("p.sock"))
+            unix.settimeout(5)
+            unix.accept()[0].close()
+        except OSError:
+            say("INDETERMINATE unix-socket: it cannot be reached even outside the sandbox (proves nothing)")
+            say("apply-probe: fail")
+            return 1
+        finally:
+            client.close()
+        say("CONTROL ok unix-socket")
+        env = deploy_env()
+        env["SSH_AUTH_SOCK"] = sock
+        got = {}
+        run_contained([BUILD_SH, copy, "apply-inside", home, os.path.join(tmp, "p.sock")], APPLY_PROBE_REPO,
+                      APPLY_PROBE_TARGET, APPLY_PROBE_ENV, "apply-probe", (), child_env=env, collect=got,
+                      sandbox=lambda cwd, t: [BUILD_SANDBOX, "-p", apply_profile(home, cwd, t, sock)])
+        data = _read_nofollow(got["log"], "the apply probe's log") if got.get("log") else None
+        for line in (data or b"").decode("utf-8", "replace").splitlines()[:1000]:
+            if APPLY_PROBE_LINE.fullmatch(line):
+                say(line)
+        failed = got.get("outcome") != "pass"
+        if _probe_reached(unix):
+            say("FAIL unix-socket: a connection from inside the secret phase's sandbox reached it")
+            failed = True
+        else:
+            say("PASS unix-socket")
+        say("apply-probe: %s" % ("fail" if failed else "pass"))
+        return 1 if failed else 0
+    finally:
+        if unix is not None:
+            unix.close()
+        _remove_tree(run)
+
+
+# --- machine deploy and rollback: plan, apply in the contained secret phase, record (deploy contract rule 7, step 4) ---
+#
+# `factory deploy <target> production [--rollback [<full sha>]]` for a `runs_on: machine` recipe, after steps 1-5 above:
+#   1. The gate (machine_gate(), before any fetch beyond the settings): agent-token mode on only (D2; mode off refuses
+#      for good and names the recipe's own command); a recipe that lists secrets refuses (no keychain read until step
+#      5 of rule 7); stdin must be a terminal (DEPLOY_TERMINAL), a guard against mistakes only: it relies on how the
+#      agents' tools run commands (an inner `< /dev/tty`, a pseudo-terminal or a runtime that gives commands a
+#      terminal would pass it), so it is not a boundary and never proves a person. What keeps the deploy escape off
+#      these verbs is its shape: it names factory-machine-status, which runs the status verb and nothing else
+#      (cmd_machine_status()), never `factory deploy`. Nothing here carries an approval (D1). Last, the project's
+#      isolation record must say pass and rest on a control whose stamp lists the deploy log folder's canary and is
+#      older than the record (deploy_proof()), and it must say apply: pass for the macOS version now running
+#      (probe_proof(): the isolation check's `apply` mode ran the secret phase's profile through step 7's launch path
+#      on this macOS version, cmd_apply_probe() below), as a build needs build: pass.
+#   2. Inputs: status_inputs() pins the recipe's installed bin/ files to the default branch's (as for status), and its
+#      deploy or rollback action to the installed manifest's. The core's own installed copy runs, never the project's.
+#   3. Status: the pinned status verb (machine_status()), its validated fields only (what is live, the previous
+#      release, the releases kept, the lock).
+#   4. History: first the target's version tags are fetched from GitHub into the checkout through the broker (`fetch
+#      --version-tags <target>`: as origin has them, local ones origin lacks removed), so the version counts from every
+#      one ever recorded, never from stale local tags; a fetch that fails refuses. Then a private bare clone of the
+#      default branch's whole history and those tags, fetched from the checkout over file:// (git's pack protocol, so
+#      every object is hashed by its content), checked to end at the verified tip.
+#   5. Plan (no SSH, no GitHub, no secret): the pinned script's `plan` with the status (facts.json); its first answer
+#      names the release checker run it needs; this command runs that checker (deploy_check()): the copy in the commit
+#      plan names (one an earlier release proved), loaded from the private clone and run in this process, with every
+#      GitHub read through the broker (the same reads as factory gate's in mode on: commit-pulls, pr-reviews,
+#      permission, commit-tree, check runs, statuses, job-view, fetch) and nothing else (any other read raises); then
+#      its notes and the versions recorded on the commits plan names. The second answer decides: nothing to do,
+#      refused, held (the issue opened or updated through the broker; the person approves by hand, D1), or go.
+#   6. Build (a deploy only): machine_build() (step 3 of rule 7), before anything that holds a credential runs.
+#   7. Apply (the secret phase): the pinned script's `apply` through run_contained(), with its plan, the release tree
+#      and its manifest, under apply_profile() (sandbox-exec): the ssh-agent's socket (from launchd, never the
+#      caller's) and the network, its own cwd and TMPDIR; no keychain service, no ~/Library/Keychains, ~/.config/gh,
+#      ~/.factory, ~/.git-credentials or the other credential files APPLY_DENY names, no earlier deploy log, no write
+#      anywhere else, no other unix socket. It still reads ~/.ssh (ssh reads its configuration and known hosts there,
+#      and a private key there too, when the person keeps a GitHub ssh key there rather than only in the agent),
+#      ~/.gnupg (gpg-agent may be the ssh-agent) and every file the profile does not name: it denies by name and fails
+#      open, which is acceptable only because the action is the pinned script and ssh. Its output reaches nobody but
+#      the person's log; only its result word, and a sha this command knew before it started, come back.
+#   8. Record (no SSH, no GitHub, no secret): the pinned script's `record` with the plan's record facts, the result
+#      word and, after anything but a success, the device's validated status again; this command takes the GitHub
+#      steps it names through the broker (deploy_github_steps()): an issue opened; a held issue commented, closed
+#      (issue-close, which closes only an open issue labelled status:needs-human that starts with that held deploy's
+#      marker) and taken out of the person's queue; the release's version tag written (tag-create, only a new
+#      factory/<target>/v<X.Y.Z> on a commit of the default branch, and only on the commit apply reported as released:
+#      this command writes a one-call ticket naming that tag and commit in ~/.factory/run/, which the agents' sandbox
+#      cannot write, and the broker refuses tag-create without a matching, fresh ticket). A healthy release ends with
+#      exit 0 once its version is recorded; one whose tag could not be written ends with exit 1 and names the person's
+#      own command.
+MACHINE_MODE_OFF = ("a deploy or rollback of a recipe that runs on the machine goes through factory deploy only in "
+                    "agent-token mode on (deploy contract, rule 7, D2): in mode off the agents run as you, outside any "
+                    "sandbox, so no boundary this command draws would hold. Run the recipe's own command by hand, from "
+                    "a clean checkout of the default branch made outside every agent's worktree, as "
+                    ".factory/recipes/%s/README.md (Manual commands) says. Nothing was run")
+MACHINE_TERMINAL = ("a deploy or rollback of a recipe that runs on the machine runs only from your own terminal (stdin "
+                    "is a terminal). This is a guard against mistakes, which relies on how the agents' tools run "
+                    "commands; it is not a boundary, not a sign that a person is there, and it carries no approval "
+                    "(D1). What keeps the deploy escape off these verbs is that it names factory-machine-status "
+                    "only. Nothing was run")
+MACHINE_UNPROVEN = ("a deploy or rollback of a recipe that runs on the machine runs only while the project's isolation "
+                    "record says pass and rests on a control that included the deploy log folder's canary, and %s. "
+                    "Install the current isolation check, then run its control, have the probe run, and record it "
+                    "again in your own terminal. Nothing was run")
+MACHINE_APPLY_UNPROVEN = ("a deploy or rollback of a recipe that runs on the machine runs only while the project's "
+                          "isolation record says apply: pass for this macOS version (%s), and %s. Run the isolation "
+                          "check's apply probe in your own terminal (factory-isolation-check apply), then record it "
+                          "with --apply pass. Nothing was run")
+MACHINE_NO_AGENT = ("the ssh-agent's socket cannot be found through launchd (launchctl getenv SSH_AUTH_SOCK names no "
+                    "socket of this account), and the secret phase may reach that socket only. Nothing was run")
+# Tests set DEPLOY_TERMINAL on the module; None asks the system whether stdin is a terminal.
+DEPLOY_TERMINAL = None
+# plan and record run with this PATH and a home of their own: they reach no SSH and no GitHub login.
+PLAN_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+PLAN_LIMIT, PLAN_OUT_MAX = 600.0, 4 << 20
+# The secret phase's profile: what it may never read (under the account's home), the keychain's services, and the
+# system sockets it may reach besides the ssh-agent's (name resolution).
+APPLY_DENY = (("Library", "Keychains"), (".config", "gh"), (".factory",), (".git-credentials",), CONTAINED_LOGS,
+              # credentials other tools keep in the home: git and GitHub (a token in .netrc, git's own credential
+              # store and configuration, hub), and the common cloud, container and package-registry logins. Not
+              # ~/.ssh (ssh reads its configuration and known hosts there) and not ~/.gnupg (gpg-agent may be the
+              # ssh-agent, and its socket lives there).
+              (".netrc",), (".gitconfig",), (".config", "git"), (".config", "hub"), (".aws",), (".docker",),
+              (".npmrc",), (".pypirc",), (".kube",))
+APPLY_MACH = ("com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.secd",
+              "com.apple.security.agent", "com.apple.security.agent.login", "com.apple.ctkd.token-client")
+APPLY_MACH_PREFIX = ("com.apple.security.",)
+APPLY_SOCKETS = ("/private/var/run/mDNSResponder",)
+CANARY_NAME = "factory-isolation-canary"           # the isolation check's canary file name
+CHECKER_REL = ".factory/bin/factory-release-check"
+CHECKER_NEEDS = ("main", "prove", "holds", "Trust", "GhError", "Unverifiable", "GH_READS", "WRITE_PERMISSIONS",
+                 "WRITE_ROLES", "has_commit")
+DEPLOY_OUTCOMES = ("nothing-to-do", "refused", "held", "go")
+SEMVER_ONLY = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+MARKER_NAME = re.compile(r"factory-(?:deploy|rollback)-(?:hold|failed):[a-z0-9_-]{1,64}/production(?:/[0-9a-f]{12})?")
+HOLD_MARKER = re.compile(r"factory-(?:deploy|rollback)-hold:[a-z0-9_-]{1,64}/production")   # the broker's issue-close
+VERSION_TAG = re.compile(r"factory/[a-z0-9][a-z0-9_-]{0,62}/v[0-9]+\.[0-9]+\.[0-9]+")
+TAG_TICKET_TTL = 600                       # seconds a tag ticket stays valid for the broker's tag-create (its TTL too)
+DEPLOY_LABEL = re.compile(r"[A-Za-z][A-Za-z0-9:_-]{0,49}")
+
+
+def deploy_terminal():
+    return os.isatty(0) if DEPLOY_TERMINAL is None else bool(DEPLOY_TERMINAL)
+
+
+def deploy_proof(repo):
+    """None when the project's isolation record says pass and rests on a control stamp that lists the deploy log
+    folder's canary and was written before the record (so the probe it records could test that folder); else why
+    not. A record from before the log-folder canary, or one older than the latest control, does not count."""
+    home = deploy_home()
+    folder = os.path.join(home, ".factory", "isolation")
+    path = os.path.join(folder, repo.replace("/", "__") + ".json")
+    data = _read_nofollow(path, "the isolation record")
+    if data is None:
+        return "there is no isolation record for %s (%s)" % (repo, path)
+    try:
+        rec = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return "the isolation record cannot be read as JSON"
+    probes = rec.get("probes") if isinstance(rec, dict) else None
+    if not isinstance(probes, dict) or rec.get("result") != "pass" or probes.get("claude") != "pass":
+        return "the isolation record does not say pass"
+    stamp = _read_nofollow(os.path.join(folder, "control"), "the isolation control's stamp")
+    if stamp is None:
+        return "there is no control stamp (%s)" % os.path.join(folder, "control")
+    lines = stamp.decode("utf-8", "replace").splitlines()
+    canary = os.path.join(home, *(CONTAINED_LOGS + (CANARY_NAME,)))
+    if "canary=" + canary not in lines:
+        return "the latest control did not include the deploy log folder's canary (a check from before it)"
+    times = [ln[5:] for ln in lines if ln.startswith("time=")]
+    if len(times) != 1 or not times[0].isdigit():
+        return "the control stamp names no time"
+    if os.lstat(path).st_mtime < int(times[0]):
+        return "the isolation record is older than the latest control, so it may rest on a probe from before it"
+    return None
+
+
+def machine_gate(github, repo, target, env, recipe, manifest):
+    """Step 1 of the section's comment: refuses unless a machine deploy or rollback may run at all."""
+    what = "%s %s" % (target, env)
+    if github.mode != "on":
+        raise Stop("%s: %s" % (what, MACHINE_MODE_OFF % recipe), 3)
+    if manifest.get("secrets"):
+        raise Stop("%s: %s" % (what, MACHINE_KEYED % recipe), 3)
+    if not deploy_terminal():
+        raise Stop("%s: %s" % (what, MACHINE_TERMINAL), 3)
+    why = deploy_proof(repo)
+    if why:
+        raise Stop("%s: %s" % (what, MACHINE_UNPROVEN % why), 3)
+    version, why = probe_proof(repo, "apply")
+    if why:
+        raise Stop("%s: %s" % (what, MACHINE_APPLY_UNPROVEN % (version or "unknown", why)), 3)
+
+
+def _profile_path(p):
+    if not BUILD_PATH_SAFE.fullmatch(p) or "/../" in p + "/" or "/./" in p + "/":
+        raise Stop("a path of the secret phase's sandbox profile holds characters this command does not write into "
+                   "one; nothing was run", 1)
+    return '"%s"' % p
+
+
+def apply_profile(home, cwd, tmp, sock):
+    """The Seatbelt profile of the secret phase (the section's comment, step 7). Everything not named is allowed, as
+    the action needs the system, ssh, its own release tree and the network; what holds a credential is denied (its
+    data, extended attributes and writes; its metadata stays readable, so the action's stdout and stderr, a log inside
+    the denied log folder, still answer fstat), and the deny rules come after the allows they must win over. It fails
+    open for anything not named, which is acceptable only because the action is the pinned script and ssh. The
+    isolation check's apply probe (cmd_apply_probe()) runs this profile through the same launch path on the person's
+    machine, keychain canary included, and a deploy needs its pass for the macOS version now running."""
+    homes = list(dict.fromkeys((home, os.path.realpath(home))))
+    deny = ["(subpath %s)" % _profile_path(os.path.join(h, *parts)) for h in homes for parts in APPLY_DENY]
+    own = ["(subpath %s)" % _profile_path(p) for p in dict.fromkeys((cwd, os.path.realpath(cwd), tmp,
+                                                                     os.path.realpath(tmp)))]
+    sockets = ["(remote unix-socket (path-literal %s))" % _profile_path(p)
+               for p in dict.fromkeys((sock, os.path.realpath(sock)) + APPLY_SOCKETS)]
+    mach = ['(global-name "%s")' % n for n in APPLY_MACH] + ['(global-name-prefix "%s")' % n for n in APPLY_MACH_PREFIX]
+    return "\n".join((
+        "(version 1)",
+        "(allow default)",
+        "(deny mach-lookup %s)" % " ".join(mach),
+        "(deny network-outbound (remote unix-socket))",
+        "(allow network-outbound %s)" % " ".join(sockets),
+        "(deny file-read-data file-read-xattr file-write* %s)" % " ".join(deny),
+        "(deny file-write*)",
+        "(allow file-read* file-write* %s)" % " ".join(own),
+        '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper"))',
+        ""))
+
+
+def status_fields(shown):
+    """The device's status from the validated status lines: exists, live, previous, releases (12 hex each), lock."""
+    f = {"exists": True, "live": "", "previous": "", "releases": [], "lock": "free"}
+    for line in shown or ():
+        key, _, value = line.partition(": ")
+        if key == "live":
+            f["exists"] = value != "nothing deployed"
+            f["live"] = value if SHA.fullmatch(value) else ""
+        elif key == "previous":
+            f["previous"] = value if SHA.fullmatch(value) else ""
+        elif key == "releases kept":
+            f["releases"] = [] if value == "none" else value.split()
+        elif key == "lock":
+            f["lock"] = "free" if value == "free" else "held"
+    return f
+
+
+def deploy_history(root, tip, target, work, what):
+    """Step 4 of the section's comment: the private bare clone, ending at the verified tip."""
+    history = os.path.join(work, "history.git")
+    _command(["git", "init", "--quiet", "--bare", history], work, "making a private repository")
+    url = "file://" + urllib_quote(os.path.realpath(root))
+    ref = tip["ref"] if tip["ref"].startswith("refs/") else "refs/remotes/" + tip["ref"]   # origin/<branch>
+    _command(["git", "fetch", "--quiet", "--no-tags", url, "+%s:refs/heads/%s" % (ref, tip["branch"]),
+              "+refs/tags/factory/%s/*:refs/tags/factory/%s/*" % (target, target)], history,
+             "fetching the default branch's history into a private repository")
+    head = _command(["git", "rev-parse", "--verify", "refs/heads/%s^{commit}" % tip["branch"]], history,
+                    "reading the private repository").strip()
+    if head != tip["commit"]:
+        raise Stop("%s: the private history does not end at the verified tip of %s; nothing was run"
+                   % (what, tip["branch"]), 1)
+    return history
+
+
+def urllib_quote(path):
+    import urllib.parse
+    return urllib.parse.quote(path, safe="/")
+
+
+def deploy_checker(history, source, what):
+    """The release checker of the commit `source` (one an earlier release proved), read from the private clone and
+    loaded as a module, or None when that commit holds none as a regular file."""
+    if not source:
+        return None
+    listed = _command(["git", "ls-tree", "-z", source, "--", CHECKER_REL], history, "reading the release checker's "
+                      "place", raw=True)
+    info, _, name = listed.split(b"\0")[0].partition(b"\t")
+    parts = info.split(b" ")
+    if name != CHECKER_REL.encode() or len(parts) != 3 or parts[0] not in (b"100644", b"100755") or parts[1] != b"blob":
+        return None
+    source_bytes = _command(["git", "cat-file", "blob", parts[2].decode("ascii", "replace")], history,
+                            "reading the release checker", raw=True)
+    path = "%s@%s" % (CHECKER_REL, source[:12])
+    try:
+        loader = importlib.machinery.SourceFileLoader("factory_release_check_deploy", path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        exec(compile(source_bytes, path, "exec", dont_inherit=True), mod.__dict__)
+    except (Exception, SystemExit):  # noqa: B902 (any failure to load it is the one refusal below)
+        raise Stop("%s: the release checker in %s cannot be loaded; nothing was run" % (what, source[:12]), 1)
+    missing = [n for n in CHECKER_NEEDS if not hasattr(mod, n)]
+    if missing:
+        raise Stop("%s: the release checker in %s lacks %s, which factory deploy reads the range with; nothing was run"
+                   % (what, source[:12], ", ".join(missing)), 1)
+    return mod
+
+
+class DeployGitHub(GateGitHub):
+    """The gate's GitHub reads (merged_as, conversation), in deploy's own environment and with its broker."""
+
+    def __init__(self, project):
+        GitHub.__init__(self, project, env=deploy_env(), broker=deploy_broker())
+        self._writers = {}
+
+
+class DeployReads(GateTipReads):
+    """GateTipReads for a release range in the private clone: a pull request's head is fetched through the broker
+    into the checkout, then into the private clone over file:// (hashed by content), never from anywhere else."""
+
+    def __init__(self, github, rc, history):
+        GateTipReads.__init__(self, github, rc, None)
+        self.history = history
+
+    def fetch_pull_head(self, remote, number, head):
+        if self.rc.has_commit(head):
+            return True
+        try:
+            self.github._run([], ["fetch", "--pr", str(number)], "fetching pull request #%s" % number)
+            _command(["git", "fetch", "--quiet", "--no-tags", "file://" + urllib_quote(os.path.realpath(
+                self.github.project.root)), "+refs/remotes/origin/pr/%d:refs/pr/%d" % (number, number)],
+                self.history, "fetching pull request #%s into the private repository" % number)
+        except (GitHubError, ValueError, TypeError):
+            return False
+        return self.rc.has_commit(head)
+
+
+def deploy_reads(github, rc, history):
+    """Points `rc`'s GitHub reads at the broker for one run (the section's comment, step 5): its pull request lookup,
+    a pull request's conversation, a writer's permission and prove()'s reads. Any other read raises GhError."""
+    conversations = {}
+
+    def gh_error(e):
+        return rc.GhError(0, str(e))
+
+    def conversation(pr):
+        n = pr["number"]
+        if n not in conversations:
+            try:
+                conversations[n] = github.conversation(n, pr.get("body") if isinstance(pr.get("body"), str) else None)
+            except GitHubError as e:
+                raise gh_error(e)
+        return conversations[n]
+
+    def merged_pr(repo, sha, branch):
+        try:
+            prs = github.merged_as(sha, branch)
+        except GitHubError as e:
+            raise gh_error(e)
+        if prs:
+            conversation(prs[0])
+        return prs[0] if prs else None
+
+    def gh_pages(path):
+        m = re.fullmatch(r"repos/[^/]+/[^/]+/issues/([0-9]{1,10})/comments", path)
+        if m and int(m.group(1)) in conversations:
+            return conversations[int(m.group(1))][0]
+        raise rc.GhError(0, "factory deploy reads no other GitHub page")
+
+    def refuse_read(path, *a, **k):
+        raise rc.GhError(0, "factory deploy reads no other GitHub page")
+
+    writers = {}
+
+    def writer(self, login):
+        if not isinstance(login, str) or not GATE_LOGIN.fullmatch(login):
+            return False
+        if login not in writers:
+            what = "reading the repository permission of %s" % login
+            try:
+                answer = github._json([], ["permission", login], what)
+            except GitHubError as e:
+                raise rc.Unverifiable(str(e))
+            if not isinstance(answer, dict) or answer.get("login") != login:
+                raise rc.Unverifiable("%s: the broker's answer is not that login's permission" % what)
+            writers[login] = (answer.get("permission") in rc.WRITE_PERMISSIONS or
+                              answer.get("role_name") in rc.WRITE_ROLES)
+        return writers[login]
+
+    reads = DeployReads(github, rc, history)
+    rc.merged_pr, rc.gh_pages, rc.gh_json = merged_pr, gh_pages, refuse_read
+    rc.loose_sources = lambda repo, pr: conversation(pr)[1]
+    rc.Trust.writer = writer
+    for name in ("commit_tree", "check_runs", "job_ran", "status_history", "combined_status", "fetch_pull_head"):
+        setattr(rc.GH_READS, name, getattr(reads, name))
+    rc.GIT_ENV = dict(deploy_env(), GIT_NO_REPLACE_OBJECTS="1", LC_ALL="C")
+
+
+def run_checker(rc, history, argv):
+    """(exit code, lines) of one run of the loaded release checker in the private clone; stdout is kept, stderr is its
+    own (it names commits and pull requests, never a secret)."""
+    out, code = io.StringIO(), [0]
+
+    def act():
+        try:
+            with contextlib.redirect_stdout(out):
+                rc.main(argv)
+        except SystemExit as e:
+            code[0] = e.code if isinstance(e.code, int) else 1
+    _in_folder(history, act)
+    return code[0], [ln for ln in out.getvalue().splitlines() if ln.strip()]
+
+
+def deploy_check(github, history, need, repo, branch, target, what):
+    """Step 5's checker runs for plan's first answer `need`: (findings, notes, versions) for its facts."""
+    for key in ("source", "from", "to", "changelog"):
+        if not isinstance(need.get(key), str):
+            raise Stop("%s: the plan asks for a checker run this command does not make; nothing was run" % what, 1)
+    if any(x and not SHA.fullmatch(x) for x in (need["source"], need["from"])) or not SHA.fullmatch(need["to"]) or \
+            not isinstance(need.get("migrations"), list) or not isinstance(need.get("versions"), list) or \
+            not all(isinstance(v, str) and SHA.fullmatch(v) for v in need["versions"]) or \
+            any(not isinstance(need.get(k), bool) for k in ("prove", "holds", "target")):
+        raise Stop("%s: the plan asks for a checker run this command does not make; nothing was run" % what, 1)
+    rc = deploy_checker(history, need["source"], what)
+    if rc is None:
+        return {"code": None, "lines": [], "checker": False}, [], {}
+    deploy_reads(github, rc, history)
+    argv = ["check", "--from", need["from"], "--to", need["to"], "--migrations", json.dumps(need["migrations"])]
+    if need["prove"] or need["holds"]:
+        argv += ["--repo", repo, "--branch", branch]
+    argv += (["--prove"] if need["prove"] else []) + (["--holds"] if need["holds"] else [])
+    argv += ["--target", target] if need["target"] else []
+    PROGRESS.step("checking the release range with the release checker of %s" % need["source"][:12])
+    code, lines = run_checker(rc, history, argv)
+    notes = []
+    if code == 0 and need["target"]:
+        versions = [VERSION_ONLY.match(ln) for ln in lines if ln.startswith("version: ")]
+        if len(versions) == 1 and versions[0]:
+            _, notes = run_checker(rc, history, ["notes", "--from", need["from"], "--to", need["to"], "--changelog",
+                                                 need["changelog"], "--version", versions[0].group(1)])
+    recorded = {}
+    for sha in need["versions"]:
+        c, found = run_checker(rc, history, ["version", "--target", target, "--at", sha])
+        recorded[sha] = found[0] if c == 0 and len(found) == 1 and SEMVER_ONLY.fullmatch(found[0]) else ""
+    return {"code": code, "lines": lines, "checker": True}, notes, recorded
+
+
+VERSION_ONLY = re.compile(r"version: ([0-9]+\.[0-9]+\.[0-9]+) ")
+
+
+def run_json(argv, cwd, what):
+    """The one JSON object a pinned plan or record run prints on stdout, run with PLAN_PATH, a home of its own and no
+    SSH socket, so it reaches no SSH and no GitHub login. Its stderr is shown only as a short, checked line."""
+    env = {k: os.environ[k] for k in DEPLOY_ENV_KEEP if k in os.environ}
+    env.update(PATH=PLAN_PATH, HOME=cwd, TMPDIR=cwd, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+               GIT_TERMINAL_PROMPT="0")
+    try:
+        p = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=PLAN_LIMIT)
+    except (OSError, subprocess.SubprocessError):
+        raise Stop("%s did not run to its end; nothing more was done" % what, 1)
+    err = p.stderr.decode("utf-8", "replace").strip().splitlines()
+    shown = short(err[-1]) if err and not CONTROL.search(err[-1]) else "no message"
+    if p.returncode != 0 or len(p.stdout) > PLAN_OUT_MAX:
+        raise Stop("%s ended with exit %d (%s); nothing more was done" % (what, p.returncode, shown), 1)
+    try:
+        out = json.loads(p.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        out = None
+    if not isinstance(out, dict):
+        raise Stop("%s gave no JSON object; nothing more was done" % what, 1)
+    return out
+
+
+def _lines(value):
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise Stop("an answer of the recipe's plan or record has lines that are not text; nothing more was done", 1)
+    return value
+
+
+def deploy_issue_find(github, marker, label):
+    """The number and URL of the one open issue whose body starts with the marker, among the open issues with
+    `label`; (None, None) when there is none."""
+    what = "reading the open issues labelled %s" % label
+    listed = github._json([], ["issue-list", "--state", "open", "--label", label, "--limit", "100"], what)
+    if not isinstance(listed, list):
+        raise GitHubError("%s: the answer is not a list" % what)
+    for i in listed:
+        n = i.get("number") if isinstance(i, dict) else None
+        if not _int(n):
+            continue
+        view = github._json([], ["issue-view", str(n)], "reading issue #%d" % n)
+        body = view.get("body") if isinstance(view, dict) else None
+        if isinstance(body, str) and body.startswith("<!-- %s -->" % marker):
+            url = view.get("url") if isinstance(view.get("url"), str) else "#%d" % n
+            return n, url
+    return None, None
+
+
+def deploy_issue_open(github, marker, title, body, labels):
+    """Opens, or updates the body of, the one issue that starts with the marker; returns its URL or a note."""
+    if not MARKER_NAME.fullmatch(marker) or not isinstance(title, str) or not isinstance(body, str) or \
+            not labels or not all(isinstance(x, str) and DEPLOY_LABEL.fullmatch(x) for x in labels):
+        raise Stop("the recipe asked for an issue this command does not open; nothing more was done", 1)
+    full = "<!-- %s -->\n%s" % (marker, body)
+    try:
+        n, url = deploy_issue_find(github, marker, labels[0])
+        if n:
+            github._post([], ["issue-body", str(n)], full, "updating issue #%d" % n)
+            return url
+        on = ["issue-create", "--title", short(title, 250)]
+        for label in labels:
+            on += ["--label", label]
+        try:
+            out = github._post([], on, full, "opening an issue")
+        except GitHubError:
+            out = github._post([], ["issue-create", "--title", short(title, 250)], full, "opening an issue")
+        found = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("https://")]
+        return found[-1] if found else "(opened; its link was not shown)"
+    except GitHubError as e:
+        return "(could not open or update the issue through the broker: %s; the text is above)" % e
+
+
+def tag_ticket_path(repo):
+    return os.path.join(deploy_home(), ".factory", "run", "tag-%s.json" % repo.replace("/", "__"))
+
+
+def tag_ticket_write(repo, tag, sha):
+    """The one-call ticket the broker's tag-create asks for: this release's tag and commit, in ~/.factory/run/ (a
+    folder the agents' sandbox cannot write and their file tools may not edit), valid for TAG_TICKET_TTL seconds.
+    Returns its path; the caller removes it after the call, and the broker removes it when it used it."""
+    path = tag_ticket_path(repo)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    if os.path.lexists(path):
+        os.unlink(path)
+    data = {"repo": repo, "tag": tag, "sha": sha, "expires": int(time.time()) + TAG_TICKET_TTL}
+    try:
+        _private_write(path, json.dumps(data).encode("utf-8"), 0o600)
+    except BaseException:
+        # Created but not fully written (a full disk): no partial ticket stays behind.
+        tag_ticket_remove(path)
+        raise
+    return path
+
+
+def tag_ticket_remove(path):
+    """Removes the ticket. Returns None, or why it could not be removed (the broker refuses a used or expired ticket
+    anyway, so a leftover is worth a warning, never a stop)."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        return e.strerror or e.__class__.__name__
+    return None
+
+
+def deploy_github_steps(github, repo, steps, released=None):
+    """record's GitHub steps through the broker. Returns (lines to show, whether every step that must happen did).
+    `released` is the commit this run's apply reported as released (None after anything else): a version tag is
+    written only on it, through a ticket that names that tag and commit for the broker's one tag-create call."""
+    lines, complete = [], True
+    if not isinstance(steps, list):
+        raise Stop("the recipe's record names its GitHub steps in a shape this command does not read", 1)
+    for s in steps:
+        op = s.get("op") if isinstance(s, dict) else None
+        if op == "open":
+            url = deploy_issue_open(github, s.get("marker"), s.get("title"), s.get("body"), s.get("labels"))
+            lines.append("Issue: %s" % url)
+        elif op == "close" and isinstance(s.get("marker"), str) and HOLD_MARKER.fullmatch(s["marker"]) and \
+                isinstance(s.get("comment"), str):
+            # Commented, closed while it still carries the label the broker's issue-close checks, then out of the
+            # person's queue. A held issue that is already gone needs nothing.
+            url, closed = None, False
+            try:
+                n, url = deploy_issue_find(github, s["marker"], "status:needs-human")
+                if n:
+                    github.comment(n, s["comment"])
+                    github._run([], ["issue-close", str(n), "--marker", s["marker"]], "closing issue #%d" % n)
+                    closed = True
+                    github.edit_labels(n, (), ("status:needs-human",))
+                    lines.append("The held issue %s is answered and closed." % url)
+            except GitHubError as e:
+                if closed:
+                    lines.append("The held issue %s is answered and closed, but its status:needs-human label could not "
+                                 "be removed through the broker (%s); remove the label on GitHub." % (url, e))
+                else:
+                    lines.append("The held issue %s could not be answered and closed through the broker (%s); close "
+                                 "it on GitHub." % (url or "", e))
+        elif op == "tag" and isinstance(s.get("tag"), str) and VERSION_TAG.fullmatch(s["tag"]) and \
+                isinstance(s.get("sha"), str) and SHA.fullmatch(s["sha"]):
+            if released is None or s["sha"] != released:
+                complete = False
+                lines.append("NOT RECORDED: the recipe's record asked for the version tag %s on %s, which is not the "
+                             "commit this run released; nothing was tagged." % (s["tag"], s["sha"]))
+                continue
+            try:
+                ticket = tag_ticket_write(repo, s["tag"], s["sha"])
+            except OSError as e:
+                complete = False
+                lines.append("NOT RECORDED: the version tag %s on %s (the ticket for the broker could not be written "
+                             "in %s: %s). The release is live and healthy without a version; record it yourself, in "
+                             "your own terminal: gh api repos/%s/git/refs -f ref=refs/tags/%s -f sha=%s"
+                             % (s["tag"], s["sha"], os.path.dirname(tag_ticket_path(repo)),
+                                e.strerror or e.__class__.__name__, repo, s["tag"], s["sha"]))
+                continue
+            try:
+                github._run([], ["tag-create", s["tag"], s["sha"]], "writing the version tag %s" % s["tag"])
+                lines.append("Version recorded: the tag %s on %s." % (s["tag"], s["sha"]))
+            except GitHubError as e:
+                complete = False
+                lines.append("NOT RECORDED: the version tag %s on %s (%s). The release is live and healthy without a "
+                             "version; record it yourself, in your own terminal: gh api repos/%s/git/refs -f "
+                             "ref=refs/tags/%s -f sha=%s" % (s["tag"], s["sha"], e, repo, s["tag"], s["sha"]))
+            finally:
+                why = tag_ticket_remove(ticket)
+                if why:
+                    lines.append("Warning: the ticket %s could not be removed (%s); remove it yourself: rm %s"
+                                 % (ticket, why, shlex.quote(ticket)))
+        else:
+            raise Stop("the recipe's record names a GitHub step this command does not take; nothing more was done", 1)
+    return lines, complete
+
+
+def machine_deploy(project, github, target, environment, action, version, pinned, tip):
+    """Runs a machine deploy or rollback as the section's comment says, and returns the exit code to end with."""
+    what = "%s %s" % (target, environment)
+    repo, verb = project.repo(), "deploy" if action == "deploy" else "rollback"
+    if version is not None and not SHA.fullmatch(version):
+        raise Stop("%s: a machine rollback restores a release named by its full 40-character SHA; nothing was run"
+                   % what, 64)
+    if not os.path.isabs(sys.executable or ""):
+        raise Stop("%s: python3 has no absolute path here; nothing was run" % what, 1)
+    if not os.path.isabs(BUILD_SANDBOX) or not os.access(BUILD_SANDBOX, os.X_OK):
+        raise Stop("%s: sandbox-exec is not at %s, and the secret phase runs only in its sandbox; nothing was run"
+                   % (what, BUILD_SANDBOX), 3)
+    sock = agent_socket()
+    if not sock:
+        raise Stop("%s: %s" % (what, MACHINE_NO_AGENT), 3)
+    github = DeployGitHub(project)
+    if github.mode != "on":
+        raise Stop("%s: the broker no longer says agent-token mode on for this project, and a machine deploy or "
+                   "rollback runs only there (D2); nothing was run" % what, 3)
+    collect = {}
+    rc = machine_status(project, target, environment, pinned, collect)
+    if rc != 0 or collect.get("outcome") != "validated":
+        raise Stop("%s: the device's status cannot be read, so nothing is planned; nothing more was run" % what, 1)
+    status = status_fields(collect["shown"])
+    work = private_folder()
+    built = None
+    try:
+        checkout, scripts = pinned_copy(work, target, pinned)
+        script = os.path.join(scripts, pinned["script"])
+        try:
+            github._run([], ["fetch", "--version-tags", target], "fetching the version tags of %s" % target)
+        except GitHubError as e:
+            raise Stop("%s: %s, so the version would count from stale tags; nothing more was run" % (what, e), 1)
+        history = deploy_history(project.root, tip, target, work, what)
+        facts = {"action": verb, "sha": tip["commit"], "to": version or "", "status": status}
+
+        def plan():
+            path = os.path.join(work, "facts.json")
+            if os.path.lexists(path):
+                os.unlink(path)
+            _private_write(path, json.dumps(facts).encode("utf-8"), 0o400)
+            return run_json([sys.executable, "-I", script, "plan", "--checkout", checkout, "--target", target,
+                             "--history", history, "--facts", path], work, "%s: the recipe's plan" % what)
+        PROGRESS.step("planning the %s" % verb)
+        out = plan()
+        if out.get("stage") == "check":
+            findings, notes, recorded = deploy_check(github, history, out, repo, tip["branch"], target, what)
+            facts.update(findings=findings, notes=notes, versions=recorded)
+            out = plan()
+        if out.get("stage") != "done" or out.get("outcome") not in DEPLOY_OUTCOMES:
+            raise Stop("%s: the recipe's plan gave no decision this command reads; nothing more was done" % what, 1)
+        for line in _lines(out.get("lines", [])):
+            say(line)
+        if out["outcome"] == "nothing-to-do":
+            return 0
+        if out["outcome"] == "refused":
+            return 3
+        if out["outcome"] == "held":
+            issue = out.get("issue") if isinstance(out.get("issue"), dict) else {}
+            say("Held: %s" % deploy_issue_open(github, issue.get("marker"), issue.get("title"), issue.get("body"),
+                                               issue.get("labels")))
+            return 0
+        plan_apply, plan_record = out.get("apply"), out.get("record")
+        known = deploy_apply_known(plan_apply, verb, tip["commit"], status, what)
+        if verb == "deploy":
+            PROGRESS.step("building the release")
+            built = machine_build(repo, target, environment, tip, pinned["settings"], pinned["build"])
+            run_folder = built["run"]
+        else:
+            built = {"run": build_run("%s__%s" % CONTAINED_REPO.fullmatch(repo).groups())}
+            run_folder = built["run"]
+        applied = os.path.join(run_folder, "apply")
+        os.mkdir(applied, 0o700)
+        a_checkout, a_scripts = pinned_copy(applied, target, pinned)
+        plan_path = os.path.join(applied, "plan.json")
+        _private_write(plan_path, json.dumps(plan_apply).encode("utf-8"), 0o400)
+        argv = [sys.executable, "-I", os.path.join(a_scripts, pinned["script"]), "apply", "--checkout", a_checkout,
+                "--target", target, "--plan", plan_path]
+        if verb == "deploy":
+            argv += ["--release-tree", built["release"], "--release-manifest", built["manifest"]]
+        env = deploy_env()
+        env["SSH_AUTH_SOCK"] = sock
+        home = deploy_home()
+        result = {}
+        PROGRESS.step("running the %s on the device (its output goes to your log only)" % verb)
+        run_contained(argv, repo, target, environment, verb, known, child_env=env, collect=result,
+                      sandbox=lambda cwd, tmp: [BUILD_SANDBOX, "-p", apply_profile(home, cwd, tmp, sock)])
+        outcome = result.get("outcome")
+        after = None
+        if outcome not in ("released", "rolled-back"):
+            again = {}
+            machine_status(project, target, environment, pinned, again)
+            after = status_fields(again["shown"]) if again.get("outcome") == "validated" else None
+        path = os.path.join(work, "record.json")
+        _private_write(path, json.dumps({"record": plan_record, "outcome": outcome, "after": after}).encode("utf-8"),
+                       0o400)
+        rec = run_json([sys.executable, "-I", script, "record", "--checkout", checkout, "--target", target, "--facts",
+                        path], work, "%s: the recipe's record" % what)
+        for line in _lines(rec.get("lines", [])):
+            say(line)
+        released = result.get("sha") if verb == "deploy" and outcome == "released" else None
+        lines, complete = deploy_github_steps(github, repo, rec.get("github", []), released)
+        for line in lines:
+            say(line)
+        code = rec.get("exit")
+        code = code if code in (0, 1, 3) else 1
+        return 1 if code == 0 and not complete else code
+    finally:
+        _remove_tree(work)
+        if built is not None:
+            _remove_tree(built["run"])
+
+
+def deploy_apply_known(p, verb, tip, status, what):
+    """The SHAs apply's result may name, from plan's apply facts, after checking them against what this command
+    knows: a deploy releases the verified tip and expects what the device said is live, and may revert only to that;
+    a rollback expects that live release and returns to one the device keeps."""
+    keys = {"deploy": ("action", "expect", "revert", "sha"), "rollback": ("action", "expect", "to")}[verb]
+    if not isinstance(p, dict) or sorted(p) != list(keys) or p.get("action") != verb or \
+            not all(isinstance(p[k], str) for k in keys):
+        raise Stop("%s: the recipe's plan gave no apply step this command runs; nothing was run" % what, 1)
+    live = status["live"]
+    if verb == "deploy":
+        ok = p["sha"] == tip and p["expect"] in ("", live) and p["revert"] in ("", live) and \
+            (p["revert"] == "" or p["expect"] == live)
+        known = [s for s in (p["sha"], p["revert"]) if s]
+    else:
+        ok = bool(live) and p["expect"] == live and SHA.fullmatch(p["to"]) is not None and p["to"] != live and \
+            any(p["to"].startswith(r) for r in status["releases"])
+        known = [p["to"]]
+    if not ok:
+        raise Stop("%s: the recipe's plan does not match what the device and the default branch say; nothing was run"
+                   % what, 1)
+    return known
+
+
+def cmd_deploy(args):
+    usage = COMMANDS["deploy"][1]
+    if args[:1] in (["-h"], ["--help"]):
+        say(usage)
+        return 0
+    target, env, action, version, approve = deploy_args(args, usage)
+    if approve:
+        refusal = store_refusal(env, None, action) or APPROVAL_REFUSED
+        raise Stop("%s %s: %s" % (target, env, refusal), 3)
+    return deploy_run(target, env, action, version)
+
+
+# --- machine-status: the deploy escape's only command (D3) ----------------------------------------------------------
+#
+# `factory machine-status <target> <env>` runs a machine recipe's fixed, read-only status verb and nothing else: the
+# same steps as `factory deploy <target> <env> --status`, with no word of its arguments that could choose another
+# action. It takes exactly two plain names (no option at all, so no --rollback, --approve or anything else), and it
+# refuses a recipe that does not run on the machine. machine/factory-machine-status, installed next to this file in
+# ~/.factory/bin, starts it from a fixed PATH, and that tool is the one command the deploy escape lets out of the
+# agents' sandbox (machine/claude-deploy-escape.json): unlike `factory deploy *`, it has no path to a deploy, a
+# rollback or an approval, whatever its arguments say.
+MACHINE_STATUS_ONLY = ("factory machine-status reads only the status of a recipe that runs on the machine; this "
+                       "target's recipe runs in CI (factory deploy <target> <env> --status lists its runs). Nothing "
+                       "was run")
+
+
+def cmd_machine_status(args):
+    usage = COMMANDS["machine-status"][1]
+    if args in (["-h"], ["--help"]):
+        say(usage)
+        return 0
+    if len(args) != 2 or not all(CONTAINED_NAME.fullmatch(a) for a in args):
+        raise Stop("takes exactly a target and an environment, plain names, and no option (it runs the status verb "
+                   "and nothing else); usage: %s" % usage, 64)
+    return deploy_run(args[0], args[1], "status", None, status_only=True)
+
+
+def deploy_run(target, env, action, version, status_only=False):
+    """factory deploy's steps 3 to 7 for an action already parsed (the section's comment); `status_only`: the
+    machine-status command, which runs the machine status verb or refuses."""
+    project = Project(env=deploy_env())
+    t = deploy_target(project.config(), target, env, "factory.yaml")
+    store = _doctor.recipe_store(project.root, t["recipe"])
+    refusal = store_refusal(env, store, action)
+    if refusal:
+        raise Stop("%s %s: %s" % (target, env, refusal), 3)
+    github = GitHub(project, env=deploy_env(), broker=deploy_broker())
+    require_not_paused(project, github, env=deploy_env())
+    work = private_folder()
+    tip, pinned = {}, None
+    try:
+        branch, t, manifest = deploy_settings(project, github, target, env, t["recipe"], work, tip)
+        if status_only and (action != "status" or manifest["runs_on"] != "machine"):
+            raise Stop("%s %s: %s" % (target, env, MACHINE_STATUS_ONLY), 3)
+        if manifest["runs_on"] == "machine":
+            if action != "status":
+                machine_gate(github, project.repo(), target, env, t["recipe"], manifest)
+            pinned = status_inputs(target, env, t["recipe"], manifest, tip, action)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    store = manifest.get("store", False)
+    refusal = store_refusal(env, store, action)
+    if refusal:
+        raise Stop("%s %s: %s" % (target, env, refusal), 3)
+    if manifest["runs_on"] == "machine":
+        if action == "status":
+            return machine_status(project, target, env, pinned)
+        if status_only:
+            raise Stop("%s %s: %s" % (target, env, MACHINE_STATUS_ONLY), 3)
+        return machine_deploy(project, github, target, env, action, version, pinned, tip)
+    return deploy_ci(project, github, target, env, branch, t["recipe"], manifest, store, action, version)
 
 
 # --- help and the table ----------------------------------------------------------------------------------------------
@@ -5537,6 +8843,25 @@ COMMANDS = {
                 "id or its link) read back from PR P, and that it was never edited"),
     "status": (cmd_status, "factory status [--dry-run] [--note \"<section>: <text>\"]...",
                "build the status update from the board, validate it and post it on the status issue"),
+    "deploy": (cmd_deploy, "factory deploy <target> <env> [--rollback [<version>] | --status]",
+               "a ci recipe: start its workflow on the default branch and follow the run GitHub names for the "
+               "start to its end (--rollback likewise; --status lists the latest runs). A machine recipe: --status, "
+               "the core's installed status verb, its answer filtered to a fixed shape; deploy and rollback in "
+               "agent-token mode on only, from your own terminal: plan, a sandboxed build, the secret phase with its "
+               "output in your log only, record. Refuses --approve (a person approves through the recipe's own "
+               "path), a machine deploy or rollback in mode off, a store target's rollback, and anything while "
+               "paused"),
+    "machine-status": (cmd_machine_status, "factory machine-status <target> <env>",
+                       "a machine recipe's fixed, read-only status verb and nothing else (the deploy escape's one "
+                       "command, through ~/.factory/bin/factory-machine-status): no option, no other action"),
+    "build-probe": (cmd_build_probe, "factory build-probe <absolute path of ~/.factory/bin/factory-isolation-check>",
+                    "the isolation check's build probe (macOS, the person, outside every sandbox): runs the check in "
+                    "the sandbox a machine build runs in, started as a build is, and says whether a unix socket or a "
+                    "localhost port it listens on was reached"),
+    "apply-probe": (cmd_apply_probe, "factory apply-probe <absolute path of ~/.factory/bin/factory-isolation-check>",
+                    "the isolation check's apply probe (macOS, the person, outside every sandbox): runs the check "
+                    "through the launch path and the sandbox profile a machine deploy's secret phase runs under, with "
+                    "launchd's ssh-agent socket, and says whether a unix socket it listens on was reached"),
 }
 
 

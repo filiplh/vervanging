@@ -92,11 +92,14 @@ models:
 
 # What GitHub Actions runs on a ready PR, and on main once a night; changes that touch only skip_paths start no run.
 # `external` names workflows the project runs itself, beside or instead of the factory's: the merge gate and the lead
-# read their listed jobs as checks on a PR and as the state of the default branch.
+# read their listed jobs as checks on a PR and as the state of the default branch. `runners` gives a check in `pr` a
+# runner other than ubuntu-latest (a macOS label for a check that needs Apple's tools; a macOS minute is budgeted as
+# 10 of machine.ci.minutes_per_month).
 ci:
   pr: [verify]
   nightly: []
   skip_paths: []
+  runners: {}                                 # {<check>: <runner label> or [<label>, …]}
   external: []                                # [{workflow: <name>, jobs: [<job>, …], covered_by: [<check>, …]}]
 
 # Licences a dependency may have without a human gate (a project that sets `allow` gives the whole list); dev_only
@@ -135,7 +138,7 @@ machine:
     heavy: 1             # heavy runs at once (checks with heavy: true, renders), across all projects
     test_workers: 2      # worker cap passed to test runners as FACTORY_TEST_WORKERS
   ci:
-    minutes_per_month: 2000   # GitHub Actions minutes of the account that owns the private repos
+    minutes_per_month: 2000   # Linux minutes of the account that owns the private repos (GitHub Free: USD 12 at USD 0.006)
   doctor:
     min_free_gb: 20      # factory-doctor's free-disk threshold
   # Allowance pacing (docs/factory-yaml.md › Machine settings › usage). Maps keyed by provider; a provider of the

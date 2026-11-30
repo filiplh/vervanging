@@ -118,6 +118,9 @@ unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRE
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CEILING_DIRECTORIES
 
 prog=factory-gc
+# Progress lines on stderr (factory-progress.sh next to this file: on for a terminal; FACTORY_PROGRESS=1/0 forces them).
+here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || here=.
+if [ -f "$here/factory-progress.sh" ]; then . "$here/factory-progress.sh"; else progress_step() { :; }; progress_count() { :; }; fi
 DEFAULT_DIRS="node_modules .venv venv .tox .nox vendor deps Pods .dart_tool"
 QNAME=factory-gc-quarantine
 APPLY=0
@@ -869,7 +872,9 @@ purge_main() {
   sed -n 's/\.info$//p' "$TMP/qlist" > "$TMP/qnames"
   before=$(avail)
   n_del=0; n_kept=0; n_wait=0
+  n_q=$(grep -c . "$TMP/qnames" || true); k=0
   while IFS= read -r qn; do
+    k=$((k + 1)); progress_count "$k" "$n_q" "checking $n_q quarantined worktrees"
     case $qn in '' | */* | *[[:cntrl:]]*) continue ;; esac
     if out=$(purge_one "$qn"); then rc=0; else rc=$?; fi
     case $rc in
@@ -888,7 +893,7 @@ purge_main() {
     exit 0
   fi
   after=$(avail)
-  printf '%s\n' "Deleted $n_del quarantined worktrees ($n_wait waiting, $n_kept kept). Free space: $((before / 1024)) MB -> $((after / 1024)) MB."
+  printf '%s\n' "Deleted $n_del quarantined worktrees from $(shown "$QDIR") ($n_wait waiting, $n_kept kept). Free space: $((before / 1024)) MB -> $((after / 1024)) MB."
   [ "$n_kept" -eq 0 ]
 }
 
@@ -947,6 +952,7 @@ fi
 
 # --- GitHub state and objects: any failure stops the run ------------------------------------------------------------
 # The repository is read from here once; every later gh call names it (the change step runs from /).
+progress_step "reading the repository, its pull requests and the in-progress issues from GitHub"
 REPO_DEF=$(gh repo view --json nameWithOwner,defaultBranchRef -q '.nameWithOwner + " " + .defaultBranchRef.name' \
   2>/dev/null) || die "gh repo view failed"
 NWO=${REPO_DEF%% *}; DEF=${REPO_DEF#* }
@@ -963,6 +969,7 @@ if [ "$NO_FETCH" = 1 ]; then
   printf '%s\n' "$prog: --no-fetch: nothing fetched, so these results may be stale" >&2
   G rev-parse -q --verify "$REF" > /dev/null || die "$REF is not here; run once without --no-fetch"
 else
+  progress_step "fetching the default branch and the pull request heads"
   G fetch -q --no-tags "$REMOTE" "+refs/heads/$DEF:$REF" 2>/dev/null || die "git fetch $REMOTE $DEF failed"
   fetch_missing "$TMP/prs" || die "git fetch of PR heads failed"
 fi
@@ -986,8 +993,10 @@ size_kb() { # total size of the dependency folders (or the whole worktree) of th
 
 : > "$TMP/counts"
 : > "$TMP/eligible"
+n_cand=$(grep -c . "$TMP/candidates" || true); k=0
 while IFS= read -r path; do
   [ -n "$path" ] || continue
+  k=$((k + 1)); progress_count "$k" "$n_cand" "checking $n_cand worktrees"
   classify "$path" < /dev/null
   kb=0
   if [ "$SIZES" = 1 ] && [ -n "$gd" ]; then kb=$(size_kb); fi
@@ -1037,20 +1046,23 @@ if [ "$APPLY" != 1 ]; then
 fi
 
 before=$(avail)
-done_n=0; refused=0
+done_n=0; refused=0; k=0
 while IFS="$TAB" read -r oid path; do
+  k=$((k + 1)); progress_count "$k" "$total" "changing $total worktrees"
   if why=$(change "$path" "$oid"); then
     done_n=$((done_n + 1))
+    if [ "$REMOVE" = 1 ]; then printf '  moved into quarantine %s\n' "$(shown "$path")"; else printf '  freed %s\n' "$(shown "$path")"; fi
     [ -z "$why" ] || printf '  note %s: %s\n' "$(shown "$path")" "$why"
   else
     refused=$((refused + 1)); printf '  refused %s: %s\n' "$(shown "$path")" "$why"
   fi
 done < "$TMP/eligible"
 if [ "$REMOVE" = 1 ]; then
-  printf '%s\n' "Moved $done_n worktrees into quarantine ($refused refused). Nothing was deleted."
   [ "$done_n" -eq 0 ] || printf '%s\n' "To delete them: $prog --purge-quarantine --apply (after $MIN_AGE min). To bring one back: git worktree move <its place in quarantine> <its old path>."
+  printf '%s\n' "Moved $done_n worktrees into quarantine in $(shown "$QDIR") ($refused refused). Nothing was deleted."
 else
   after=$(avail)
-  printf '%s\n' "Freed $done_n worktrees ($refused refused). Free space: $((before / 1024)) MB -> $((after / 1024)) MB."
+  if [ "$done_n" -gt 0 ]; then where="deleted their ignored dependency folders ($DIRS), in the worktrees listed above"; else where="nothing was deleted"; fi
+  printf '%s\n' "Freed $done_n worktrees ($refused refused): $where. Free space: $((before / 1024)) MB -> $((after / 1024)) MB."
 fi
 [ "$refused" -eq 0 ]
