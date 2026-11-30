@@ -898,6 +898,49 @@ test('confirmation: Terug says the player is back from the next block, and undo 
   assert.equal(messageText(view), 'Ongedaan gemaakt.');
 });
 
+// ---------- a double tap on Uit or Terug (#190) ----------
+
+const savedOut = (data) => JSON.parse(data.get('vervanging.match.v1')).out;
+
+test('live screen: a second Uit tap on another row within 600 ms does nothing; a tap after that counts', () => {
+  const clock = handClock();
+  const { view, data } = openWithClock(clock);
+  clock.at = 10_000;
+  rowButton(view, 7, 'Uit').fire('click'); // 6, 7 and 8 are on the bench in setupOf
+  assert.equal(messageText(view), '#7 Speler7 uit.');
+  assert.deepEqual(savedOut(data), [7]);
+  clock.at += 120; // the redraw moved the rows: the second touch lands on another row's Uit
+  rowButton(view, 6, 'Uit').fire('click');
+  assert.deepEqual(savedOut(data), [7], 'the second tap is ignored, Speler6 stays in the plan');
+  assert.equal(messageText(view), '#7 Speler7 uit.', 'the line still confirms the first tap');
+  clock.at = 10_000 + DOUBLE_TAP_MS - 1;
+  rowButton(view, 6, 'Uit').fire('click');
+  assert.deepEqual(savedOut(data), [7], 'still ignored just under 600 ms after the first tap');
+  clock.at = 10_000 + DOUBLE_TAP_MS;
+  rowButton(view, 6, 'Uit').fire('click');
+  assert.deepEqual(savedOut(data).sort((a, b) => a - b), [6, 7], '600 ms after the first tap, Uit counts again');
+  assert.equal(messageText(view), '#6 Speler6 uit.');
+});
+
+test('live screen: a Terug tap within 600 ms of Uit on the same player does nothing, nor Uit right after Terug', () => {
+  const clock = handClock();
+  const { view, data } = openWithClock(clock);
+  clock.at = 10_000;
+  rowButton(view, 1, 'Uit').fire('click'); // on court: a replacement comes on at once
+  assert.deepEqual(savedOut(data), [1]);
+  clock.at += 150; // Terug is drawn in the cell where Uit was
+  rowButton(view, 1, 'Terug').fire('click');
+  assert.deepEqual(savedOut(data), [1], 'the second tap does not mark Speler1 straight back');
+  assert.match(messageText(view), /^#1 Speler1 uit, #\d+ Speler\d+ erin\.$/);
+  clock.at = 10_000 + DOUBLE_TAP_MS;
+  rowButton(view, 1, 'Terug').fire('click');
+  assert.deepEqual(savedOut(data), [], 'a later Terug works as before');
+  assert.equal(messageText(view), '#1 Speler1 terug vanaf het volgende blok.');
+  clock.at += 100;
+  rowButton(view, 1, 'Uit').fire('click');
+  assert.deepEqual(savedOut(data), [], 'Uit right after a Terug is ignored too');
+});
+
 test('confirmation: the line stays while choosing In the zone, and a reload starts without it', () => {
   const env = open();
   wisselButton(env.view).fire('click');
