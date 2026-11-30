@@ -31,13 +31,13 @@ struct Zone: Equatable, Sendable {
 /// saved after every tap that changes it (ADR-002), and the team history follows it (#104): the end of the match records
 /// its minutes, an undo of the end takes them out again (`syncHistory` in live.js), and opening the screen catches up a
 /// history write that failed before (`repairHistory`). No timer of any kind (ADR-001): the only time read is the moment
-/// of a Wissel tap, to ignore a second tap that follows it too soon (#49).
+/// of a Wissel, Uit or Terug tap, to ignore a second tap that follows it too soon (#49, #193).
 @MainActor
 @Observable
 final class LiveModel {
     /// A second Wissel (or Einde match) tap this soon after the first is ignored: the button stays in the same spot and
     /// would otherwise take it as a second wissel, skipping a block or ending the match from the last but one block
-    /// (`DOUBLE_TAP_MS` in `public/js/live.js`, #49).
+    /// (`DOUBLE_TAP_MS` in `public/js/live.js`, #49). The Uit and Terug chips use the same time (#193).
     static let doubleTapInterval: TimeInterval = 0.6
     static let refused = String(localized: "Dat kan nu niet.")
 
@@ -58,6 +58,8 @@ final class LiveModel {
     @ObservationIgnored private let history: HistoryStore
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var lastWisselAt: Date?
+    /// The same for the last Uit or Terug tap that counted, on any row (#193); Wissel keeps its own.
+    @ObservationIgnored private var lastChipAt: Date?
 
     /// `history` defaults to the history file beside the match file, so the app and the tests need not name it.
     init(match: LiveMatch, store: MatchStore, history: HistoryStore? = nil, message: String = "",
@@ -193,8 +195,10 @@ final class LiveModel {
         zone?.extra = extra
     }
 
-    /// Uit: the player plays no more this match; on court, a replacement comes on at once (decision #11).
+    /// Uit: the player plays no more this match; on court, a replacement comes on at once (decision #11). Ignored
+    /// within `doubleTapInterval` of the last Uit or Terug tap that counted (`chipTapCounts`).
     func uit(_ player: Player) {
+        guard chipTapCounts() else { return }
         act({ try $0.uit(player.id) }) { before, after in
             let cameOn = self.sorted(after.onCourt.filter { !before.onCourt.contains($0) })
             guard let replacement = cameOn.first else { return String(localized: "\(Self.label(player)) uit.") }
@@ -202,9 +206,20 @@ final class LiveModel {
         }
     }
 
-    /// Terug: the player is available again from the next block.
+    /// Terug: the player is available again from the next block. Ignored as a quick second tap, as Uit.
     func terug(_ player: Player) {
+        guard chipTapCounts() else { return }
         act({ try $0.terug(player.id) }) { _, _ in String(localized: "\(Self.label(player)) terug vanaf het volgende blok.") }
+    }
+
+    /// An Uit or Terug tap within `doubleTapInterval` of the last one that counted, on any row, is ignored (`tapChip` in
+    /// live.js, #193): the redraw can put another row's Uit, or the same player's Terug, under the finger. A tap that
+    /// counts restarts the time, even when the engine then refuses it, as on the web.
+    private func chipTapCounts() -> Bool {
+        let at = now()
+        if let last = lastChipAt, at.timeIntervalSince(last) < Self.doubleTapInterval { return false }
+        lastChipAt = at
+        return true
     }
 
     /// Ongedaan maken: back to before the last action, one step (decision #17).
