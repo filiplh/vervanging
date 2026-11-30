@@ -139,7 +139,8 @@ export function keepScreenAwake(on) {
 }
 
 // A second Wissel (or Einde match) tap this soon after the first is ignored: the button is redrawn in the same spot and
-// would otherwise take it as a second wissel, skipping a block, or ending the match from block 11 (#49).
+// would otherwise take it as a second wissel, skipping a block, or ending the match from block 11 (#49). The Uit and
+// Terug chips use the same time (#190).
 export const DOUBLE_TAP_MS = 600;
 
 // iOS Safari applies :active (the pressed state of buttons, #50) only when a touchstart listener exists on the page; an
@@ -168,6 +169,7 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
   let confirmed = false; // true when `message` is a confirmation line, not an error
   let zone = null; // in the zone or extra minuten, chosen but not yet applied: { keep, bench, extra }
   let lastWisselAt = -Infinity; // when the last Wissel tap that counted came, on the `now` clock
+  let lastChipAt = -Infinity; // the same for the last Uit or Terug tap that counted, on any row (#190)
   let extraToggle = null; // the Extra minuten toggle and the sticky Wissel bar as last drawn, for showExtraToggle
   let actionsBar = null;
 
@@ -199,6 +201,16 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
     if (at - lastWisselAt < DOUBLE_TAP_MS) return;
     lastWisselAt = at;
     act(() => wissel(state, zone ? { keep: zone.keep, bench: zone.bench, extra: zone.extra } : {}), wisselLine);
+  }
+
+  // An Uit or Terug tap within DOUBLE_TAP_MS of the last one that counted, on any row, is ignored (#190): the redraw
+  // (and the confirmation line it adds above the table) can put another row's Uit, or the same player's Terug, under
+  // the finger.
+  function tapChip(step, confirm) {
+    const at = now();
+    if (at - lastChipAt < DOUBLE_TAP_MS) return;
+    lastChipAt = at;
+    act(step, confirm);
   }
 
   // The confirmation lines (#50), worded as the owner approved them. Players are written as on screen: "#11 Hanne".
@@ -282,8 +294,8 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
             isOut(id) && el('span', { className: 'tag' }, ' uit')),
           el('td', { className: 'min' }, formatSeconds(minutes[id])),
           !state.ended && el('td', { className: 'act' }, isOut(id)
-            ? canTerug() && el('button', { type: 'button', className: 'chip', onclick: () => act(() => terug(state, id), terugLine(id)) }, 'Terug')
-            : el('button', { type: 'button', className: 'chip', onclick: () => act(() => uit(state, id), uitLine(id)) }, 'Uit'))))));
+            ? canTerug() && el('button', { type: 'button', className: 'chip', onclick: () => tapChip(() => terug(state, id), terugLine(id)) }, 'Terug')
+            : el('button', { type: 'button', className: 'chip', onclick: () => tapChip(() => uit(state, id), uitLine(id)) }, 'Uit'))))));
   }
 
   // Every player's minutes at a glance (decision #27): a dense grid of small cells in jersey order, number above
