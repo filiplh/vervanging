@@ -1,7 +1,8 @@
 import Foundation
 
 /// One player on the roster: a stable id, a first name and a jersey number of one or two digits, kept as text the way
-/// the web app keeps it ("7", "07" and "70" are different numbers).
+/// the web app keeps it. "7" and "07" are stored as typed but count as the same number
+/// (`RosterStore.sameJerseyNumber`).
 struct Player: Codable, Equatable, Identifiable, Sendable {
     var id: Int
     var name: String
@@ -111,6 +112,16 @@ struct RosterStore: Sendable {
     /// One or two ASCII digits, as the web app's `/^\d{1,2}$/`.
     static func isJerseyNumber(_ text: String) -> Bool {
         (1...2).contains(text.count) && text.allSatisfy { ("0"..."9").contains($0) }
+    }
+
+    /// True when two jersey numbers are the same number on the shirt (#214, the owner's decision of 2026-12-01): equal
+    /// after dropping leading zeros ("7" = "07"), except that "0" and "00" stay two numbers (FIBA allows both). Only
+    /// the add and edit checks compare this way; the stored text is never changed (the web twin is #213).
+    static func sameJerseyNumber(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        let zeros: Set<String> = ["0", "00"]
+        if zeros.contains(a) || zeros.contains(b) { return false }
+        return a.drop { $0 == "0" } == b.drop { $0 == "0" }
     }
 }
 

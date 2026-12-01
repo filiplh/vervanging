@@ -95,7 +95,8 @@ final class SpelersModel {
     var editing: Player? { roster.players.first { $0.id == editingId } }
     var sortedPlayers: [Player] { roster.players.sorted(by: Self.byNumber) }
 
-    /// A Dutch message saying why the entry cannot be saved, or nil when it can (`checkPlayer` in setup.js).
+    /// A Dutch message saying why the entry cannot be saved, or nil when it can (`checkPlayer` in setup.js). A
+    /// number is taken when another player has the same number on the shirt (`RosterStore.sameJerseyNumber`).
     static func check(_ roster: Roster, name: String, number: String, editingId: Int?) -> String? {
         if editingId == nil && roster.players.count >= Roster.maxPlayers {
             return String(localized: "Maximaal \(Roster.maxPlayers) spelers.")
@@ -103,7 +104,11 @@ final class SpelersModel {
         if name.isEmpty { return String(localized: "Vul een voornaam in.") }
         if name.count > maxName { return String(localized: "Een voornaam heeft hoogstens \(maxName) tekens.") }
         if !RosterStore.isJerseyNumber(number) { return String(localized: "Vul een rugnummer van 0 tot 99 in.") }
-        if let taken = roster.players.first(where: { $0.number == number && $0.id != editingId }) {
+        // A player may keep the number already stored, even when an older roster holds both "7" and "07" (#214).
+        let keepsOwnNumber = roster.players.contains { $0.id == editingId && $0.number == number }
+        if !keepsOwnNumber, let taken = roster.players.first(where: {
+            $0.id != editingId && RosterStore.sameJerseyNumber($0.number, number)
+        }) {
             return String(localized: "Rugnummer \(number) is al van \(taken.name).")
         }
         return nil
