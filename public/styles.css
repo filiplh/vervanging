@@ -14,6 +14,7 @@
   --off: #e7eaee;
   --danger: #b3261e;
   --selected: #fff3c4;
+  --number-on-selected: var(--muted); /* shirt numbers on --selected: 5.39:1 */
   --tap: 44px;
   color-scheme: light dark;
 }
@@ -33,6 +34,7 @@
     --off: #2a2f36;
     --danger: #f2a39d;
     --selected: #4a4220;
+    --number-on-selected: #b4bbc5; /* 5.19:1 against --selected; --muted there is only 4.18:1 (#204) */
   }
 }
 
@@ -245,6 +247,10 @@ button.undo { width: 100%; }
 button.chip { min-height: var(--tap); padding: 0 12px; font-size: 0.9rem; margin-left: 8px; }
 button.chip[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); font-weight: 600; }
 .zone-note { margin: 8px 0; padding: 8px 12px; background: var(--selected); border-radius: 8px; }
+/* Shirt numbers on every --selected background (#204). */
+.roster li.editing .number, .plan tr.selected .number, button.chip[aria-pressed="true"] .number, .zone-note .number {
+  color: var(--number-on-selected);
+}
 .minutes td.act, .minutes th.act { text-align: right; width: 1%; white-space: nowrap; }
 .minutes tr.out th, .minutes tr.out td.min { color: var(--muted); }
 /* Strike the name and the minutes, not the red uit tag next to the name (P3-3). */
