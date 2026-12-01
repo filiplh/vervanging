@@ -2,11 +2,11 @@
 # from and general lessons go), and the sha256 of every core file as the core ships it. Written by
 # factory-init and factory-update; never edit it by hand. factory doctor compares the files with it, so a hand
 # edit to a core file shows up.
-version: 0.69.0
+version: 0.69.5
 upstream: filiplh/vegvisir-factory
-05bfa7abb4e813c8345fcf03a8505f8baddfde0de9694b8a22ab4fff9be2f444  .claude/agents/factory-architect.md
-12511752591fe8db8f4de6c4c00698083facfe304cf4f1da6d9c5d11748b5b7b  .claude/agents/factory-reviewer.md
-a438c57ce4820d15fac62c5ce18485722946c8e0dd9c8a4d023dfe2a6d174712  .claude/agents/factory-validator.md
+28000a4a6b1e3f10194f8fa2df17ec12bba6ffae3998c6ee67994d86fc13b75f  .claude/agents/factory-architect.md
+419c157f9cd92c95ced4348a867bb20c20df28cf70e40b1f911ca32526117136  .claude/agents/factory-reviewer.md
+b47ff9c2db376c4245f17c563f5f22014cb83f6346cb87bf2f2b321d7b5c7007  .claude/agents/factory-validator.md
 f0d3dbab6a453916ed97283714461a901217f0f2658a4cd2bcaa329bb061b351  .claude/skills/factory-compound/SKILL.md
 8ae82a7acd25d67b651fbbacffa98c09ecaa7de8ce667913aaad01a6020af230  .claude/skills/factory-compound/SOURCES.md
 3d032c6a7e0818613490e9015a2b8102994046fe1d7a6dfd7bb2791bbe1ec84a  .claude/skills/factory-compound/references/forms-and-destinations.md
@@ -20,19 +20,20 @@ a40285d5ce54750c6ec3aededc068673fa2b13735146e8983bba8191978bb807  .claude/skills
 a7cf103dae3efffbde212dc9f600fe64bc2b6f8863763818f1b667b9169618a1  .claude/skills/factory-grill/references/context-file.md
 f2562910032a44c1b21dab49710f2619df0c22096e39029c2b472814f251b074  .claude/skills/factory-grill/references/decision-log.md
 39eb993bea964bde1c7696ab95455c5653f7a1e031a97e390ab8a4ad97660af7  .claude/skills/factory-hunt/SKILL.md
-c2c9e2373187a727b6f96528f52b1f3b051e56a33d7f7e99c1de86dfc7e9d48c  .claude/skills/factory-hunt/references/areas.md
+ab6737c3a40a46689434d096d0199b4746783ed987a2d46811fcc27e664a3d12  .claude/skills/factory-hunt/SOURCES.md
+551f2f4bb9587e5e07dc2de5a581d30fc6111610b1c4ecc078b712bdff6bd117  .claude/skills/factory-hunt/references/areas.md
 b01828aaf01bc854627d932bc74eb27df890357ceb53569e5eaf5bf4633963ed  .claude/skills/factory-hunt/references/bug-report.md
 34785e2db9be521ed4b463cf662b40176f9d139c1bdfe2b066bf3e74b327d2cd  .claude/skills/factory-hunt/references/process-tester.md
-83b706b7a89d67213887620f92b76bfdb0c580b6ba7bd8b4b7be00e140b016a5  .claude/skills/factory-implement/SKILL.md
+3a9fb677719bc49f291bd1ca4deda54bffc12ec06ca28f5f83d02596243761b3  .claude/skills/factory-implement/SKILL.md
 d02ca3391c10ad032e4be732c4dab5e62680c60d11d1dcd30e2e9a50246e5e71  .claude/skills/factory-implement/references/pr-body.md
-218b62e46da9e830815f9e2b74840ccb5d9c7c6cc881f421401b33a4117b9f99  .claude/skills/factory-implement/references/report.md
+311ea7c13996ef02e83668d35173a5ad8a8e6b97dccaaaaed8005471ed45c579  .claude/skills/factory-implement/references/report.md
 2969c7c9eb593ff5317cd725190eebff563dd8b133b02dbd742fed1730a3c93d  .claude/skills/factory-init/SKILL.md
 8dfbe0040c90d43fba13f6d5b371f6c9f7588e8a96fc5a6f3f596c4e41a890b1  .claude/skills/factory-init/references/brownfield.md
 976e59d10bc65ca0c334063a2bb6657dfc3e1cbc2e7fd3e261d7b48c8e2f614d  .claude/skills/factory-init/references/detect.md
 fbf507650e6fd671e95586f3513a7d6a638ef7dc434310b7c134d5998c958a61  .claude/skills/factory-init/references/pr-body.md
 bf6016ae3e07fd581983d7560a181fee82ccd60378c84376448ef1bd7f16594f  .claude/skills/factory-init/references/questions.md
 40f45373f200b7117499a0a3b2ff7b32c29029dce62a2095983b237bea6cc69a  .claude/skills/factory-init/references/values.md
-0127bf6c7e2052e78f8f8e639e876308a1cee089938ba5c55d682bc8dbad4053  .claude/skills/factory-lead/SKILL.md
+563968b5d5d5c3e8deae8c569026b82e56b996fcb40608b2573a3140403465bc  .claude/skills/factory-lead/SKILL.md
 bf94d06f8b749a4460d37ed4ea6cce5caddd6bc9db07ab1266a052273a48f954  .claude/skills/factory-lead/references/acceptance-demo.md
 d1942342733b7cae997a718e1e6b757ab0f961e950fe0451d2e955b6f4ccb0dc  .claude/skills/factory-lead/references/handoff-and-status.md
 6030aa940cbbf7551d22b6a1ffbd0e3af29b2098a414cc975e70a7543042470a  .claude/skills/factory-lead/references/idle-hunters.md
