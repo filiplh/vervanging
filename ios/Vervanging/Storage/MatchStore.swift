@@ -71,17 +71,7 @@ struct MatchStore: Sendable {
                 plan: StoredPlan(start: setup.plan.start, grid: setup.plan.grid,
                                  sitLimitRelaxed: setup.plan.sitLimitRelaxed)),
             state: match.state)
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(file).write(to: fileURL, options: [.atomic])
-            return true
-        } catch {
-            return false
-        }
+        return StoreFile.writeJSON(file, to: fileURL)
     }
 
     /// A start time as the web app writes `savedAt` (`new Date().toISOString()`): `2026-11-23T10:15:00.123Z`. The
