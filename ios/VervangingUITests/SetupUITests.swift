@@ -220,8 +220,8 @@ final class SetupUITests: XCTestCase {
         try checkAttendanceRows(nameLength: nil)
         checkStartBarHeight()
 
-        pickBasisvijf(["4", "7", "8", "10", "11"])
-        reveal(app.descendants(matching: .any)["setup.grid"])
+        pickBasisvijfCarefully(["4", "7", "8", "10", "11"])
+        scrollToPlan()
         let labels = gridRows().map(\.label)
         XCTAssertEqual(labels.count, 15)
         for label in labels {
@@ -245,11 +245,30 @@ final class SetupUITests: XCTestCase {
         openSetup()
         try checkAttendanceRows(nameLength: 2)
         checkStartBarHeight()
-        pickBasisvijf(["4", "7", "8", "10", "11"])
-        // The list is too long here for `reveal`'s swipes: scroll on until the plan's rows are there.
+        pickBasisvijfCarefully(["4", "7", "8", "10", "11"])
+        scrollToPlan()
+        XCTAssertEqual(gridRows().count, 15, "the plan is shown")
+    }
+
+    /// Taps each Basis button until it shows it is in the basisvijf: with rows this tall the list can still be gliding
+    /// after `reveal`'s last swipe, and a tap then only stops it.
+    @MainActor private func pickBasisvijfCarefully(_ numbers: [String]) {
+        for number in numbers {
+            let button = basis(number)
+            for _ in 0..<3 where !(button.exists && button.isSelected) {
+                tapReveal(button)
+                let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: button)
+                _ = XCTWaiter().wait(for: [selected], timeout: 2)
+            }
+            XCTAssertTrue(button.isSelected, "#\(number) in the basisvijf")
+        }
+    }
+
+    /// Scrolls down until the plan's rows are there: at these sizes the grid is taller than the screen, which `reveal`
+    /// cannot judge.
+    @MainActor private func scrollToPlan() {
         let planRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.row.'")).firstMatch
         for _ in 0..<40 where !planRow.exists { app.swipeUp() }
-        XCTAssertEqual(gridRows().count, 15, "the plan is shown")
     }
 
     /// Every attendance row, scrolled clear of the Start bar, shows its name: the whole name, or its first
@@ -277,12 +296,25 @@ final class SetupUITests: XCTestCase {
     /// The lines of text the system recognizes in a screenshot of the element. Vision's synchronous request, so the
     /// test stays synchronous: an async test that fails with `continueAfterFailure` off hangs in its tear-down.
     @MainActor private func recognizedLines(_ element: XCUIElement) throws -> [String] {
+        clearOfTheTop(element)
         let image = try XCTUnwrap(element.screenshot().image.cgImage)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: image).perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    }
+
+    /// `reveal` can stop with a row right under the navigation bar, where the scroll edge blurs it: drags the list down
+    /// a little, slowly and without a fling, until the row is clear of that edge.
+    @MainActor private func clearOfTheTop(_ element: XCUIElement) {
+        let top = app.navigationBars["Match"].frame.maxY + 24
+        for _ in 0..<3 where element.frame.minY < top {
+            let window = app.windows.firstMatch
+            let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let end = start.withOffset(CGVector(dx: 0, dy: top - element.frame.minY + 40))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
     }
 
     private func folded(_ text: String) -> String {
