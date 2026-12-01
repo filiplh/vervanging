@@ -1,11 +1,11 @@
 {
-  "name": "invalid-plan-equal-17-no-plan",
+  "name": "invalid-plan-equal-18-no-plan",
   "kind": "plan",
   "actions": [],
   "args": [
     "plan",
     "--players",
-    "17",
+    "18",
     "--start",
     "1,2,3,4,5",
     "--schedule",

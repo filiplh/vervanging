@@ -59,7 +59,10 @@ export const EXAMPLES = [
   ['plan-five-16-use-history-sit-relaxed', ['plan', ...P(16, '15,8,16,7,13', 'five', '--seed', '3', '--history', FIXTURE('history-sit-relaxed.json'), '--use-history')]],
   // Was invalid-plan-equal-16-no-plan: since #169 the exhaustive search finds a plan within every limit here.
   ['plan-equal-16-use-history', ['plan', ...P(16, '1,2,3,4,5', 'equal', '--history', FIXTURE('history-sit-relaxed.json'), '--use-history')]],
-  ['invalid-plan-equal-17-no-plan', ['plan', ...P(17, '1,2,3,4,5', 'equal')]],
+  // Was invalid-plan-equal-17-no-plan: since #187 the complete search proves or finds plans with bounds on the changes
+  // to come, and finds one with 3 subs at every change here. 18 players keep the no-plan output covered.
+  ['plan-equal-17', ['plan', ...P(17, '1,2,3,4,5', 'equal')]],
+  ['invalid-plan-equal-18-no-plan', ['plan', ...P(18, '1,2,3,4,5', 'equal')]],
   // The match engine: wissel, undo, in the zone, Extra minuten, uit and terug, the last block.
   ['match-equal-10-start', ['match', ...P(10, '1,2,3,4,5', 'equal')]],
   ['match-equal-10-wissel', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel')]],

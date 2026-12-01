@@ -109,8 +109,8 @@ public enum Planner {
     /// `moves` (optional, from the history's catch-up, decision #28): [to, from] pairs of present players, most
     /// important first; each moves one block from `from` to `to`, and a player is in at most one pair. The plan takes
     /// as many moves from the front as still plan within the limits the plain plan (without moves) keeps: the cap of
-    /// 2 or 3 subs, the stint limit and the 15:00 sit limit (#21), so catch-up never relaxes a limit the plain plan
-    /// keeps; when none fit, it is the plain plan.
+    /// 2 or 3 subs, the stint limit and the 15:00 sit limit (#21, #187), so catch-up never relaxes a limit the plain
+    /// plan keeps; when none fit, it is the plain plan.
     public static func makePlan(players: [Int], start: [Int], schedule: String = "equal", seed: Int = 1,
                                 extraPriority: [Int] = [], moves: [[Int]] = []) throws(PlanError) -> Plan {
         let shape = try scheduleOf(schedule)
