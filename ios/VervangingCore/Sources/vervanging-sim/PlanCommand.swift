@@ -113,13 +113,15 @@ func positiveInt(_ text: String, _ name: String) throws -> Double {
     return n
 }
 
+/// The most players the plan and match commands take, as `MAX_PLAYERS` in sim.mjs.
+let maxPlayers = 20
+
 func planFrom(_ opts: [String: String]) throws -> Plan {
     guard let playersText = opts["players"] else { throw UsageError("--players is required") }
     guard let startText = opts["start"] else { throw UsageError("--start is required") }
     let countValue = try positiveInt(playersText, "players")
-    // ⚠ sim.mjs fails with a RangeError (exit status 1) on a count it cannot make an array of; the Swift sim refuses
-    // a count beyond 2^53 as invalid input instead. No example uses one.
-    guard countValue <= largestExactWhole else { throw UsageError("--players must be a whole number of 1 or more") }
+    // As MAX_PLAYERS in sim.mjs (#206): the app stops at 15, the shared examples go up to 17.
+    guard countValue <= Double(maxPlayers) else { throw UsageError("--players must be \(maxPlayers) or fewer") }
     let players = Array(1...Int(countValue))
     let start = try numberList(startText, "start")
     // seededRandom takes `Number(seed) >>> 0`: the seed modulo 2^32.
