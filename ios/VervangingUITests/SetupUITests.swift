@@ -282,6 +282,7 @@ final class SetupUITests: XCTestCase {
             let shown = try recognizedLines(row)
             XCTAssertTrue(shown.contains { folded($0).contains(folded(start)) }, "#\(number) shows \(start), recognized \(shown)")
         }
+        XCTAssertEqual(countsText(), "Aanwezig: 15 · Basisvijf: 0 van 5", "reading the rows tapped none of them")
     }
 
     /// The Start bar keeps to a bar's height, so it never covers a large part of the rows (#200).
@@ -296,24 +297,44 @@ final class SetupUITests: XCTestCase {
     /// The lines of text the system recognizes in a screenshot of the element. Vision's synchronous request, so the
     /// test stays synchronous: an async test that fails with `continueAfterFailure` off hangs in its tear-down.
     @MainActor private func recognizedLines(_ element: XCUIElement) throws -> [String] {
-        clearOfTheTop(element)
-        let image = try XCTUnwrap(element.screenshot().image.cgImage)
+        clearOfTheEdges(element)
+        let shot = element.screenshot()
+        let image = try XCTUnwrap(shot.image.cgImage)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        if lines.isEmpty {
+            let attachment = XCTAttachment(screenshot: shot)
+            attachment.name = "\(element.identifier) at \(element.frame), no text recognized"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        return lines
     }
 
-    /// `reveal` can stop with a row right under the navigation bar, where the scroll edge blurs it: drags the list down
-    /// a little, slowly and without a fling, until the row is clear of that edge.
-    @MainActor private func clearOfTheTop(_ element: XCUIElement) {
-        let top = app.navigationBars["Match"].frame.maxY + 24
-        for _ in 0..<3 where element.frame.minY < top {
-            let window = app.windows.firstMatch
-            let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-            let end = start.withOffset(CGVector(dx: 0, dy: top - element.frame.minY + 40))
-            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+    /// `reveal` can stop with a row right under the navigation bar or right above the Start bar, where the scroll edges
+    /// blur it: drags the list a little, slowly and without a fling, until the row is clear of both.
+    @MainActor private func clearOfTheEdges(_ element: XCUIElement) {
+        let window = app.windows.firstMatch
+        let bar = app.descendants(matching: .any)["setup.actions"]
+        for _ in 0..<3 {
+            let top = app.navigationBars["Match"].frame.maxY + 24
+            let bottom = (bar.exists ? bar.frame.minY : window.frame.maxY) - 24
+            let frame = element.frame
+            let shift: CGFloat
+            if frame.minY < top {
+                shift = top - frame.minY + 40
+            } else if frame.maxY > bottom {
+                shift = bottom - frame.maxY - 40
+            } else {
+                return
+            }
+            // In the list's left margin, beside the rows: a drag that starts on a row can count as a tap on it.
+            let start = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 8, dy: window.frame.midY))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: shift)), withVelocity: .slow,
+                        thenHoldForDuration: 0.3)
         }
     }
 
