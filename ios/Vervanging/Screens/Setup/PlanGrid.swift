@@ -2,6 +2,8 @@ import SwiftUI
 
 /// The plan grid (decision #7): one row per player (the basisvijf first), one column per block with the quarters set
 /// apart, and the planned minutes. Tapping a row picks the player for a swap (`planGrid` in `public/js/setup.js`).
+/// At the accessibility text sizes each row puts the name and the minutes on one line above its blocks, so neither is
+/// cut away by fixed columns (#200).
 struct PlanGrid: View {
     let rows: [PlanRow]
     let blocks: Int
@@ -10,8 +12,13 @@ struct PlanGrid: View {
     let selected: Int?
     let onTap: (Int) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let nameWidth: CGFloat = 92
-    private let minWidth: CGFloat = 40
+    /// Room for "16:40" on one line, growing with the text (40 pt at the default size).
+    @ScaledMetric(relativeTo: .footnote) private var minWidth: CGFloat = 40
+
+    /// The name and the minutes on their own line above the blocks.
+    private var stacked: Bool { typeSize.isAccessibilitySize }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,46 +38,80 @@ struct PlanGrid: View {
         .accessibilityIdentifier("setup.grid")
     }
 
+    @ViewBuilder
     private var header: some View {
-        HStack(spacing: 0) {
-            Text("Speler").frame(width: nameWidth, alignment: .leading)
-            blockCells { b in
-                Text(verbatim: "\(b + 1)")
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize()
-                    .accessibilityIdentifier("setup.block.\(b + 1)")
+        Group {
+            if stacked {
+                VStack(spacing: 2) {
+                    HStack {
+                        Text("Speler")
+                        Spacer(minLength: 8)
+                        Text("Min")
+                    }
+                    blockNumbers
+                }
+            } else {
+                HStack(spacing: 0) {
+                    Text("Speler").frame(width: nameWidth, alignment: .leading)
+                    blockNumbers
+                    Text("Min").frame(width: minWidth, alignment: .trailing)
+                }
             }
-            Text("Min").frame(width: minWidth, alignment: .trailing)
         }
         .font(.caption2.weight(.semibold))
         .foregroundStyle(.secondary)
         .padding(.bottom, 4)
     }
 
+    /// The block numbers. At the accessibility sizes they shrink to fit their column instead of running into each other.
+    private var blockNumbers: some View {
+        blockCells { b in
+            let number = Text(verbatim: "\(b + 1)").monospacedDigit().lineLimit(1)
+            Group {
+                if stacked { number.minimumScaleFactor(0.4) } else { number.fixedSize() }
+            }
+            .accessibilityIdentifier("setup.block.\(b + 1)")
+        }
+    }
+
     private func rowView(_ row: PlanRow) -> some View {
         let isSelected = row.id == selected
+        // One line: the rugnummer in full, the name cut with … where the room runs out (#152).
+        let name = HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(verbatim: "#\(row.player.number)").monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            Text(verbatim: row.player.name).lineLimit(1).truncationMode(.tail)
+        }
+        .font(.footnote)
+        let minutes = Text(verbatim: formatSeconds(row.seconds))
+            .font(.footnote)
+            .monospacedDigit()
+            .lineLimit(1)
+        let blocks = blockCells { b in
+            RoundedRectangle(cornerRadius: 3)
+                .fill(row.plays[b] ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
+                .frame(height: 18)
+                .padding(.horizontal, 1)
+        }
         return Button {
             onTap(row.id)
         } label: {
-            HStack(spacing: 0) {
-                // One line: the rugnummer in full, the name cut with … where the column runs out (#152).
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(verbatim: "#\(row.player.number)").monospacedDigit().foregroundStyle(.secondary).fixedSize()
-                    Text(verbatim: row.player.name).lineLimit(1).truncationMode(.tail)
+            Group {
+                if stacked {
+                    VStack(spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            name
+                            Spacer(minLength: 0)
+                            minutes.fixedSize()
+                        }
+                        blocks
+                    }
+                } else {
+                    HStack(spacing: 0) {
+                        name.frame(width: nameWidth, alignment: .leading)
+                        blocks
+                        minutes.frame(width: minWidth, alignment: .trailing)
+                    }
                 }
-                .font(.footnote)
-                .frame(width: nameWidth, alignment: .leading)
-                blockCells { b in
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(row.plays[b] ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
-                        .frame(height: 18)
-                        .padding(.horizontal, 1)
-                }
-                Text(verbatim: formatSeconds(row.seconds))
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .frame(width: minWidth, alignment: .trailing)
             }
             .padding(.vertical, 5)
             .contentShape(Rectangle())
