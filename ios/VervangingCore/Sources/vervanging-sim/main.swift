@@ -1,4 +1,4 @@
-// Command-line runner over the rules package, the Swift twin of scripts/sim.mjs (grown by later tickets), so the
+// Command-line runner over the rules package, the Swift twin of scripts/sim.mjs, so the
 // Swift rules can be checked from outside without a simulator. It follows sim.mjs's conventions: one JSON object or
 // plain lines on stdout; invalid input: exit status 2, one line on stderr, nothing on stdout.
 //   swift run --package-path ios/VervangingCore vervanging-sim random [--seed <n>] [--count <n>]
