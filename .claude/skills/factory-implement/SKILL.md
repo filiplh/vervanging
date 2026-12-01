@@ -106,7 +106,10 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   to it.
 - **Tests as you go.** Which layers need which kind of test is in `AGENTS.md` and your role file; follow them. Two
   rules hold everywhere:
-  - every bug fix gets a regression test that fails before the fix and passes after it;
+  - every bug fix gets a regression test that fails before the fix and passes after it, and the report records the
+    failing run: put the test alone on the fix's parent commit in a throwaway worktree (in your scratch folder,
+    removed by its exact path afterwards), run it, and note its name, that commit, "failed" and one line of its
+    output ([references/report.md](references/report.md) › Checks);
   - a change to a persisted shape (stored data, a file format, a config schema) gets a migration or compatibility
     path and a test that old data still loads, unless the issue says otherwise.
   - a guard that reads structured input (YAML, source, arguments, paths) follows the reviewer's

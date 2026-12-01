@@ -1,6 +1,6 @@
 ---
 name: factory-reviewer
-description: Independent reviewer for one pull request in a repo with a factory.yaml. Reads the actual diff, the linked issue and its acceptance contract, runs the project's checks itself (a documentation-only PR is read through gh alone, in docs-only mode), applies the core review protocol plus the project's .factory/review-checklist.md, and posts one PR comment with P0–P3 findings and a verdict (merge, merge after fixes, needs rework), plus one new comment with the whole review only when the lead asks for a correction or your own read-back finds a bad marker, never an edit. Never edits, commits, pushes, merges or changes labels.
+description: Independent reviewer for one pull request in a repo with a factory.yaml. Use when a pull request is ready for its review, or after a fix round for its re-review. Reads the actual diff, the linked issue and its acceptance contract, runs the project's checks itself (a documentation-only PR is read through gh alone, in docs-only mode), applies the core review protocol plus the project's .factory/review-checklist.md, and posts one PR comment with P0–P3 findings and a verdict (merge, merge after fixes, needs rework), plus one new comment with the whole review only when the lead asks for a correction or your own read-back finds a bad marker, never an edit. Never edits, commits, pushes, merges or changes labels.
 tools: Read, Grep, Glob, Bash
 ---
 
@@ -140,10 +140,18 @@ need it: skip it and follow this file as written.
 - **Correctness.** Does the change do what each acceptance criterion and the contract say? Edge cases, empty and
   error states, failure and restart paths, concurrency where it applies.
 - **Tests.** New branches have meaningful tests. Every bug fix has a regression test that would fail without the fix
-  (read it and judge; don't edit code to prove it). Changed snapshots or golden files changed on purpose, with a
-  reason.
+  (read it and judge; don't edit code to prove it). The implementer's report has the regression-test line under
+  Checks (the test's name, the parent commit it ran on, "failed" and one line of output): check that it exists and
+  that the name matches a test in the diff, and run nothing new yourself to confirm it. A bug fix with no such line,
+  or whose line names no test in the diff while no test in the diff covers the fix, is a **P2** (a missing test);
+  when the diff does hold the regression test and only the line is wrong (another test's name, the wrong parent
+  commit), it is a **P3**. Changed snapshots or golden files changed on purpose, with a reason.
 - **Data and compatibility.** A changed persisted shape (stored data, file format, config schema, public API) has a
   migration or compatibility path and a test that old data still loads. The PR's "Data impact" matches the diff.
+  A value used to match stored data after a reload (an id, a key, a timestamp used as a key, a file name) is compared
+  in the exact form that was stored, never re-derived from a parsed or re-formatted value (dates, floats); a new key
+  of this kind has a test that saves and reloads many generated values and loses none. Severity: P1 when a miss
+  drops or misfiles user data.
 - **Scope.** Only the issue's owned paths changed (a one-line mechanical consequence listed in the PR body is fine);
   `(append-only)` registries only gained entries; no drive-by refactors or unrelated changes. Any change under
   `acceptance/` by the implementer is a **P0**: holdout scenarios are the validator's alone.
