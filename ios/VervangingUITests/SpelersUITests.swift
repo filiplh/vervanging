@@ -57,10 +57,16 @@ final class SpelersUITests: XCTestCase {
 
     @MainActor
     func testPlayersAreListedByNumber() throws {
+        // 7 and 07 can no longer both be added (#214), but a roster stored before that may hold both: plant one, stored
+        // out of order (12, 07, 7) so the list has to sort it.
+        try JSONSerialization.data(withJSONObject: [
+            "version": 1, "nextId": 4, "players": [
+                ["id": 1, "name": "Fien", "number": "12"],
+                ["id": 2, "name": "Mila", "number": "07"],
+                ["id": 3, "name": "Lotte", "number": "7"],
+            ],
+        ]).write(to: rosterFile)
         launch()
-        addPlayer("Fien", "12")
-        addPlayer("Lotte", "7")
-        addPlayer("Mila", "07")
         for number in ["7", "07", "12"] { expectShown(row(number)) }
         // The list settles in order; wait for that before reading the positions.
         _ = waitUntil {
