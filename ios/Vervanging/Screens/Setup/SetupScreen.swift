@@ -51,6 +51,7 @@ private struct SetupContent: View {
     @State private var layout = WideLayout.Kind.phone
     /// Whether the keyboard is up for Tegenstander.
     @FocusState private var opponentFocused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The text's height in Basis, Terug naar de match and Naar Spelers: with the bordered style's own padding each
     /// button is a 44 pt tap target (#167).
     static let buttonLabelHeight: CGFloat = 30
@@ -170,38 +171,50 @@ private struct SetupContent: View {
         }
     }
 
+    /// At the accessibility text sizes Basis sits under the name, at the right as before, so it no longer takes the
+    /// name's room (#200).
+    @ViewBuilder
     private func attendanceRow(_ player: Player) -> some View {
-        let isPresent = model.isPresent(player.id)
-        let inStart = model.isStarter(player.id)
-        return HStack(spacing: 12) {
-            Button {
-                model.togglePresent(player.id)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: isPresent ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isPresent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    // One line: the rugnummer in full, the name cut with … where the row runs out (#152).
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: "#\(player.number)").monospacedDigit().foregroundStyle(.secondary).fixedSize()
-                        Text(verbatim: player.name)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .foregroundStyle(isPresent ? .primary : .secondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .trailing, spacing: 8) {
+                presentButton(player)
+                basisButton(player, inStart: model.isStarter(player.id))
             }
-            .buttonStyle(.plain)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: "#\(player.number) \(player.name)"))
-            .accessibilityValue(isPresent ? Text("aanwezig") : Text("afwezig"))
-            .accessibilityAddTraits(isPresent ? [.isButton, .isSelected] : .isButton)
-            .accessibilityIdentifier("setup.present.\(player.number)")
-
-            basisButton(player, inStart: inStart)
+        } else {
+            HStack(spacing: 12) {
+                presentButton(player)
+                basisButton(player, inStart: model.isStarter(player.id))
+            }
         }
+    }
+
+    private func presentButton(_ player: Player) -> some View {
+        let isPresent = model.isPresent(player.id)
+        return Button {
+            model.togglePresent(player.id)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isPresent ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isPresent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                // One line: the rugnummer in full, the name cut with … where the row runs out (#152).
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: "#\(player.number)").monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                    Text(verbatim: player.name)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(isPresent ? .primary : .secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "#\(player.number) \(player.name)"))
+        .accessibilityValue(isPresent ? Text("aanwezig") : Text("afwezig"))
+        .accessibilityAddTraits(isPresent ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("setup.present.\(player.number)")
     }
 
     @ViewBuilder
@@ -309,7 +322,10 @@ private struct SetupContent: View {
     /// Ander plan and Start in a bar pinned to the bottom, like the Wissel bar on the live screen, so Start is in view
     /// without scrolling past a long plan (#150). The list scrolls its last rows up above the bar. While the keyboard
     /// is up for Tegenstander the bar steps aside, so it never sits on Klaar's toolbar or hides the field. ⚠ Ander plan
-    /// moving into the bar beside Start, and the bar leaving while typing, are the agent's choices.
+    /// moving into the bar beside Start, and the bar leaving while typing, are the agent's choices. Its text grows no
+    /// further than Accessibility L (the size #180 aims at), so at the largest sizes it stays a bar instead of covering
+    /// the rows; a long press shows the label large, as on the system's own bars (#200). ⚠ The cap is the agent's
+    /// choice.
     @ViewBuilder
     private var startBar: some View {
         if !opponentFocused {
@@ -317,14 +333,18 @@ private struct SetupContent: View {
                 Button("Ander plan", action: model.anotherPlan)
                     .buttonStyle(.glass)
                     .disabled(model.plan == nil)
+                    .accessibilityShowsLargeContentViewer()
                     .accessibilityIdentifier("setup.anotherPlan")
                 Spacer()
                 Button("Start", action: start)
                     .buttonStyle(.glassProminent)
                     .disabled(!model.canStart)
+                    .accessibilityShowsLargeContentViewer()
                     .accessibilityIdentifier("setup.start")
             }
+            .lineLimit(1)
             .controlSize(.large)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
             .accessibilityElement(children: .contain)
