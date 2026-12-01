@@ -3,7 +3,7 @@
 // #17, #18, #27 (every player's minutes at a glance at the top). The match state (match.js) is saved after every tap and restored after a reload; a missing or damaged
 // saved setup shows a Dutch message instead of breaking the page.
 
-import { el, normaliseMatchSetup, formatSeconds, byNumber } from './setup.js';
+import { el, redraw, normaliseMatchSetup, formatSeconds, byNumber } from './setup.js';
 import { SCHEDULES, ON_COURT } from './planner.js';
 import {
   startMatch, wissel, undo, uit, terug, canUndo, onCourt, nextChange, subTime, quarterOf, minutesSoFar, extraSeconds,
@@ -172,6 +172,7 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
   let lastChipAt = -Infinity; // the same for the last Uit or Terug tap that counted, on any row (#190)
   let extraToggle = null; // the Extra minuten toggle and the sticky Wissel bar as last drawn, for showExtraToggle
   let actionsBar = null;
+  const screen = {}; // this screen, for redraw
 
   // Applies one engine action, saves the new state and redraws; an action the engine refuses shows its reason.
   // A successful action writes its confirmation line (#50), made by `confirm` from the state before and after; a
@@ -294,8 +295,8 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
             isOut(id) && el('span', { className: 'tag' }, ' uit')),
           el('td', { className: 'min' }, formatSeconds(minutes[id])),
           !state.ended && el('td', { className: 'act' }, isOut(id)
-            ? canTerug() && el('button', { type: 'button', className: 'chip', onclick: () => tapChip(() => terug(state, id), terugLine(id)) }, 'Terug')
-            : el('button', { type: 'button', className: 'chip', onclick: () => tapChip(() => uit(state, id), uitLine(id)) }, 'Uit'))))));
+            ? canTerug() && el('button', { type: 'button', className: 'chip', 'data-focus': `chip-${id}`, onclick: () => tapChip(() => terug(state, id), terugLine(id)) }, 'Terug')
+            : el('button', { type: 'button', className: 'chip', 'data-focus': `chip-${id}`, onclick: () => tapChip(() => uit(state, id), uitLine(id)) }, 'Uit'))))));
   }
 
   // Every player's minutes at a glance (decision #27): a dense grid of small cells in jersey order, number above
@@ -318,9 +319,17 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
   // next block, so it is offered while a next block exists.
   const canTerug = () => !state.ended && state.block < state.blocks;
 
-  const undoButton = () => el('button', { type: 'button', className: 'undo', disabled: !canUndo(state), onclick: () => act(() => undo(state), undoLine) },
-    'Ongedaan maken');
-  const status = () => el('p', { className: 'message', role: confirmed ? 'status' : 'alert' }, message);
+  const undoButton = () => el('button', {
+    type: 'button', className: 'undo', disabled: !canUndo(state), 'data-focus': 'undo', onclick: () => act(() => undo(state), undoLine),
+  }, 'Ongedaan maken');
+  // One status line for the screen, kept in the page while its text changes, so a screen reader reads out each new
+  // line (#203; ⚠ not tried with VoiceOver). The role is set before the text, so the new line is read as its kind.
+  const statusLine = el('p', { className: 'message' });
+  const status = () => {
+    statusLine.setAttribute('role', confirmed ? 'status' : 'alert');
+    statusLine.replaceChildren(message);
+    return statusLine;
+  };
 
   function playing() {
     const change = nextChange(state);
@@ -342,13 +351,13 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
           el('div', {}, el('h3', {}, 'Eruit'), change.off.length
             ? nameList(change.off, 'off', (id) => !isOut(id) && el('button', {
               type: 'button', className: 'chip', 'aria-pressed': zone && zone.keep === id ? 'true' : 'false',
-              onclick: () => toggleZone(id), lang: 'en',
+              'data-focus': `zone-${id}`, onclick: () => toggleZone(id), lang: 'en',
             }, 'In the zone'))
             : el('p', { className: 'note' }, 'Niemand')),
           el('div', {}, el('h3', {}, 'Erin'), change.on.length
             ? nameList(change.on, 'on', (id) => zone && el('button', {
               type: 'button', className: 'chip', 'aria-pressed': zone.bench === id ? 'true' : 'false',
-              onclick: () => chooseBench(id),
+              'data-focus': `bench-${id}`, onclick: () => chooseBench(id),
             }, 'Op de bank'))
             : el('p', { className: 'note' }, 'Niemand'))),
         zone && el('div', { className: 'zone-note' },
@@ -356,12 +365,13 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
             ? el('p', {}, name(zone.keep), ' speelt een extra blok (extra minuten, niet teruggegeven), ', name(zone.bench), ' blijft op de bank.')
             : el('p', {}, name(zone.keep), ' blijft ', el('span', { lang: 'en' }, 'in the zone'), ' op het veld, ', name(zone.bench), ' blijft op de bank.'),
           extraToggle = el('button', {
-            type: 'button', className: 'chip extra', 'aria-pressed': zone.extra ? 'true' : 'false', onclick: toggleExtra,
+            type: 'button', className: 'chip extra', 'aria-pressed': zone.extra ? 'true' : 'false', 'data-focus': 'extra',
+            onclick: toggleExtra,
           }, 'Extra minuten (niet teruggeven)'))),
       status(),
       actionsBar = el('div', { className: 'live-actions' },
         el('button', {
-          type: 'button', className: 'primary wissel', onclick: tapWissel,
+          type: 'button', className: 'primary wissel', 'data-focus': 'wissel', onclick: tapWissel,
         }, subTime(state).kind === 'endMatch' ? 'Einde match' : 'Wissel'),
         undoButton()),
       minutesTable('Minuten tot nu'),
@@ -376,13 +386,15 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
       minutesTable('Minuten per speler'),
       el('div', { className: 'form-actions' },
         undoButton(),
-        el('a', { className: 'button primary', href: '#match' }, 'Nieuwe match')),
+        el('a', { className: 'button primary', href: '#match', 'data-focus': 'new-match' }, 'Nieuwe match')),
     ];
   }
 
   function render() {
     keepAwake(!state.ended);
-    root.replaceChildren(...(state.ended ? ended() : playing()).filter(Boolean));
+    // Einde match leaves the end screen, where Ongedaan maken is the nearest control; an undo that leaves nothing more
+    // to undo moves to Wissel (#203).
+    redraw(root, (state.ended ? ended() : playing()).filter(Boolean), { screen, fallback: { wissel: 'undo', undo: 'wissel' } });
   }
 
   render();
