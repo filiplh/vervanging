@@ -3,7 +3,7 @@ import Foundation
 /// What the match setup remembers between matches (#101, #56): the history switch, and who was present and who was in
 /// the basisvijf at the last started match. The web app keeps these in three places (`attendance`, `matchSetup` and the
 /// switch inside `history`); the native app keeps them in one small file, because it starts with no web data
-/// (decision #33) and the team history file comes later (#104).
+/// (decision #33); the team history lives in its own file (`HistoryStore`, #104).
 struct LastSetup: Equatable, Sendable {
     /// The history switch, "Houd rekening met vorige matchen" (decision #10).
     var useHistory = false
