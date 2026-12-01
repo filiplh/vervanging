@@ -69,7 +69,9 @@ function declarations(body, where) {
     if (colon < 1) refuse(`"${d}" in "${where}" is not a declaration`);
     const value = d.slice(colon + 1).trim();
     if (/!\s*important/i.test(value)) refuse(`!important in "${where}"`);
-    return [d.slice(0, colon).trim(), value];
+    // CSS property names are case-insensitive (COLOR is color); custom properties (--name) are case-sensitive.
+    const name = d.slice(0, colon).trim();
+    return [name.startsWith('--') ? name : name.toLowerCase(), value];
   });
 }
 
@@ -221,6 +223,8 @@ test('styles check: a later rule overrides an earlier one, both ways', () => {
     Refused, 'a second dark block is refused');
   assert.throws(() => assertNumbersReadable(`${fixed}.zone-note .number { color: var(--n); }\n:root { --n: #777777; }`),
     /light: a \.number in \.zone-note is/, 'a later :root token wins');
+  assert.throws(() => assertNumbersReadable(`${fixed}.zone-note .number { color: var(--n); }\n.zone-note .number { COLOR: var(--muted); }`),
+    /dark: a \.number in \.zone-note is 4\.18:1/, 'a property name in capitals is the same property (re-review P3 on #212)');
 });
 
 test('styles check: refuses what it cannot account for, with a message', () => {
