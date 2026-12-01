@@ -207,9 +207,11 @@ struct LiveActionsModelTests {
     }
 
     @Test func uitBelowFiveAvailablePlayersIsRefusedWithTheReason() throws {
-        let model = try model(6)
+        let clock = Clock()
+        let model = try model(6, clock: clock)
         model.uit(try #require(model.onCourt.first))
         let state = model.state
+        clock.now += 1 // past the Uit double-tap guard (#193)
         model.uit(try #require(model.onCourt.first))
         #expect(model.state == state)
         #expect(model.message == "Dat kan nu niet: er moeten minstens 5 spelers overblijven.")
@@ -231,6 +233,7 @@ struct LiveActionsModelTests {
 
         func undone(_ action: () throws -> Void) throws {
             let before = model.state
+            clock.now += 1 // past the Uit and Terug double-tap guard (#193)
             try action()
             #expect(model.state != before)
             model.undo()
@@ -253,6 +256,7 @@ struct LiveActionsModelTests {
         }
         try undone { model.uit(try #require(model.onCourt.first)) }
         let player = try #require(model.onCourt.first)
+        clock.now += 1
         model.uit(player)
         try undone { model.terug(player) }
         #expect(model.isOut(player), "undo of terug leaves the player uit")
@@ -268,8 +272,10 @@ struct LiveActionsModelTests {
         #expect(model.actions == count + 1)
         model.undo()
         #expect(model.actions == count + 2)
-        let six = try self.model(6)
+        let sixClock = Clock()
+        let six = try self.model(6, clock: sixClock)
         six.uit(try #require(six.onCourt.first))
+        sixClock.now += 1 // past the Uit double-tap guard (#193)
         six.uit(try #require(six.onCourt.first))
         #expect(six.actions == 2, "a refused action counts too, so its reason is brought into view")
     }

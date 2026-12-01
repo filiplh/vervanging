@@ -148,6 +148,85 @@ struct LiveModelTests {
         #expect(!model.state.ended)
     }
 
+    func player(_ model: LiveModel, _ id: Int) throws -> Player { try #require(model.players.first { $0.id == id }) }
+
+    /// Sets the clock to `seconds` after the reference date, so a gap of exactly `doubleTapInterval` from 0 is exact.
+    func at(_ clock: Clock, _ seconds: TimeInterval) { clock.now = Date(timeIntervalSinceReferenceDate: seconds) }
+
+    @Test func aSecondUitTapOnAnotherRowWithinSixHundredMillisecondsDoesNothing() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        let seven = try player(model, 7), six = try player(model, 6) // 6 to 12 are on the bench
+        at(clock, 0)
+        model.uit(seven)
+        #expect(model.state.out == [7])
+        #expect(model.message == "#7 Speler7 uit.")
+        let actions = model.actions
+        at(clock, 0.12) // the redraw moved the rows: the second touch lands on another row's Uit
+        model.uit(six)
+        #expect(model.state.out == [7], "the second tap is ignored, Speler6 stays in the plan (#193)")
+        #expect(model.message == "#7 Speler7 uit.", "the line still confirms the first tap")
+        #expect(model.actions == actions, "an ignored tap is no action")
+        #expect(store.load()?.state.out == [7])
+        at(clock, 0.599)
+        model.uit(six)
+        #expect(model.state.out == [7], "still ignored just under 600 ms after the first tap")
+        at(clock, LiveModel.doubleTapInterval)
+        model.uit(six)
+        #expect(Set(model.state.out) == [6, 7], "600 ms after the first tap, Uit counts again")
+        #expect(model.message == "#6 Speler6 uit.")
+        #expect(model.confirmed)
+    }
+
+    @Test func terugRightAfterUitOnTheSamePlayerDoesNothingNorUitRightAfterTerug() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        let one = try player(model, 1) // on court: a replacement comes on at once
+        at(clock, 0)
+        model.uit(one)
+        #expect(model.state.out == [1])
+        let line = model.message
+        #expect(line.hasPrefix("#1 Speler1 uit, #"))
+        at(clock, 0.15) // Terug is drawn in the cell where Uit was
+        model.terug(one)
+        #expect(model.state.out == [1], "the second tap does not mark Speler1 straight back (#193)")
+        #expect(model.message == line)
+        at(clock, LiveModel.doubleTapInterval)
+        model.terug(one)
+        #expect(model.state.out.isEmpty, "a later Terug works as before")
+        #expect(model.message == "#1 Speler1 terug vanaf het volgende blok.")
+        at(clock, LiveModel.doubleTapInterval + 0.1)
+        model.uit(one)
+        #expect(model.state.out.isEmpty, "Uit right after a Terug is ignored too")
+        #expect(model.message == "#1 Speler1 terug vanaf het volgende blok.")
+        #expect(store.load()?.state.out.isEmpty == true)
+    }
+
+    @Test func wisselAndTheUitAndTerugChipsKeepTheirOwnDoubleTapGuards() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        at(clock, 0)
+        model.uit(try player(model, 7))
+        at(clock, 0.125)
+        model.tapWissel()
+        #expect(model.state.block == 2, "a Wissel right after an Uit counts: it has its own guard")
+        at(clock, 0.25)
+        model.tapWissel()
+        #expect(model.state.block == 2, "Wissel's own guard is unchanged (#49)")
+        at(clock, 0.375)
+        model.uit(try player(model, 8))
+        #expect(model.state.out == [7], "the chip guard still runs from the Uit that counted, not from the Wissel")
+        at(clock, LiveModel.doubleTapInterval)
+        model.uit(try player(model, 8))
+        #expect(Set(model.state.out) == [7, 8], "a Wissel does not hold back an Uit once the chip guard has passed")
+        at(clock, 0.65)
+        model.tapWissel()
+        #expect(model.state.block == 2, "Wissel's guard still runs from the Wissel that counted")
+        at(clock, 0.75)
+        model.tapWissel()
+        #expect(model.state.block == 3, "0.15 s after an Uit, a Wissel counts: an Uit does not restart Wissel's guard")
+    }
+
     @Test func undoTakesBackExactlyTheLastAction() throws {
         let clock = Clock()
         let model = model(try Self.started(), clock: clock)
