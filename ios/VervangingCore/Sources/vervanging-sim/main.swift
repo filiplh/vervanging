@@ -1,6 +1,8 @@
 // Command-line runner over the rules package, the Swift twin of scripts/sim.mjs, so the
 // Swift rules can be checked from outside without a simulator. It follows sim.mjs's conventions: one JSON object or
-// plain lines on stdout; invalid input: exit status 2, one line on stderr, nothing on stdout.
+// plain lines on stdout; invalid input: exit status 2, one line on stderr, nothing on stdout. As in sim.mjs, --players is
+// at most 20 (PlanCommand.maxPlayers), and an option a command does not take is invalid input, so a typo such as --sede
+// is not ignored.
 //   swift run --package-path ios/VervangingCore vervanging-sim random [--seed <n>] [--count <n>]
 //     Prints the first <count> values (default 1) of the planner's seeded generator for <seed> (default 1, as in
 //     sim.mjs), one per line, in the form JavaScript prints them. Like seededRandom, a seed of 0 counts as 1.
