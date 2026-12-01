@@ -328,7 +328,8 @@ rule 2 link 5): leave the P3 fix for a later round, or start a narrow re-review.
 
 **Validator.** When the issue has an acceptance contract, read [references/validator.md](references/validator.md): the
 validator starts after the [emergency stop](#emergency-stop) check and `factory-usage may-start`, again after every
-push to the PR, and its verdict is routed there.
+push to the PR, and its verdict is routed there. Pass its advisory "Weak assertions" on to the issue's author and, as
+a wording lesson, to factory-tickets; they change no count or verdict.
 
 ## Merge gate
 

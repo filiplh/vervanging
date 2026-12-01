@@ -19,6 +19,7 @@ headings if it asks for that. The model fit line follows the model policy's form
 FACTORY_TEST_WORKERS=<cap>
 - `<exact verify command>`: <passed | failed>, <pass> passed, <skip> skipped, <fail> failed
 - `<check name>`: `<exact command>`: <result with counts>
+- bug fix only, regression test: `<test name>` on parent commit <SHA> (throwaway worktree): failed, `<one line of its output>`
 - `<heavy check name>`: not run in full (heavy, left to the gate); ran only <files>: <result>
 - not run: <check>, because <reason>
 - CI: <green | failed: job | not started: reason | not in ci.pr | draft>
@@ -56,6 +57,10 @@ Rules for the Checks section:
   run is listed as such. Never write "passed" for a result you did not see.
 - Name the head SHA and its tree (`git rev-parse HEAD^{tree}`) the results belong to. They count only for a head with
   exactly that tree (merge-gate.md › rule 2): after a rebase or a new commit that changes content, run again.
+- A bug fix has the regression-test line, once per fix: the test's name as it is in the diff, the parent commit it ran
+  on (the test alone, copied into a throwaway worktree of that commit, never the fix), "failed", and one line of the
+  real output. A test that passed there does not prove the fix: change the test. The reviewer reads this line; leave
+  it out when the work is not a bug fix.
 - Keep automated evidence (unit and integration tests, a browser, a simulator, an emulator) apart from evidence on the
   real target.
 
