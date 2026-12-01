@@ -47,17 +47,7 @@ struct SetupStore: Sendable {
     func save(_ setup: LastSetup) -> Bool {
         let file = StoredSetup(version: Self.version, useHistory: setup.useHistory,
                                attendance: setup.attendance.map(LossyIds.init), startingFive: LossyIds(setup.startingFive))
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(file).write(to: fileURL, options: [.atomic])
-            return true
-        } catch {
-            return false
-        }
+        return StoreFile.writeJSON(file, to: fileURL)
     }
 }
 
