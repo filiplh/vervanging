@@ -130,6 +130,37 @@ test('roster: checkPlayer enforces the cap, name, number and unique numbers', ()
   assert.equal(checkPlayer(roster, { name: 'X', number: '00' }), null);
 });
 
+test('roster: a leading zero is the same shirt number (7 = 07), but 0 and 00 stay apart (#213)', () => {
+  let roster = addPlayer(normaliseRoster(null), { name: 'Gwen', number: '7' });
+  assert.equal(checkPlayer(roster, { name: 'Mila', number: '07' }), 'Rugnummer 07 is al van Gwen.');
+  roster = normaliseRoster({ players: [{ id: 1, name: 'Gwen', number: '07' }] });
+  assert.equal(checkPlayer(roster, { name: 'Mila', number: '7' }), 'Rugnummer 7 is al van Gwen.');
+  // editing another player onto the same number is refused too, both ways
+  roster = addPlayer(roster, { name: 'Mila', number: '8' });
+  assert.equal(checkPlayer(roster, { name: 'Mila', number: '7' }, 2), 'Rugnummer 7 is al van Gwen.');
+  assert.equal(checkPlayer(roster, { name: 'Gwen', number: '7' }, 1), null, 'own number, leading zero dropped');
+  assert.equal(checkPlayer(roster, { name: 'Gwen', number: '08' }, 1), 'Rugnummer 08 is al van Mila.');
+  // 0 and 00 are two numbers; the 0 to 99, two-character limit stays
+  roster = addPlayer(normaliseRoster(null), { name: 'Nul', number: '0' });
+  assert.equal(checkPlayer(roster, { name: 'Dubbel', number: '00' }), null);
+  roster = addPlayer(roster, { name: 'Dubbel', number: '00' });
+  assert.equal(checkPlayer(roster, { name: 'X', number: '0' }), 'Rugnummer 0 is al van Nul.');
+  assert.equal(checkPlayer(roster, { name: 'X', number: '00' }), 'Rugnummer 00 is al van Dubbel.');
+  for (const number of ['000', '007', '099']) assert.match(checkPlayer(roster, { name: 'X', number }), /0 tot 99/);
+  assert.equal(checkPlayer(roster, { name: 'X', number: '09' }), null);
+  assert.equal(checkPlayer(roster, { name: 'X', number: '10' }), null, '10 is not 01');
+});
+
+test('roster: a stored roster with both 7 and 07 loads unchanged and each can still be edited (#213)', () => {
+  const stored = { nextId: 3, players: [{ id: 1, name: 'Gwen', number: '7' }, { id: 2, name: 'Mila', number: '07' }] };
+  const roster = normaliseRoster(structuredClone(stored));
+  assert.deepEqual(roster, stored);
+  assert.equal(checkPlayer(roster, { name: 'Gwendolyn', number: '7' }, 1), null);
+  assert.equal(checkPlayer(roster, { name: 'Mila B', number: '07' }, 2), null);
+  assert.equal(checkPlayer(roster, { name: 'Gwen', number: '07' }, 1), 'Rugnummer 07 is al van Mila.', 'a changed number is checked');
+  assert.equal(checkPlayer(roster, { name: 'X', number: '7' }), 'Rugnummer 7 is al van Gwen.');
+});
+
 test('roster: normaliseRoster survives damaged stored values', () => {
   for (const raw of [null, 42, 'x', [], {}, { players: 'x' }]) {
     assert.deepEqual(normaliseRoster(raw), { nextId: 1, players: [] });
@@ -239,7 +270,7 @@ test('roster screen: add up to 15, the 16th is impossible, everything persists',
 });
 
 test('roster screen: invalid entries show a message and are not saved', () => {
-  const { store, data } = memoryStore();
+  const { store, data, raw } = memoryStore();
   const view = new FakeElement('main');
   rosterScreen(view, { store });
   fillForm(view, '', '7');
@@ -248,6 +279,9 @@ test('roster screen: invalid entries show a message and are not saved', () => {
   fillForm(view, 'Lien', '7');
   fillForm(view, 'Mona', '7');
   assert.match(pageText(view), /Rugnummer 7 is al van Lien/);
+  fillForm(view, 'Mona', '07');
+  assert.match(pageText(view), /Rugnummer 07 is al van Lien\./);
+  assert.equal(raw('roster').players.length, 1, 'the refused entry is not saved');
 });
 
 test('roster screen: edit and remove persist', () => {
