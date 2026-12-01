@@ -154,6 +154,41 @@ export function el(tag, props = {}, ...children) {
   return node;
 }
 
+// Every screen redraws itself whole after each action, which removes the control that had keyboard focus and drops
+// focus to the page (#203, WCAG 2.4.3). So each control a keyboard can reach carries a `data-focus` key, the same on
+// its redrawn copy, and `redraw` puts focus back on that copy. When the copy is gone or disabled, focus goes to
+// `fallback[key]`, else to the keyed control now at the old one's place in the page order (the next one, or the
+// last one before it), so it lands on a neighbour, never on the page itself.
+//
+// A node in `nodes` that is already in `root` (the status line, made once per screen) stays in the page instead of
+// being taken out and put back, so a screen reader sees its text change and reads it out (⚠ not tried with VoiceOver).
+export function redraw(root, nodes, fallback = {}) {
+  const active = globalThis.document?.activeElement;
+  const before = focusables(root);
+  const index = before.indexOf(active);
+  const key = index >= 0 ? active.getAttribute('data-focus') : null;
+
+  const keep = new Set(nodes);
+  for (const child of [...root.childNodes]) if (!keep.has(child)) root.removeChild(child);
+  nodes.forEach((node, i) => { if (root.childNodes[i] !== node) root.insertBefore(node, root.childNodes[i] ?? null); });
+
+  if (key == null) return;
+  const after = focusables(root);
+  const usable = (node) => node != null && !node.disabled;
+  const target = [key, fallback[key]].map((k) => after.find((node) => node.getAttribute('data-focus') === k)).find(usable)
+    ?? after.slice(index).find(usable) ?? after.slice(0, index).reverse().find(usable);
+  target?.focus();
+}
+
+function focusables(root) {
+  return [...root.querySelectorAll('[data-focus]')];
+}
+
+// Focuses the control with this `data-focus` key, when it is there.
+export function focusOn(root, key) {
+  focusables(root).find((node) => node.getAttribute('data-focus') === key)?.focus();
+}
+
 // ---------- roster screen ----------
 
 export function rosterScreen(root, { store }) {
@@ -162,6 +197,8 @@ export function rosterScreen(root, { store }) {
   const season = seasonSummary(normaliseHistory(store.load('history')));
   let editingId = null;
   let message = '';
+  // One status line for the screen, kept in the page so a screen reader reads out each new message (#203).
+  const messageLine = el('p', { className: 'message', role: 'alert' });
 
   function persist(next) {
     roster = next;
@@ -182,6 +219,7 @@ export function rosterScreen(root, { store }) {
     persist(editingId == null ? addPlayer(roster, entry) : editPlayer(roster, editingId, entry));
     editingId = null;
     render();
+    focusOn(root, 'name'); // ready for the next player (#203)
   }
 
   function remove(p) {
@@ -192,7 +230,14 @@ export function rosterScreen(root, { store }) {
     render();
   }
 
-  function render(nameDraft, numberDraft) {
+  function cancelEdit() {
+    const id = editingId;
+    editingId = null;
+    message = '';
+    render(undefined, undefined, { cancel: `edit-${id}` }); // back to the player's Wijzig
+  }
+
+  function render(nameDraft, numberDraft, fallback = {}) {
     const editing = roster.players.find((p) => p.id === editingId) ?? null;
     const full = !editing && roster.players.length >= MAX_PLAYERS;
     const form = full
@@ -201,14 +246,14 @@ export function rosterScreen(root, { store }) {
         el('label', { className: 'field field-name' }, 'Voornaam',
           // autocorrect and spellcheck off so a phone keeps names such as Fien or Lien as typed (⚠ iOS not tried on a device).
           el('input', { name: 'name', type: 'text', autocomplete: 'off', autocapitalize: 'words', autocorrect: 'off',
-            spellcheck: 'false', maxlength: String(MAX_NAME),
+            spellcheck: 'false', maxlength: String(MAX_NAME), 'data-focus': 'name',
             value: nameDraft ?? editing?.name ?? '' })),
         el('label', { className: 'field field-number' }, 'Rugnummer',
           el('input', { name: 'number', type: 'text', inputmode: 'numeric', pattern: '[0-9]*', maxlength: '2', autocomplete: 'off',
-            value: numberDraft ?? editing?.number ?? '' })),
+            'data-focus': 'number', value: numberDraft ?? editing?.number ?? '' })),
         el('div', { className: 'form-actions' },
-          el('button', { type: 'submit', className: 'primary' }, editing ? 'Bewaren' : 'Toevoegen'),
-          editing && el('button', { type: 'button', onclick: () => { editingId = null; message = ''; render(); } }, 'Annuleren')));
+          el('button', { type: 'submit', className: 'primary', 'data-focus': 'submit' }, editing ? 'Bewaren' : 'Toevoegen'),
+          editing && el('button', { type: 'button', 'data-focus': 'cancel', onclick: cancelEdit }, 'Annuleren')));
 
     const list = roster.players.length === 0
       ? el('p', { className: 'note' }, 'Nog geen spelers. Voeg je spelers toe met voornaam en rugnummer.')
@@ -220,17 +265,18 @@ export function rosterScreen(root, { store }) {
             el('span', { className: 'player' }, el('span', { className: 'number' }, `#${p.number}`), ' ', p.name),
             el('span', { className: 'season-total' },
               el('span', { className: 'visually-hidden' }, 'speeltijd '), `${formatDuration(season.totals[String(p.id)] ?? 0)} min`)),
-          el('button', { type: 'button', onclick: () => { editingId = p.id; message = ''; render(); } }, 'Wijzig'),
-          el('button', { type: 'button', className: 'danger', onclick: () => remove(p) }, 'Verwijder'))));
+          el('button', { type: 'button', 'data-focus': `edit-${p.id}`, onclick: () => { editingId = p.id; message = ''; render(); } }, 'Wijzig'),
+          el('button', { type: 'button', className: 'danger', 'data-focus': `remove-${p.id}`, onclick: () => remove(p) }, 'Verwijder'))));
 
-    root.replaceChildren(
+    messageLine.replaceChildren(message);
+    redraw(root, [
       el('h1', {}, 'Spelers ', el('span', { className: 'count' }, `${roster.players.length} van ${MAX_PLAYERS}`)),
       form,
-      el('p', { className: 'message', role: 'alert' }, message),
+      messageLine,
       ...(roster.players.length > 0 ? [el('p', { className: 'note season-note' }, seasonNote(season.matches))] : []),
       list,
-    );
-    if (editing || nameDraft != null) root.querySelector('input[name="name"]')?.focus();
+    ], fallback);
+    if (editing || nameDraft != null) focusOn(root, 'name');
   }
 
   render();
@@ -259,7 +305,7 @@ export function installHint({ onDismiss, failed = false } = {}) {
     'Tip: zet Vervanging op je beginscherm (in Safari: Deel › Zet op beginscherm). ',
     'Dan werkt de app ook zonder internet en blijven je spelers en geschiedenis bewaard.',
     failed && el('span', { className: 'message', role: 'alert' }, 'Opslaan lukte niet: de browser weigert opslag.'),
-    onDismiss && el('button', { type: 'button', onclick: onDismiss }, 'Begrepen'));
+    onDismiss && el('button', { type: 'button', 'data-focus': 'tip', onclick: onDismiss }, 'Begrepen'));
 }
 
 export function setupScreen(root, { store, onStart, installed = isInstalled() }) {
@@ -411,13 +457,14 @@ export function setupScreen(root, { store, onStart, installed = isInstalled() })
         const inStart = start.includes(p.id);
         return el('li', {},
           el('label', { className: 'check' },
-            el('input', { type: 'checkbox', checked: isPresent, onchange: () => togglePresent(p.id) }),
+            el('input', { type: 'checkbox', checked: isPresent, 'data-focus': `present-${p.id}`, onchange: () => togglePresent(p.id) }),
             el('span', { className: 'player' }, el('span', { className: 'number' }, `#${p.number}`), ' ', p.name)),
           el('button', {
             type: 'button',
             className: inStart ? 'toggle on' : 'toggle',
             'aria-pressed': inStart ? 'true' : 'false',
             disabled: !isPresent || (!inStart && start.length >= ON_COURT),
+            'data-focus': `start-${p.id}`,
             onclick: () => toggleStart(p.id),
           }, 'Basis'));
       })));
@@ -425,7 +472,7 @@ export function setupScreen(root, { store, onStart, installed = isInstalled() })
 
   function scheduleSection() {
     const option = (value, text) => el('label', { className: 'choice' },
-      el('input', { type: 'radio', name: 'schedule', value, checked: schedule === value,
+      el('input', { type: 'radio', name: 'schedule', value, checked: schedule === value, 'data-focus': `schedule-${value}`,
         onchange: () => { schedule = value; message = ''; replan(); render(); } }),
       el('span', {}, text));
     return el('section', { 'aria-labelledby': 'h-schedule' },
@@ -440,19 +487,19 @@ export function setupScreen(root, { store, onStart, installed = isInstalled() })
     return el('section', { 'aria-labelledby': 'h-history' },
       el('h2', { id: 'h-history' }, 'Vorige matchen'),
       el('label', { className: 'check' },
-        el('input', { type: 'checkbox', name: 'useHistory', checked: history.useHistory, onchange: toggleHistory }),
+        el('input', { type: 'checkbox', name: 'useHistory', checked: history.useHistory, 'data-focus': 'useHistory', onchange: toggleHistory }),
         el('span', {}, 'Houd rekening met vorige matchen')),
       el('p', { className: 'note' }, count === 0
         ? 'Nog geen matchen bewaard.'
         : `${count} ${count === 1 ? 'match' : 'matchen'} bewaard. Aan: de extra blokken gaan naar wie in vorige matchen het minst speelde.`),
       el('div', { className: 'form-actions' },
-        el('button', { type: 'button', className: 'danger', disabled: count === 0, onclick: wipeHistory }, 'Wis geschiedenis')));
+        el('button', { type: 'button', className: 'danger', disabled: count === 0, 'data-focus': 'wipe', onclick: wipeHistory }, 'Wis geschiedenis')));
   }
 
   function opponentSection() {
     return el('section', {},
       el('label', { className: 'field' }, 'Tegenstander (niet verplicht)',
-        el('input', { type: 'text', autocomplete: 'off', maxlength: '40', value: opponent,
+        el('input', { type: 'text', autocomplete: 'off', maxlength: '40', value: opponent, 'data-focus': 'opponent',
           oninput: (event) => { opponent = event.target.value; } })));
   }
 
@@ -473,7 +520,8 @@ export function setupScreen(root, { store, onStart, installed = isInstalled() })
         className: [i === ON_COURT - 1 ? 'last-start' : '', p.id === selected ? 'selected' : ''].join(' ').trim() || null,
       },
       el('th', { scope: 'row', className: 'name' },
-        el('button', { type: 'button', 'aria-pressed': p.id === selected ? 'true' : 'false', onclick: () => tapRow(p.id) },
+        el('button', { type: 'button', 'aria-pressed': p.id === selected ? 'true' : 'false', 'data-focus': `row-${p.id}`,
+          onclick: () => tapRow(p.id) },
           el('span', { className: 'number' }, `#${p.number}`), ' ', p.name)),
       plan.grid.map((court, b) => {
         const on = court.includes(p.id);
@@ -483,43 +531,49 @@ export function setupScreen(root, { store, onStart, installed = isInstalled() })
       el('td', { className: 'min' }, formatSeconds(stats.minutes[p.id]))))));
   }
 
+  // The plan section and its status line are made once and stay in the page, so a screen reader reads out each new
+  // line (#203); only what is around the status line is redrawn.
+  const planBox = el('section', { 'aria-labelledby': 'h-plan' });
+  const status = el('p', { className: 'message', role: 'status' });
+
   function planSection() {
-    const status = el('p', { className: 'message', role: 'status' }, message);
+    status.replaceChildren(message);
+    const heading = el('h2', { id: 'h-plan' }, 'Plan');
     if (present.size < ON_COURT) {
-      return el('section', { 'aria-labelledby': 'h-plan' }, el('h2', { id: 'h-plan' }, 'Plan'),
-        el('p', { className: 'note' }, `Vink minstens ${ON_COURT} aanwezige spelers aan.`), status);
+      redraw(planBox, [heading, el('p', { className: 'note' }, `Vink minstens ${ON_COURT} aanwezige spelers aan.`), status]);
+    } else if (!plan) {
+      redraw(planBox, [heading,
+        el('p', { className: 'note' }, `Kies precies ${ON_COURT} spelers voor de basisvijf om het plan te zien.`), status]);
+    } else {
+      redraw(planBox, [
+        heading,
+        el('p', { className: 'note' },
+          'Tik twee spelers aan om hun rijen te ruilen: twee van de basisvijf, of twee die er niet in staan.'),
+        status,
+        planGrid(),
+        el('div', { className: 'form-actions' },
+          el('button', { type: 'button', 'data-focus': 'replan', onclick: () => { seed = newSeed(); message = ''; replan(); render(); } }, 'Ander plan'),
+          el('button', { type: 'button', className: 'primary', 'data-focus': 'start', onclick: startMatch }, 'Start'))]);
     }
-    if (!plan) {
-      return el('section', { 'aria-labelledby': 'h-plan' }, el('h2', { id: 'h-plan' }, 'Plan'),
-        el('p', { className: 'note' }, `Kies precies ${ON_COURT} spelers voor de basisvijf om het plan te zien.`), status);
-    }
-    return el('section', { 'aria-labelledby': 'h-plan' },
-      el('h2', { id: 'h-plan' }, 'Plan'),
-      el('p', { className: 'note' },
-        'Tik twee spelers aan om hun rijen te ruilen: twee van de basisvijf, of twee die er niet in staan.'),
-      status,
-      planGrid(),
-      el('div', { className: 'form-actions' },
-        el('button', { type: 'button', onclick: () => { seed = newSeed(); message = ''; replan(); render(); } }, 'Ander plan'),
-        el('button', { type: 'button', className: 'primary', onclick: startMatch }, 'Start')));
+    return planBox;
   }
 
   // While a match is running, the Match tab still opens setup (to restart on purpose), and this leads back to it
   // (P1-2 in docs/spikes/2026-ui-review.md).
   const backToMatch = hasRunningMatch(store)
-    && el('a', { className: 'button primary back-to-match', href: '#start' }, 'Terug naar de match');
+    && el('a', { className: 'button primary back-to-match', href: '#start', 'data-focus': 'back' }, 'Terug naar de match');
 
   function render() {
     if (players.length < ON_COURT) {
-      root.replaceChildren(...[
+      redraw(root, [
         el('h1', {}, 'Match'),
         backToMatch,
         el('p', { className: 'note' }, `Voeg eerst minstens ${ON_COURT} spelers toe bij Spelers.`),
-        el('a', { className: 'button primary', href: '#spelers' }, 'Naar Spelers'),
+        el('a', { className: 'button primary', href: '#spelers', 'data-focus': 'roster' }, 'Naar Spelers'),
         showTip && installHint({ onDismiss: dismissTip, failed: tipFailed })].filter(Boolean));
       return;
     }
-    root.replaceChildren(...[
+    redraw(root, [
       el('h1', {}, 'Match'),
       backToMatch,
       showTip && installHint({ onDismiss: dismissTip, failed: tipFailed }),

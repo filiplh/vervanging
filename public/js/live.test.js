@@ -39,6 +39,27 @@ class FakeElement {
 
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
 
+  // What redraw (#203) uses: the child list, moving one node, the data-focus keys and keyboard focus.
+  get childNodes() { return this.children; }
+
+  insertBefore(node, ref) {
+    this.children = this.children.filter((c) => c !== node);
+    const at = ref == null ? this.children.length : this.children.indexOf(ref);
+    this.children.splice(at, 0, node);
+    return node;
+  }
+
+  removeChild(node) { this.children = this.children.filter((c) => c !== node); return node; }
+
+  getAttribute(key) { return this.attrs[key] ?? null; }
+
+  querySelectorAll(selector) {
+    assert.equal(selector, '[data-focus]', 'the fake DOM only knows the data-focus selector');
+    return this.all().slice(1).filter((e) => Object.hasOwn(e.attrs, 'data-focus'));
+  }
+
+  focus() { globalThis.document.activeElement = this; }
+
   get text() { return this.children.map((c) => (c instanceof FakeElement ? c.text : c.text)).join(''); }
 
   all() { return [this, ...this.children.filter((c) => c instanceof FakeElement).flatMap((c) => c.all())]; }
@@ -47,7 +68,7 @@ class FakeElement {
 }
 
 beforeEach(() => {
-  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  globalThis.document = { createElement: (tag) => new FakeElement(tag), activeElement: null };
 });
 
 const find = (root, tag, pred = () => true) => root.all().filter((e) => e.tag === tag && pred(e));
@@ -1209,4 +1230,81 @@ test('refusal: the reason comes from the engine\'s own refusals, matched whole',
   assert.equal(refusalText(ended), 'Dat kan nu niet.');
   assert.equal(refusalText(new MatchError('no change left: this is the last block')), 'Dat kan nu niet.');
   assert.equal(refusalText(new MatchError('at least 5 players must be available, really')), 'Dat kan nu niet.');
+});
+
+// ---------- keyboard focus after a redraw (#203) ----------
+
+const focused = () => globalThis.document.activeElement;
+const focusIsIn = (view) => view.all().includes(focused());
+
+test('focus: Enter on Wissel keeps focus on Wissel; Einde match moves it to Ongedaan maken, and its undo back', () => {
+  const { view } = open();
+  for (let b = 1; b < 12; b++) {
+    wisselButton(view).focus();
+    wisselButton(view).fire('click');
+    assert.equal(focused(), wisselButton(view), `after block ${b}`);
+  }
+  assert.equal(focused().text, 'Einde match', 'the same button, now Einde match');
+  wisselButton(view).fire('click');
+  assert.equal(h1(view), 'Einde match');
+  assert.equal(focused(), button(view, 'Ongedaan maken'));
+  button(view, 'Ongedaan maken').fire('click');
+  assert.match(h1(view), /^Blok 12 van 12/);
+  assert.equal(button(view, 'Ongedaan maken').disabled, true, 'one undo step: nothing more to undo');
+  assert.equal(focused(), wisselButton(view), 'so focus goes to Einde match, not the disabled button');
+});
+
+test('focus: Uit moves to the same row\'s Terug, and back; an undo that leaves nothing to undo goes to Wissel', () => {
+  const { view } = open();
+  chips(view, 'Uit')[0].focus();
+  chips(view, 'Uit')[0].fire('click');
+  assert.equal(focused(), chips(view, 'Terug')[0], 'Terug on the same row');
+  focused().fire('click');
+  assert.equal(focused(), chips(view, 'Uit')[0], 'Uit again');
+  button(view, 'Ongedaan maken').focus();
+  button(view, 'Ongedaan maken').fire('click');
+  button(view, 'Ongedaan maken').fire('click');
+  assert.equal(button(view, 'Ongedaan maken').disabled, true);
+  assert.equal(focused(), wisselButton(view), 'Wissel, not the disabled button');
+});
+
+test('focus: Uit in the last block (no Terug there) moves to the next row\'s button, never the page', () => {
+  const { view } = open();
+  for (let b = 1; b < 12; b++) wisselButton(view).fire('click');
+  const before = chips(view, 'Uit');
+  before[2].focus();
+  before[2].fire('click');
+  assert.equal(chips(view, 'Terug').length, 0);
+  assert.ok(focusIsIn(view));
+  assert.equal(focused(), chips(view, 'Uit')[2], 'the Uit of the row below');
+});
+
+test('focus: In the zone, Op de bank and Extra minuten keep focus on the control pressed', () => {
+  const { view } = open();
+  chips(view, 'In the zone')[0].focus();
+  chips(view, 'In the zone')[0].fire('click');
+  assert.equal(focused(), chips(view, 'In the zone')[0]);
+  const extra = () => find(view, 'button', (e) => e.className.includes('extra'))[0];
+  extra().focus();
+  extra().fire('click');
+  assert.equal(focused(), extra());
+  chips(view, 'Op de bank').at(-1).focus();
+  chips(view, 'Op de bank').at(-1).fire('click');
+  assert.equal(focused(), chips(view, 'Op de bank').at(-1));
+});
+
+test('status line: one element stays in the page while its text and role change', () => {
+  const { view } = open();
+  const line = messageOf(view);
+  wisselButton(view).fire('click');
+  assert.equal(messageOf(view), line);
+  assert.match(line.text, /^Wissel gedaan: blok 2\./);
+  assert.equal(line.attrs.role, 'status');
+  for (const chip of chips(view, 'Uit').slice(0, 4)) chip.fire('click');
+  chips(view, 'Uit')[0].fire('click'); // a fifth uit leaves too few players
+  assert.equal(messageOf(view), line);
+  assert.equal(line.attrs.role, 'alert');
+  for (let b = 2; b <= 12; b++) wisselButton(view).fire('click');
+  assert.equal(h1(view), 'Einde match');
+  assert.equal(messageOf(view), line, 'the end screen keeps it too');
 });

@@ -11,7 +11,7 @@ import { liveScreen } from './live.js';
 import {
   MAX_PLAYERS, normaliseRoster, checkPlayer, addPlayer, editPlayer, removePlayer, normaliseAttendance,
   initialAttendance, normaliseMatchSetup, formatSeconds, playerLabel, rosterScreen, setupScreen, isInstalled,
-  formatDuration, seasonNote, hasRunningMatch, initialStartingFive,
+  formatDuration, seasonNote, hasRunningMatch, initialStartingFive, redraw, el,
 } from './setup.js';
 
 // ---------- test doubles: in-memory localStorage and a minimal DOM (no dependency) ----------
@@ -50,9 +50,26 @@ class FakeElement {
 
   replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
 
-  querySelector() { return null; }
+  // What redraw (#203) uses: the child list, moving one node, the data-focus keys and keyboard focus.
+  get childNodes() { return this.children; }
 
-  focus() {}
+  insertBefore(node, ref) {
+    this.children = this.children.filter((c) => c !== node);
+    const at = ref == null ? this.children.length : this.children.indexOf(ref);
+    this.children.splice(at, 0, node);
+    return node;
+  }
+
+  removeChild(node) { this.children = this.children.filter((c) => c !== node); return node; }
+
+  getAttribute(key) { return this.attrs[key] ?? null; }
+
+  querySelectorAll(selector) {
+    assert.equal(selector, '[data-focus]', 'the fake DOM only knows the data-focus selector');
+    return this.all().slice(1).filter((e) => Object.hasOwn(e.attrs, 'data-focus'));
+  }
+
+  focus() { globalThis.document.activeElement = this; }
 
   get text() { return this.children.map((c) => c.text).join(''); }
 
@@ -64,7 +81,7 @@ class FakeElement {
 }
 
 beforeEach(() => {
-  globalThis.document = { createElement: (tag) => new FakeElement(tag) };
+  globalThis.document = { createElement: (tag) => new FakeElement(tag), activeElement: null };
   globalThis.window = { confirm: () => true };
 });
 
@@ -1195,4 +1212,133 @@ test('copy: the no-plan message quotes the button with Dutch quotes, and no scre
       .map((t) => t.replace(/\[[\w-]+="[^"]*"\]/g, '')).filter((t) => t.includes('"'));
     assert.deepEqual(straight, [], `${file}: no straight double quotes in a string`);
   }
+});
+
+// ---------- keyboard focus after a redraw (#203) ----------
+
+const focused = () => globalThis.document.activeElement;
+const focusIsIn = (view) => view.all().includes(focused());
+const keyOf = (node) => node?.attrs['data-focus'];
+
+test('redraw: focus goes to the redrawn copy, then the fallback, then the neighbour, never a disabled control', () => {
+  const view = new FakeElement('main');
+  const draw = (keys, { disabled = [], fallback } = {}) => redraw(view, keys.map((key) =>
+    el('button', { type: 'button', 'data-focus': key, disabled: disabled.includes(key) }, key)), fallback);
+  draw(['a', 'b', 'c', 'd']);
+  find(view, 'button')[1].focus();
+  draw(['a', 'b', 'c', 'd']);
+  assert.equal(keyOf(focused()), 'b', 'the same control');
+  assert.ok(focusIsIn(view), 'the copy in the page, not the removed button');
+  draw(['a', 'c', 'd'], { fallback: { b: 'd' } });
+  assert.equal(keyOf(focused()), 'd', 'the fallback');
+  draw(['a', 'c'], { disabled: ['c'] });
+  assert.equal(keyOf(focused()), 'a', 'the gone control\'s neighbour, past a disabled one');
+  draw(['x', 'y']);
+  assert.equal(keyOf(focused()), 'x', 'the control now at its place');
+  globalThis.document.activeElement = null;
+  draw(['x', 'y']);
+  assert.equal(focused(), null, 'focus outside the screen is left alone');
+});
+
+test('redraw: a node already in the page stays in it while the rest is redrawn', () => {
+  const view = new FakeElement('main');
+  const line = el('p', { className: 'message' });
+  redraw(view, [el('h1', {}, 'A'), line, el('p', {}, 'B')]);
+  const removed = [];
+  const removeChild = view.removeChild.bind(view);
+  view.removeChild = (node) => { removed.push(node); return removeChild(node); };
+  redraw(view, [el('h1', {}, 'C'), el('p', {}, 'D'), line, el('p', {}, 'E')]);
+  assert.ok(!removed.includes(line), 'never taken out');
+  assert.deepEqual(view.children.map((c) => c.text), ['C', 'D', '', 'E'], 'in the new order');
+});
+
+test('roster screen: after Toevoegen focus is on Voornaam, ready for the next player', () => {
+  const { store } = memoryStore();
+  const view = new FakeElement('main');
+  rosterScreen(view, { store });
+  find(view, 'input')[1].focus(); // Enter in Rugnummer
+  fillForm(view, 'Kato', '50');
+  assert.match(pageText(view), /1 van 15/);
+  assert.equal(focused(), find(view, 'input')[0], 'the new Voornaam field');
+  assert.equal(focused().attrs.name, 'name');
+});
+
+test('roster screen: removing a player moves focus to the next row, and Annuleren back to the player\'s Wijzig', () => {
+  const { store } = memoryStore();
+  store.save('roster', rosterOf(3));
+  const view = new FakeElement('main');
+  rosterScreen(view, { store });
+  button(view, 'Verwijder', 0).focus();
+  button(view, 'Verwijder', 0).fire('click');
+  assert.equal(focused(), button(view, 'Verwijder', 0), 'the next player\'s Verwijder');
+  assert.equal(keyOf(focused()), 'remove-2');
+  button(view, 'Verwijder', 1).focus();
+  button(view, 'Verwijder', 1).fire('click'); // the last row
+  assert.equal(keyOf(focused()), 'remove-2', 'the row before it');
+  button(view, 'Verwijder', 0).fire('click'); // the only one left
+  assert.ok(focusIsIn(view), 'still on the screen');
+  assert.equal(keyOf(focused()), 'submit');
+
+  fillForm(view, 'Kato', '50');
+  button(view, 'Wijzig').fire('click');
+  assert.equal(focused().attrs.name, 'name', 'editing starts in Voornaam');
+  button(view, 'Annuleren').focus();
+  button(view, 'Annuleren').fire('click');
+  assert.equal(focused(), button(view, 'Wijzig'), 'back to Wijzig');
+});
+
+test('roster screen: the message line stays in the page while its text changes', () => {
+  const { store } = memoryStore();
+  const view = new FakeElement('main');
+  rosterScreen(view, { store });
+  const line = find(view, 'p', (e) => e.className === 'message')[0];
+  fillForm(view, '', '5');
+  assert.equal(find(view, 'p', (e) => e.className === 'message')[0], line);
+  assert.match(line.text, /voornaam/);
+  assert.equal(line.attrs.role, 'alert');
+});
+
+test('setup screen: Space on an Aanwezig checkbox and a tap on Basis keep focus on that control', () => {
+  const { view } = openSetup();
+  checkboxes(view)[2].focus();
+  checkboxes(view)[2].fire('change');
+  assert.match(pageText(view), /Aanwezig: 9/);
+  assert.equal(focused(), checkboxes(view)[2], 'the same checkbox, redrawn');
+  assert.ok(focusIsIn(view));
+
+  for (let i = 0; i < 5; i++) {
+    const next = basisButtons(view).find((e) => !e.disabled && e.attrs['aria-pressed'] === 'false');
+    const index = basisButtons(view).indexOf(next);
+    next.focus();
+    next.fire('click');
+    assert.equal(focused(), basisButtons(view)[index], `Basis ${i + 1}`);
+    assert.equal(focused().attrs['aria-pressed'], 'true');
+  }
+  basisButtons(view).find((e) => e.attrs['aria-pressed'] === 'true').focus();
+  focused().fire('click');
+  assert.equal(focused().attrs['aria-pressed'], 'false', 'unticking keeps focus too');
+  assert.ok(focusIsIn(view));
+});
+
+test('setup screen: a swap keeps focus on the row tapped, and the plan\'s status line stays in the page', () => {
+  const { view } = openSetup();
+  const line = find(view, 'p', (e) => e.className === 'message' && e.attrs.role === 'status')[0];
+  pickFive(view);
+  const rowButton = (i) => rows(view)[i].children[0].children[0];
+  rowButton(5).focus();
+  rowButton(5).fire('click');
+  assert.equal(focused(), rowButton(5));
+  assert.equal(find(view, 'p', (e) => e.className === 'message' && e.attrs.role === 'status')[0], line, 'the same line');
+  assert.match(line.text, /gekozen/);
+  button(view, 'Ander plan').focus();
+  button(view, 'Ander plan').fire('click');
+  assert.equal(focused(), button(view, 'Ander plan'));
+});
+
+test('setup screen: Begrepen on the install tip moves focus to the next control, not the page', () => {
+  const { view } = openSetup({ installed: false });
+  button(view, 'Begrepen').focus();
+  button(view, 'Begrepen').fire('click');
+  assert.equal(button(view, 'Begrepen'), undefined, 'the tip is gone');
+  assert.equal(focused(), checkboxes(view)[0]);
 });
