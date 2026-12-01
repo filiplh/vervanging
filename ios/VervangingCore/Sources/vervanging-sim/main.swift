@@ -17,8 +17,9 @@
 //     The same arguments, checks and JSON as `node scripts/sim.mjs match`, byte for byte. Actions are
 //     comma-separated: wissel, undo ("wissel*11" repeats one 11 times), wissel:keep=P (in the zone: P stays on, the
 //     proposed incoming player stays off), wissel:keep=P:bench=Q (Q stays off), wissel:keep=P:extra and
-//     wissel:keep=P:extra:bench=Q (Extra minuten: P keeps the block, nothing is given back). uit=P and terug=P are
-//     read but not run yet (#99): they end the run as invalid input. Prints the final match state: block, blocks,
+//     wissel:keep=P:extra:bench=Q (Extra minuten: P keeps the block, nothing is given back), uit=P (P leaves at
+//     once; on court, a replacement comes on, the block still counts for P) and terug=P (from the next block on).
+//     Prints the final match state: block, blocks,
 //     ended, onCourt, minutes, extraSeconds and overview (every player in number order with seconds, onCourt and out).
 //   swift run --package-path ios/VervangingCore vervanging-sim history --history <file> [--json]
 //     The season totals of a team history file (decision #26), as `node scripts/sim.mjs history` prints them: matches
