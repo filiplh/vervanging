@@ -1,8 +1,11 @@
+import UIKit
+import Vision
 import XCTest
 
 /// The live screen (#102): Wissel through a whole match, the minutes at a glance and in the table, undo, a double tap
-/// that counts once, the match restored after a force-quit, long names on one line above the Wissel bar (#152), the
-/// screen kept awake only while the match runs, and the question before a new Start replaces a running match.
+/// that counts once, the match restored after a force-quit, long names on one line above the Wissel bar (#152), whole
+/// minutes and bar labels at an accessibility text size (#199), the screen kept awake only while the match runs, and
+/// the question before a new Start replaces a running match.
 ///
 /// Every test gives the app its own storage folder through `VERVANGING_STORAGE_DIR` and a fixed first seed through
 /// `VERVANGING_SEED` (both read by debug builds only). The checks wait for elements instead of reading them at once.
@@ -189,6 +192,71 @@ final class LiveUITests: XCTestCase {
                                      "\(context): \(row.identifier) \(row.label) is on one line (\(height) pt; a line is \(line) pt)")
             XCTAssertTrue(whole.contains(row.label), "\(context): \(row.label) is the whole name")
         }
+    }
+
+    // MARK: - Accessibility text sizes (#199)
+
+    @MainActor
+    func testAtAccessibilityLEveryCellShowsItsWholeMinutesAndTheBarLabelsAreWhole() throws {
+        // Accessibility L, the size #180 sets as the target, with 15 players: before #199 the minutes at a glance kept
+        // eight cells to a row and cut every minutes value to "0:…", and the Wissel bar's fixed height and width cut
+        // "Ongedaan maken" and "Einde match".
+        try plantRoster(15)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        tapWissel(expecting: "Blok 2 van 12")
+        assertWholeMinutes("block 2")
+        try assertWholeBarLabel("live.undo", "Ongedaan maken")
+        try assertWholeBarLabel("live.wissel", "Wissel")
+        save("phone-live-ax-l")
+
+        for block in 3...12 { tapWissel(expecting: "Blok \(block) van 12") }
+        assertWholeMinutes("the last block")
+        try assertWholeBarLabel("live.undo", "Ongedaan maken")
+        try assertWholeBarLabel("live.wissel", "Einde match")
+        save("phone-live-ax-l-last-block")
+    }
+
+    /// Every cell of the minutes at a glance is wide enough for its minutes at the full Accessibility L size, in the
+    /// cell's boldest font (bold callout, digits of one width), inside its 3 pt padding: shrunk to fit, they were cut.
+    @MainActor private func assertWholeMinutes(_ context: String) {
+        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityLarge)
+        let size = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize
+        let font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
+        for number in numbers {
+            let cell = overviewCell(number)
+            reveal(cell)
+            guard let value = minutes(cell) else { return XCTFail("\(context): no minutes in cell #\(number)") }
+            let needed = ceil((value as NSString).size(withAttributes: [.font: font]).width)
+            XCTAssertLessThanOrEqual(needed, cell.frame.width - 6 + 0.5,
+                                     "\(context): #\(number) \(value) needs \(needed) pt; the cell is \(cell.frame.width) pt")
+        }
+    }
+
+    /// The bar button shows its whole label: the text read from a picture of the button (Vision's text recognition) is
+    /// the label, with no … where it was cut. The button's accessibility label is always whole, so only the picture
+    /// shows a cut.
+    @MainActor private func assertWholeBarLabel(_ id: String, _ label: String) throws {
+        let button = app.buttons[id]
+        reveal(button)
+        XCTAssertEqual(button.label, label)
+        let read = try readText(button)
+        XCTAssertFalse(read.contains("…") || read.contains("..."), "\(id) is cut: \(read)")
+        let letters = { (text: String) in text.lowercased().filter(\.isLetter) }
+        XCTAssertEqual(letters(read), letters(label), "\(id) shows \"\(read)\", not \"\(label)\"")
+    }
+
+    /// The text Vision reads in a picture of the element, its lines from top to bottom joined with spaces.
+    @MainActor private func readText(_ element: XCUIElement) throws -> String {
+        let image = try XCTUnwrap(element.screenshot().image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? [])
+            .sorted { $0.boundingBox.minY > $1.boundingBox.minY }
+            .compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: " ")
     }
 
     // MARK: - A running match and a new Start
