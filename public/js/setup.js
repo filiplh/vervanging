@@ -270,8 +270,10 @@ export function rosterScreen(root, { store }) {
             el('span', { className: 'player' }, el('span', { className: 'number' }, `#${p.number}`), ' ', p.name),
             el('span', { className: 'season-total' },
               el('span', { className: 'visually-hidden' }, 'speeltijd '), `${formatDuration(season.totals[String(p.id)] ?? 0)} min`)),
-          el('button', { type: 'button', 'data-focus': `edit-${p.id}`, onclick: () => { editingId = p.id; message = ''; render(); } }, 'Wijzig'),
-          el('button', { type: 'button', className: 'danger', 'data-focus': `remove-${p.id}`, onclick: () => remove(p) }, 'Verwijder'))));
+          // Each per-player button names its player for screen readers, so a list of buttons can be told apart (#205);
+          // the visible word stays as it is.
+          el('button', { type: 'button', 'aria-label': `Wijzig ${playerLabel(p)}`, 'data-focus': `edit-${p.id}`, onclick: () => { editingId = p.id; message = ''; render(); } }, 'Wijzig'),
+          el('button', { type: 'button', className: 'danger', 'aria-label': `Verwijder ${playerLabel(p)}`, 'data-focus': `remove-${p.id}`, onclick: () => remove(p) }, 'Verwijder'))));
 
     messageLine.replaceChildren(message);
     redraw(root, [
@@ -469,6 +471,7 @@ export function setupScreen(root, { store, onStart, installed = isInstalled() })
             type: 'button',
             className: inStart ? 'toggle on' : 'toggle',
             'aria-pressed': inStart ? 'true' : 'false',
+            'aria-label': `Basis ${playerLabel(p)}`, // names the player for screen readers (#205)
             disabled: !isPresent || (!inStart && start.length >= ON_COURT),
             'data-focus': `start-${p.id}`,
             onclick: () => toggleStart(p.id),
