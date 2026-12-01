@@ -1368,3 +1368,42 @@ test('setup screen: Begrepen on the install tip moves focus to the next control,
   assert.equal(button(view, 'Begrepen'), undefined, 'the tip is gone');
   assert.equal(focused(), checkboxes(view)[0]);
 });
+
+// ---------- accessible names of the per-player buttons (#205) ----------
+
+// A button's accessible name as a screen reader gets it: its aria-label, else its text (visually hidden spans included).
+const accessibleName = (b) => b.attrs['aria-label'] ?? b.text;
+
+// No two buttons on a screen share a name, each per-player button names its player as on screen ("#4 Speler4") after
+// its visible word, and the visible word itself is unchanged (#205).
+function assertPlayerButtonNames(view, players, words) {
+  const names = find(view, 'button').map(accessibleName);
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), [], 'no two buttons share an accessible name');
+  for (const word of words) {
+    const perPlayer = find(view, 'button', (b) => b.text === word);
+    assert.equal(perPlayer.length, players.length, `one ${word} button per player, its visible text unchanged`);
+    assert.deepEqual(perPlayer.map(accessibleName).sort(), players.map((p) => `${word} ${playerLabel(p)}`).sort(),
+      `each ${word} button is named "${word} #number name"`);
+  }
+}
+
+test('roster screen: Wijzig and Verwijder name their player for screen readers; no two buttons share a name (#205)', () => {
+  const { store } = memoryStore();
+  const roster = rosterOf(10);
+  store.save('roster', roster);
+  const view = new FakeElement('main');
+  rosterScreen(view, { store });
+  assertPlayerButtonNames(view, roster.players, ['Wijzig', 'Verwijder']);
+  // In Wijzig the list stays the same, and the form's own buttons do not clash with it.
+  button(view, 'Wijzig', 3).fire('click');
+  assertPlayerButtonNames(view, roster.players, ['Wijzig', 'Verwijder']);
+});
+
+test('setup screen: each Basis button names its player for screen readers; no two buttons share a name (#205)', () => {
+  const { view } = openSetup({ players: 11 });
+  const players = rosterOf(11).players;
+  assertPlayerButtonNames(view, players, ['Basis']);
+  pickFive(view);
+  assert.equal(basisOn(view).filter(Boolean).length, 5, 'the plan is shown');
+  assertPlayerButtonNames(view, players, ['Basis']);
+});

@@ -1308,3 +1308,34 @@ test('status line: one element stays in the page while its text and role change'
   assert.equal(h1(view), 'Einde match');
   assert.equal(messageOf(view), line, 'the end screen keeps it too');
 });
+
+// ---------- accessible names of the per-player chips (#205) ----------
+
+// A button's accessible name as a screen reader gets it: its aria-label, else its text (visually hidden spans included).
+const accessibleName = (b) => b.attrs['aria-label'] ?? b.text;
+
+// No two buttons share a name, and every chip with the visible word names its player after it ("Uit #4 Speler4").
+function assertChipNames(view, word, ids) {
+  const names = find(view, 'button').map(accessibleName);
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), [], 'no two buttons share an accessible name');
+  assert.deepEqual(chips(view, word).map(accessibleName).sort(), ids.map((id) => `${word} ${playerLabel(id)}`).sort(),
+    `each ${word} chip keeps its visible word and is named "${word} #number name"`);
+}
+
+test('live screen: Uit, Terug, In the zone and Op de bank name their player; no two buttons share a name (#205)', () => {
+  const { view, setup } = open(setupOf({ n: 10 }));
+  const { grid } = setup.plan;
+  const off = grid[0].filter((p) => !grid[1].includes(p));
+  const on = grid[1].filter((p) => !grid[0].includes(p));
+  const all = setup.players.map((p) => p.id);
+  assertChipNames(view, 'Uit', all);
+  assertChipNames(view, 'In the zone', off);
+
+  chips(view, 'In the zone')[0].fire('click');
+  assertChipNames(view, 'Op de bank', on);
+
+  // A player sent out gets Terug in place of Uit.
+  rowButton(view, 10, 'Uit').fire('click');
+  assertChipNames(view, 'Terug', [10]);
+  assertChipNames(view, 'Uit', all.filter((id) => id !== 10));
+});

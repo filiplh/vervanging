@@ -294,9 +294,10 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
             court.includes(id) && el('span', { className: 'visually-hidden' }, ' (op het veld)'),
             isOut(id) && el('span', { className: 'tag' }, ' uit')),
           el('td', { className: 'min' }, formatSeconds(minutes[id])),
+          // Each chip names its player for screen readers, so a list of buttons can be told apart (#205).
           !state.ended && el('td', { className: 'act' }, isOut(id)
-            ? canTerug() && el('button', { type: 'button', className: 'chip', 'data-focus': `chip-${id}`, onclick: () => tapChip(() => terug(state, id), terugLine(id)) }, 'Terug')
-            : el('button', { type: 'button', className: 'chip', 'data-focus': `chip-${id}`, onclick: () => tapChip(() => uit(state, id), uitLine(id)) }, 'Uit'))))));
+            ? canTerug() && el('button', { type: 'button', className: 'chip', 'aria-label': `Terug ${label(id)}`, 'data-focus': `chip-${id}`, onclick: () => tapChip(() => terug(state, id), terugLine(id)) }, 'Terug')
+            : el('button', { type: 'button', className: 'chip', 'aria-label': `Uit ${label(id)}`, 'data-focus': `chip-${id}`, onclick: () => tapChip(() => uit(state, id), uitLine(id)) }, 'Uit'))))));
   }
 
   // Every player's minutes at a glance (decision #27): a dense grid of small cells in jersey order, number above
@@ -351,13 +352,13 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
           el('div', {}, el('h3', {}, 'Eruit'), change.off.length
             ? nameList(change.off, 'off', (id) => !isOut(id) && el('button', {
               type: 'button', className: 'chip', 'aria-pressed': zone && zone.keep === id ? 'true' : 'false',
-              'data-focus': `zone-${id}`, onclick: () => toggleZone(id), lang: 'en',
+              'aria-label': `In the zone ${label(id)}`, 'data-focus': `zone-${id}`, onclick: () => toggleZone(id), lang: 'en',
             }, 'In the zone'))
             : el('p', { className: 'note' }, 'Niemand')),
           el('div', {}, el('h3', {}, 'Erin'), change.on.length
             ? nameList(change.on, 'on', (id) => zone && el('button', {
               type: 'button', className: 'chip', 'aria-pressed': zone.bench === id ? 'true' : 'false',
-              'data-focus': `bench-${id}`, onclick: () => chooseBench(id),
+              'aria-label': `Op de bank ${label(id)}`, 'data-focus': `bench-${id}`, onclick: () => chooseBench(id),
             }, 'Op de bank'))
             : el('p', { className: 'note' }, 'Niemand'))),
         zone && el('div', { className: 'zone-note' },
