@@ -125,4 +125,27 @@ struct SpelersModelTests {
         #expect(!reloaded.saveEditing(name: "Lotje", number: "7"))
         #expect(reloaded.editMessage == "Rugnummer 7 is al van Gwenny.")
     }
+
+    @Test func keepingYourNumberStillClashesWithTheExactSameText() throws {
+        // A damaged roster with two players on exactly "7": as in the web app, keeping it is refused.
+        let json = #"{"version":1,"nextId":3,"players":[{"id":1,"name":"Gwen","number":"7"},"#
+            + #"{"id":2,"name":"Lotte","number":"7"}]}"#
+        try Data(json.utf8).write(to: store.fileURL)
+        let model = SpelersModel(store: store, history: HistoryStore(directory: directory))
+        model.startEditing(model.roster.players[1])
+        #expect(!model.saveEditing(name: "Lotte", number: "7"))
+        #expect(model.editMessage == "Rugnummer 7 is al van Gwen.")
+    }
+
+    /// Every pair of valid numbers ("0" to "99", with and without a leading zero) gives what the web app's
+    /// `sameNumber` (#213) gives: equal as typed, or the same value and not zero.
+    @Test func theRuleMatchesTheWebAppForEveryPair() {
+        let all = (0...99).map(String.init) + (0...9).map { "0\($0)" }
+        for a in all {
+            for b in all {
+                let web = a == b || (Int(a)! == Int(b)! && Int(a)! != 0)
+                #expect(RosterStore.sameJerseyNumber(a, b) == web, "\(a) vs \(b)")
+            }
+        }
+    }
 }

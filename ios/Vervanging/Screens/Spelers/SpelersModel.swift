@@ -104,10 +104,11 @@ final class SpelersModel {
         if name.isEmpty { return String(localized: "Vul een voornaam in.") }
         if name.count > maxName { return String(localized: "Een voornaam heeft hoogstens \(maxName) tekens.") }
         if !RosterStore.isJerseyNumber(number) { return String(localized: "Vul een rugnummer van 0 tot 99 in.") }
-        // A player may keep the number already stored, even when an older roster holds both "7" and "07" (#214).
-        let keepsOwnNumber = roster.players.contains { $0.id == editingId && $0.number == number }
-        if !keepsOwnNumber, let taken = roster.players.first(where: {
-            $0.id != editingId && RosterStore.sameJerseyNumber($0.number, number)
+        // A player may keep the number already stored, even when an older roster holds both "7" and "07" (#214); then
+        // only the exact same text clashes, as in the web app's `checkPlayer` (#213).
+        let unchanged = roster.players.contains { $0.id == editingId && $0.number == number }
+        if let taken = roster.players.first(where: {
+            $0.id != editingId && (unchanged ? $0.number == number : RosterStore.sameJerseyNumber($0.number, number))
         }) {
             return String(localized: "Rugnummer \(number) is al van \(taken.name).")
         }
