@@ -31,13 +31,22 @@ export function byNumber(a, b) {
   return Number(a.number) - Number(b.number) || a.number.length - b.number.length || a.name.localeCompare(b.name, 'nl');
 }
 
+// Two shirt numbers are the same when they are equal as typed, or when one is the other with a leading zero
+// (7 = 07). 0 and 00 stay two numbers (FIBA allows both; owner's decision of 2026-12-01, #213).
+export function sameNumber(a, b) {
+  return a === b || (Number(a) === Number(b) && Number(a) !== 0);
+}
+
 // A Dutch error message for the entry, or null when it can be saved. `editingId` is the player being edited.
 export function checkPlayer(roster, { name, number }, editingId = null) {
   if (editingId == null && roster.players.length >= MAX_PLAYERS) return `Maximaal ${MAX_PLAYERS} spelers.`;
   if (!name) return 'Vul een voornaam in.';
   if (name.length > MAX_NAME) return `Een voornaam heeft hoogstens ${MAX_NAME} tekens.`;
   if (!/^\d{1,2}$/.test(number)) return 'Vul een rugnummer van 0 tot 99 in.';
-  const taken = roster.players.find((p) => p.number === number && p.id !== editingId);
+  // A roster stored before #213 may hold both 7 and 07: editing one of them without changing its number stays allowed.
+  const unchanged = editingId != null && roster.players.some((p) => p.id === editingId && p.number === number);
+  const clashes = unchanged ? (a, b) => a === b : sameNumber;
+  const taken = roster.players.find((p) => clashes(p.number, number) && p.id !== editingId);
   if (taken) return `Rugnummer ${number} is al van ${taken.name}.`;
   return null;
 }
