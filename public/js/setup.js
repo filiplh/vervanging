@@ -158,14 +158,18 @@ export function el(tag, props = {}, ...children) {
 // focus to the page (#203, WCAG 2.4.3). So each control a keyboard can reach carries a `data-focus` key, the same on
 // its redrawn copy, and `redraw` puts focus back on that copy. When the copy is gone or disabled, focus goes to
 // `fallback[key]`, else to the keyed control now at the old one's place in the page order (the next one, or the
-// last one before it), so it lands on a neighbour, never on the page itself.
+// last one before it), so it lands on a neighbour, never on the page itself. `screen` names the screen drawing (one
+// object per screen opened): a new screen in the same root (Start opens the live screen) carries no focus over.
 //
 // A node in `nodes` that is already in `root` (the status line, made once per screen) stays in the page instead of
 // being taken out and put back, so a screen reader sees its text change and reads it out (⚠ not tried with VoiceOver).
-export function redraw(root, nodes, fallback = {}) {
+const screens = new WeakMap();
+
+export function redraw(root, nodes, { screen = null, fallback = {} } = {}) {
+  const sameScreen = screens.has(root) && screens.get(root) === screen;
+  screens.set(root, screen);
   const active = globalThis.document?.activeElement;
-  const before = focusables(root);
-  const index = before.indexOf(active);
+  const index = sameScreen ? focusables(root).indexOf(active) : -1;
   const key = index >= 0 ? active.getAttribute('data-focus') : null;
 
   const keep = new Set(nodes);
@@ -197,6 +201,7 @@ export function rosterScreen(root, { store }) {
   const season = seasonSummary(normaliseHistory(store.load('history')));
   let editingId = null;
   let message = '';
+  const screen = {};
   // One status line for the screen, kept in the page so a screen reader reads out each new message (#203).
   const messageLine = el('p', { className: 'message', role: 'alert' });
 
@@ -275,7 +280,7 @@ export function rosterScreen(root, { store }) {
       messageLine,
       ...(roster.players.length > 0 ? [el('p', { className: 'note season-note' }, seasonNote(season.matches))] : []),
       list,
-    ], fallback);
+    ], { screen, fallback });
     if (editing || nameDraft != null) focusOn(root, 'name');
   }
 
@@ -309,6 +314,7 @@ export function installHint({ onDismiss, failed = false } = {}) {
 }
 
 export function setupScreen(root, { store, onStart, installed = isInstalled() }) {
+  const screen = {};
   const roster = normaliseRoster(store.load('roster'));
   const players = roster.players.slice().sort(byNumber);
   const byId = new Map(players.map((p) => [p.id, p]));
@@ -570,7 +576,7 @@ export function setupScreen(root, { store, onStart, installed = isInstalled() })
         backToMatch,
         el('p', { className: 'note' }, `Voeg eerst minstens ${ON_COURT} spelers toe bij Spelers.`),
         el('a', { className: 'button primary', href: '#spelers', 'data-focus': 'roster' }, 'Naar Spelers'),
-        showTip && installHint({ onDismiss: dismissTip, failed: tipFailed })].filter(Boolean));
+        showTip && installHint({ onDismiss: dismissTip, failed: tipFailed })].filter(Boolean), { screen });
       return;
     }
     redraw(root, [
@@ -582,7 +588,7 @@ export function setupScreen(root, { store, onStart, installed = isInstalled() })
       historySection(),
       opponentSection(),
       planSection(),
-    ].filter(Boolean));
+    ].filter(Boolean), { screen });
   }
 
   replan(); // a remembered basisvijf of five shows its plan at once; Start still needs a plan, as before

@@ -1222,8 +1222,8 @@ const keyOf = (node) => node?.attrs['data-focus'];
 
 test('redraw: focus goes to the redrawn copy, then the fallback, then the neighbour, never a disabled control', () => {
   const view = new FakeElement('main');
-  const draw = (keys, { disabled = [], fallback } = {}) => redraw(view, keys.map((key) =>
-    el('button', { type: 'button', 'data-focus': key, disabled: disabled.includes(key) }, key)), fallback);
+  const draw = (keys, { disabled = [], fallback, screen } = {}) => redraw(view, keys.map((key) =>
+    el('button', { type: 'button', 'data-focus': key, disabled: disabled.includes(key) }, key)), { fallback, screen });
   draw(['a', 'b', 'c', 'd']);
   find(view, 'button')[1].focus();
   draw(['a', 'b', 'c', 'd']);
@@ -1238,6 +1238,32 @@ test('redraw: focus goes to the redrawn copy, then the fallback, then the neighb
   globalThis.document.activeElement = null;
   draw(['x', 'y']);
   assert.equal(focused(), null, 'focus outside the screen is left alone');
+});
+
+test('redraw: a new screen in the same root carries no focus over', () => {
+  const view = new FakeElement('main');
+  const setup = {};
+  redraw(view, [el('button', { type: 'button', 'data-focus': 'start' }, 'Start')], { screen: setup });
+  find(view, 'button')[0].focus();
+  const startButton = focused();
+  redraw(view, [el('button', { type: 'button', 'data-focus': 'start' }, 'Start')], { screen: setup });
+  assert.notEqual(focused(), startButton, 'the same screen keeps focus on the redrawn copy');
+  const copy = focused();
+  redraw(view, [el('button', { type: 'button', 'data-focus': 'start' }, 'Wissel')], { screen: {} });
+  assert.equal(focused(), copy, 'a new screen leaves focus alone (the browser drops it with the removed button)');
+});
+
+test('setup screen: Start opens the live screen without moving focus into it', () => {
+  const env = openSetup();
+  pickFive(env.view);
+  const startButton = button(env.view, 'Start');
+  const { view, store } = env; // the live screen opens in the same root, as app.js does
+  startButton.focus();
+  startButton.fire('click');
+  assert.equal(env.started.length, 1);
+  liveScreen(view, { store, keepAwake: () => {} });
+  assert.match(find(view, 'h1')[0].text, /^Blok 1 van 12/);
+  assert.equal(focused(), startButton, 'focus not moved into the live screen (a browser drops it to the page)');
 });
 
 test('redraw: a node already in the page stays in it while the rest is redrawn', () => {

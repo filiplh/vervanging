@@ -172,6 +172,7 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
   let lastChipAt = -Infinity; // the same for the last Uit or Terug tap that counted, on any row (#190)
   let extraToggle = null; // the Extra minuten toggle and the sticky Wissel bar as last drawn, for showExtraToggle
   let actionsBar = null;
+  const screen = {}; // this screen, for redraw
 
   // Applies one engine action, saves the new state and redraws; an action the engine refuses shows its reason.
   // A successful action writes its confirmation line (#50), made by `confirm` from the state before and after; a
@@ -393,7 +394,7 @@ export function liveScreen(root, { store, keepAwake = keepScreenAwake, now = Dat
     keepAwake(!state.ended);
     // Einde match leaves the end screen, where Ongedaan maken is the nearest control; an undo that leaves nothing more
     // to undo moves to Wissel (#203).
-    redraw(root, (state.ended ? ended() : playing()).filter(Boolean), { wissel: 'undo', undo: 'wissel' });
+    redraw(root, (state.ended ? ended() : playing()).filter(Boolean), { screen, fallback: { wissel: 'undo', undo: 'wissel' } });
   }
 
   render();
