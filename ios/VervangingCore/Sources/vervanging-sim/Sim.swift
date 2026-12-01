@@ -17,15 +17,30 @@ struct Outcome: Equatable {
 
 let usage = "usage: vervanging-sim random|plan|match|history|check-examples (see the comment at the top of main.swift)"
 
+/// The options each sim.mjs command takes, in the order sim.mjs lists them in its message (`OPTIONS` there, #206).
+/// `random` checks its own options, so it is not here.
+private let planOptions = ["players", "start", "schedule", "seed", "swap", "history", "use-history", "json"]
+let commandOptions: [String: [String]] = [
+    "plan": planOptions,
+    "match": planOptions.dropLast() + ["actions", "json"],
+    "history": ["history", "json"],
+]
+
 /// Like `parse` in scripts/sim.mjs: the command, then `--key value` pairs; `--json` and `--use-history` take no value.
-/// A later value for the same key wins, as in the JS object.
+/// A later value for the same key wins, as in the JS object. For plan, match and history, an option the command does
+/// not take is invalid input, checked before whether it needs a value, as in sim.mjs.
 func parse(_ argv: [String]) throws -> (command: String, opts: [String: String]) {
     guard let command = argv.first else { throw UsageError(usage) }
+    let allowed = commandOptions[command]
     var opts: [String: String] = [:]
     var rest = argv.dropFirst()
     while let arg = rest.popFirst() {
         guard arg.hasPrefix("--") else { throw UsageError("unexpected argument \"\(arg)\"") }
         let key = String(arg.dropFirst(2))
+        if let allowed, !allowed.contains(key) {
+            throw UsageError("unknown option --\(key) for \(command): use "
+                + allowed.map { "--\($0)" }.joined(separator: ", "))
+        }
         if key == "json" || key == "use-history" {
             opts[key] = "true"
             continue

@@ -19,6 +19,8 @@ struct LiveScreen: View {
     @State private var layout = WideLayout.Kind.phone
     /// The width the two columns of the wide layout share, with their gap.
     @State private var wideWidth: CGFloat = 0
+    /// The text size: from the first accessibility size on, the Wissel bar stacks its buttons (#199).
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         #if DEBUG
@@ -346,50 +348,76 @@ struct LiveScreen: View {
         }
     }
 
-    /// Ongedaan maken and Wissel (or Nieuwe match after the end), always the same height.
+    /// Ongedaan maken and Wissel (or Nieuwe match after the end), always the same height. At the accessibility text
+    /// sizes (#199) the two buttons sit one above the other, each the page's width, and their labels wrap and grow with
+    /// the text instead of being cut: Ongedaan maken on top, Wissel under the thumb. ⚠ Arrangement chosen by the agent.
     private var actions: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 12) {
-                Button(action: model.undo) {
-                    Text("Ongedaan maken")
-                        .font(.callout.weight(.medium))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxHeight: .infinity)
+            if typeSize.isAccessibilitySize {
+                undoButton
+                mainButton
+            } else {
+                HStack(spacing: 12) {
+                    undoButton.frame(width: 120)
+                    mainButton
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.roundedRectangle(radius: 20))
-                .disabled(!model.canUndo)
-                .accessibilityIdentifier("live.undo")
-                .frame(width: 120)
-
-                if model.isRunning {
-                    Button(action: model.tapWissel) {
-                        Text(model.wisselLabel)
-                            .font(.title2.bold())
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .controlSize(.extraLarge)
-                    .accessibilityIdentifier("live.wissel")
-                } else {
-                    Button(action: onNewMatch) {
-                        Text("Nieuwe match")
-                            .font(.title3.bold())
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .controlSize(.extraLarge)
-                    .accessibilityIdentifier("live.newMatch")
-                }
+                .frame(height: 58)
             }
-            .frame(height: 58)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.actions")
+    }
+
+    private var undoButton: some View {
+        Button(action: model.undo) {
+            barLabel(Text("Ongedaan maken").font(.callout.weight(.medium)), lines: 2, scale: 0.8)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.roundedRectangle(radius: 20))
+        .disabled(!model.canUndo)
+        .accessibilityIdentifier("live.undo")
+    }
+
+    @ViewBuilder
+    private var mainButton: some View {
+        if model.isRunning {
+            Button(action: model.tapWissel) {
+                barLabel(Text(model.wisselLabel).font(.title2.bold()), fill: true)
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.extraLarge)
+            .accessibilityIdentifier("live.wissel")
+        } else {
+            Button(action: onNewMatch) {
+                barLabel(Text("Nieuwe match").font(.title3.bold()), fill: true)
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.extraLarge)
+            .accessibilityIdentifier("live.newMatch")
+        }
+    }
+
+    /// A bar button's label. At the usual text sizes it fills the bar's fixed height (and its width when `fill` is set),
+    /// in at most `lines` lines, shrunk down to `scale` before it is cut. At the accessibility text sizes it takes the
+    /// page's width and as many lines as the text needs, at full size (#199).
+    @ViewBuilder
+    private func barLabel(_ text: Text, lines: Int? = nil, scale: CGFloat = 1, fill: Bool = false) -> some View {
+        if typeSize.isAccessibilitySize {
+            text
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+        } else if fill {
+            text.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            text
+                .multilineTextAlignment(.center)
+                .lineLimit(lines)
+                .minimumScaleFactor(scale)
+                .frame(maxHeight: .infinity)
+        }
     }
 }
 
@@ -459,7 +487,7 @@ private struct PlayerName: View {
 
 /// Every player's minutes at a glance (decision #27): small cells in jersey order, six or eight to a row, the number
 /// above the minutes, players on court filled, so all of them fit on a phone without scrolling. The full table is
-/// below.
+/// below. At the accessibility text sizes each cell is wide enough for its whole minutes, so fewer fit to a row (#199).
 private struct MinutesOverview: View {
     let rows: [MinutesRow]
     /// How many cells to a row; by default six (as on the web) up to twelve players and eight for 13 to 15, so the grid
@@ -467,8 +495,16 @@ private struct MinutesOverview: View {
     /// (#77). The wide layout sets six upright and eight turned, so the cells keep their full text size.
     var perRow: Int?
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// At the accessibility text sizes the narrowest a cell may be: room for "40:00" in the cell's bold callout plus its
+    /// padding, growing with the callout text (#199). `LiveUITests` measures the minutes against the cells.
+    @ScaledMetric(relativeTo: .callout) private var accessibleCellWidth: CGFloat = 52
+
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 4), count: perRow ?? (rows.count > 12 ? 8 : 6))
+        if typeSize.isAccessibilitySize {
+            return [GridItem(.adaptive(minimum: accessibleCellWidth), spacing: 4)]
+        }
+        return Array(repeating: GridItem(.flexible(), spacing: 4), count: perRow ?? (rows.count > 12 ? 8 : 6))
     }
 
     var body: some View {

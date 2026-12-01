@@ -7,7 +7,7 @@
 //     player numbers); --use-history gives the uneven extra places to the players with the fewest seconds in it and
 //     lets players behind catch up by one block (decision #28); seconds earned through Extra minuten are not counted.
 //   node scripts/sim.mjs match --players <n> --start <a,b,c,d,e> --schedule <equal|five> [--seed <n>] [--swap <a,b>]
-//                              [--actions <action,...>] [--json]
+//                              [--history <file> [--use-history]] [--actions <action,...>] [--json]
 //     Actions are comma-separated: wissel, undo ("wissel*11" repeats one 11 times), wissel:keep=P (in the zone:
 //     P stays on, the proposed incoming player stays off), wissel:keep=P:bench=Q (Q stays off), wissel:keep=P:extra
 //     and wissel:keep=P:extra:bench=Q (Extra minuten: P keeps the block, nothing is given back), uit=P (P leaves at
@@ -17,6 +17,9 @@
 //   node scripts/sim.mjs history --history <file> [--json]
 //     Prints the season totals of a team history file (decision #26, the Spelers screen): matches (the number of
 //     saved matches) and totals (seconds per player id over all of them; a player in no match is left out).
+// --players is at most 20 (MAX_PLAYERS below). The app stops at 15; the shared examples go up to 17 to probe the
+// planner's limits, and 20 still runs in seconds. From about 300 the planner overflows the stack (#206).
+// An option a command does not list above is invalid input, so a typo such as --sede is not ignored.
 // Prints one JSON object on stdout. Invalid input: exit status 2, one line on stderr, nothing on stdout.
 import { makePlan, swapPlayers, planStats, PlanError, SCHEDULES } from '../public/js/planner.js';
 import { startMatch, applyAction, onCourt, minutesSoFar, extraSeconds, minutesOverview, MatchError } from '../public/js/match.js';
@@ -25,13 +28,28 @@ import { readFileSync } from 'node:fs';
 
 class UsageError extends Error {}
 
+const MAX_PLAYERS = 20;
+
+// The options each command takes, as in the header. An unknown command is reported after parsing, as before.
+const PLAN_OPTIONS = ['players', 'start', 'schedule', 'seed', 'swap', 'history', 'use-history', 'json'];
+const OPTIONS = {
+  plan: PLAN_OPTIONS,
+  match: [...PLAN_OPTIONS.slice(0, -1), 'actions', 'json'],
+  history: ['history', 'json'],
+};
+
 function parse(argv) {
   const [command, ...rest] = argv;
+  // Own properties only, like SCHEDULES below: "constructor" is on every object but is no command.
+  const allowed = Object.hasOwn(OPTIONS, command ?? '') ? OPTIONS[command] : null;
   const opts = {};
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (!arg.startsWith('--')) throw new UsageError(`unexpected argument "${arg}"`);
     const key = arg.slice(2);
+    if (allowed && !allowed.includes(key)) {
+      throw new UsageError(`unknown option --${key} for ${command}: use ${allowed.map((o) => `--${o}`).join(', ')}`);
+    }
     if (key === 'json' || key === 'use-history') { opts[key] = true; continue; }
     const value = rest[i + 1];
     if (value === undefined || value.startsWith('--')) throw new UsageError(`--${key} needs a value`);
@@ -71,6 +89,7 @@ function planFrom(opts) {
   if (opts.players === undefined) throw new UsageError('--players is required');
   if (opts.start === undefined) throw new UsageError('--start is required');
   const count = positiveInt(opts.players, 'players');
+  if (count > MAX_PLAYERS) throw new UsageError(`--players must be ${MAX_PLAYERS} or fewer`);
   const players = Array.from({ length: count }, (_, i) => i + 1);
   const start = numberList(opts.start, 'start');
   const seed = opts.seed === undefined ? 1 : positiveInt(opts.seed, 'seed');

@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 /// The match setup screen (#101): attendance and basisvijf, the schema, the history switch, the plan grid with swaps,
@@ -204,6 +205,141 @@ final class SetupUITests: XCTestCase {
         openSetupTab()
         reveal(app.switches["setup.useHistory"])
         XCTAssertEqual(app.switches["setup.useHistory"].value as? String, "1")
+    }
+
+    // MARK: - Large text (#200)
+
+    /// At Accessibility L (the size phase 6 aims at, #180) every attendance row shows its whole short name, every plan
+    /// row its name and its minutes on one line, and the Start bar stays a bar. The rows are one accessibility element
+    /// each, so the test reads what they show from their screenshots with the system's text recognition.
+    @MainActor
+    func testAtAccessibilityLargeEveryRowShowsItsNameAndTheMinutesOnOneLine() throws {
+        try plantRoster(15)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        openSetup()
+        try checkAttendanceRows(nameLength: nil)
+        checkStartBarHeight()
+
+        pickBasisvijfCarefully(["4", "7", "8", "10", "11"])
+        scrollToPlan()
+        let labels = gridRows().map(\.label)
+        XCTAssertEqual(labels.count, 15)
+        for label in labels {
+            let gridRow = row(label)
+            reveal(gridRow)
+            let shown = try recognizedLines(gridRow)
+            let expected = try XCTUnwrap(minutes(gridRow), label)
+            XCTAssertTrue(shown.contains { $0.filter { !$0.isWhitespace }.contains(expected) },
+                          "\(label): the minutes \(expected) on one line, recognized \(shown)")
+            XCTAssertTrue(shown.contains { folded($0).contains(folded(name(label))) },
+                          "\(label): the name is shown, recognized \(shown)")
+        }
+    }
+
+    /// At the largest text size each attendance row still shows the start of its name, and the Basis buttons can be
+    /// tapped clear of the Start bar, so the plan appears.
+    @MainActor
+    func testAtTheLargestTextSizeTheRowsShowTheirNamesAndBasisCanBeTapped() throws {
+        try plantRoster(15)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        openSetup()
+        try checkAttendanceRows(nameLength: 2)
+        checkStartBarHeight()
+        pickBasisvijfCarefully(["4", "7", "8", "10", "11"])
+        scrollToPlan()
+        XCTAssertEqual(gridRows().count, 15, "the plan is shown")
+    }
+
+    /// Taps each Basis button until it shows it is in the basisvijf: with rows this tall the list can still be gliding
+    /// after `reveal`'s last swipe, and a tap then only stops it.
+    @MainActor private func pickBasisvijfCarefully(_ numbers: [String]) {
+        for number in numbers {
+            let button = basis(number)
+            for _ in 0..<3 where !(button.exists && button.isSelected) {
+                tapReveal(button)
+                let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: button)
+                _ = XCTWaiter().wait(for: [selected], timeout: 2)
+            }
+            XCTAssertTrue(button.isSelected, "#\(number) in the basisvijf")
+        }
+    }
+
+    /// Scrolls down until the plan's rows are there: at these sizes the grid is taller than the screen, which `reveal`
+    /// cannot judge.
+    @MainActor private func scrollToPlan() {
+        let planRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.row.'")).firstMatch
+        for _ in 0..<40 where !planRow.exists { app.swipeUp() }
+    }
+
+    /// Every attendance row, scrolled clear of the Start bar, shows its name: the whole name, or its first
+    /// `nameLength` letters.
+    @MainActor private func checkAttendanceRows(nameLength: Int?) throws {
+        for (index, number) in numbers.enumerated().sorted(by: { Int($0.element)! < Int($1.element)! }) {
+            let row = present(number)
+            reveal(row)
+            let name = names[index]
+            let start = nameLength.map { String(name.prefix($0)) } ?? name
+            let shown = try recognizedLines(row)
+            XCTAssertTrue(shown.contains { folded($0).contains(folded(start)) }, "#\(number) shows \(start), recognized \(shown)")
+        }
+        XCTAssertEqual(countsText(), "Aanwezig: 15 · Basisvijf: 0 van 5", "reading the rows tapped none of them")
+    }
+
+    /// The Start bar keeps to a bar's height, so it never covers a large part of the rows (#200).
+    /// ⚠ The limit, an eighth of the screen, is the agent's choice.
+    @MainActor private func checkStartBarHeight() {
+        let bar = app.descendants(matching: .any)["setup.actions"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let screen = app.windows.firstMatch.frame.height
+        XCTAssertLessThan(bar.frame.height, screen / 8, "the Start bar is \(bar.frame.height) pt of \(screen) pt")
+    }
+
+    /// The lines of text the system recognizes in a screenshot of the element. Vision's synchronous request, so the
+    /// test stays synchronous: an async test that fails with `continueAfterFailure` off hangs in its tear-down.
+    @MainActor private func recognizedLines(_ element: XCUIElement) throws -> [String] {
+        clearOfTheEdges(element)
+        let shot = element.screenshot()
+        let image = try XCTUnwrap(shot.image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        if lines.isEmpty {
+            let attachment = XCTAttachment(screenshot: shot)
+            attachment.name = "\(element.identifier) at \(element.frame), no text recognized"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        return lines
+    }
+
+    /// `reveal` can stop with a row right under the navigation bar or right above the Start bar, where the scroll edges
+    /// blur it: drags the list a little, slowly and without a fling, until the row is clear of both.
+    @MainActor private func clearOfTheEdges(_ element: XCUIElement) {
+        let window = app.windows.firstMatch
+        let bar = app.descendants(matching: .any)["setup.actions"]
+        for _ in 0..<3 {
+            let top = app.navigationBars["Match"].frame.maxY + 24
+            let bottom = (bar.exists ? bar.frame.minY : window.frame.maxY) - 24
+            let frame = element.frame
+            let shift: CGFloat
+            if frame.minY < top {
+                shift = top - frame.minY + 40
+            } else if frame.maxY > bottom {
+                shift = bottom - frame.maxY - 40
+            } else {
+                return
+            }
+            // In the list's left margin, beside the rows: a drag that starts on a row can count as a tap on it.
+            let start = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 8, dy: window.frame.midY))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: shift)), withVelocity: .slow,
+                        thenHoldForDuration: 0.3)
+        }
+    }
+
+    private func folded(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
     // MARK: - Helpers

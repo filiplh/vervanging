@@ -1,6 +1,8 @@
-// Command-line runner over the rules package, the Swift twin of scripts/sim.mjs (grown by later tickets), so the
+// Command-line runner over the rules package, the Swift twin of scripts/sim.mjs, so the
 // Swift rules can be checked from outside without a simulator. It follows sim.mjs's conventions: one JSON object or
-// plain lines on stdout; invalid input: exit status 2, one line on stderr, nothing on stdout.
+// plain lines on stdout; invalid input: exit status 2, one line on stderr, nothing on stdout. As in sim.mjs, --players is
+// at most 20 (maxPlayers in PlanCommand.swift), and an option a command does not take is invalid input, so a typo such as --sede
+// is not ignored.
 //   swift run --package-path ios/VervangingCore vervanging-sim random [--seed <n>] [--count <n>]
 //     Prints the first <count> values (default 1) of the planner's seeded generator for <seed> (default 1, as in
 //     sim.mjs), one per line, in the form JavaScript prints them. Like seededRandom, a seed of 0 counts as 1.
@@ -17,8 +19,9 @@
 //     The same arguments, checks and JSON as `node scripts/sim.mjs match`, byte for byte. Actions are
 //     comma-separated: wissel, undo ("wissel*11" repeats one 11 times), wissel:keep=P (in the zone: P stays on, the
 //     proposed incoming player stays off), wissel:keep=P:bench=Q (Q stays off), wissel:keep=P:extra and
-//     wissel:keep=P:extra:bench=Q (Extra minuten: P keeps the block, nothing is given back). uit=P and terug=P are
-//     read but not run yet (#99): they end the run as invalid input. Prints the final match state: block, blocks,
+//     wissel:keep=P:extra:bench=Q (Extra minuten: P keeps the block, nothing is given back), uit=P (P leaves at
+//     once; on court, a replacement comes on, the block still counts for P) and terug=P (from the next block on).
+//     Prints the final match state: block, blocks,
 //     ended, onCourt, minutes, extraSeconds and overview (every player in number order with seconds, onCourt and out).
 //   swift run --package-path ios/VervangingCore vervanging-sim history --history <file> [--json]
 //     The season totals of a team history file (decision #26), as `node scripts/sim.mjs history` prints them: matches
