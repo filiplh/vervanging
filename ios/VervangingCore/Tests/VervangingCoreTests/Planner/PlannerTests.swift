@@ -134,8 +134,10 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         return (targets, random)
     }
 
+    // The node counts dropped with the bounds of #187 (on the changes to come and on how the match can end): 1,007
+    // and 1,091 nodes for 13 players, 286 and 466 to prove none for 14 and 15. The plans found are the same.
     @Test func completeFillFindsTheThirteenPlayerPlansTheQuickOneMissesAndProvesNoneForFourteenAndFifteen() {
-        for (extraPriority, nodes) in [([6], 1007), ([1], 1091)] {
+        for (extraPriority, nodes) in [([6], 22), ([1], 18)] {
             let start = fiveMinuteTargets(13, extraPriority)
             let targets = start.targets
             var random = start.random
@@ -154,7 +156,7 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
                 #expect(stats.subsPerChange == [3, 3, 3, 3, 3, 3, 3])
             }
         }
-        for (n, nodes) in [(14, 286), (15, 466)] {
+        for (n, nodes) in [(14, 1), (15, 1)] {
             let (targets, _) = fiveMinuteTargets(n, [])
             #expect(Planner.completeFill(prefix: [[1, 2, 3, 4, 5]], players: range(n), targets: targets, blocks: 8,
                                          maxSit: 3, maxStint: 3)
@@ -167,6 +169,8 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
     // uit=10, uit=4; at the last uit, the match replans from these five blocks. With a budget of 50,000 nodes the
     // complete search with the strict walls used to run out (it needed 57,800 nodes) and the stint wall was dropped
     // without a proof. The bound on what each player can still reach proves it at once; only then is it dropped.
+    // Since #187 the cap of 2 goes without the stint wall before the cap of 3, and its complete search finds a plan
+    // there.
     @Test func completeFillProvesTheReviewsLiveReplanImpossibleSoTheStintWallDropsWithAProof() throws {
         let prefix = [[1, 2, 3, 4, 5], [1, 2, 3, 5, 8], [2, 3, 7, 8, 10], [2, 6, 7, 8, 10], [2, 6, 7, 9, 11]]
         let available = [1, 2, 3, 5, 6, 7, 8, 9, 11]
@@ -177,8 +181,9 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         var random = SeededRandom(seed: 5)
         let result = try Planner.searchGrid(prefix: prefix, players: range(11), available: available,
                                             targets: targets, blocks: 12, blockSeconds: 200, random: &random)
-        #expect(result?.level == 3, "the quick search without the stint wall")
+        #expect(result?.level == 1, "the complete search at the cap of 2 without the stint wall")
         #expect(result?.sitLimitRelaxed == false)
+        #expect(Planner.maxSubsFrom(result?.grid ?? [], fromChange: prefix.count - 1) <= 2)
     }
 
     // The contract when the complete search runs out of nodes: nothing is known, and searchGrid still drops the limit
@@ -193,11 +198,86 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         var again = random
         let tight = try Planner.searchGrid(prefix: [[1, 2, 3, 4, 5]], players: range(13), targets: targets, blocks: 8,
                                            blockSeconds: 300, random: &random, completeBudget: 10)
-        #expect(tight?.level == 5)
+        #expect(tight?.level == 6)
         #expect(tight?.sitLimitRelaxed == true, "a plan that keeps the sit limit exists, but this budget cannot find it")
         let usual = try Planner.searchGrid(prefix: [[1, 2, 3, 4, 5]], players: range(13), targets: targets, blocks: 8,
                                            blockSeconds: 300, random: &again)
         #expect(usual?.sitLimitRelaxed == false, "the default budget finds it")
+    }
+
+    // #187: decision 21 allows a 3rd sub only where 2 cannot keep every sit at 15:00. With 11 players in the equal
+    // schedule, start 2,4,6,8,10 and seed 1, the quick search at the cap of 2 found no plan, so the planner took a 3rd
+    // sub at the last two changes; the complete search at the cap of 2 finds a plan with 2 subs at every change (and
+    // it even keeps the stint limit).
+    @Test func aPlanWithTwoSubsAtEveryChangeIsFoundWhenOneExists() throws {
+        let plan = try plan(11, start: [2, 4, 6, 8, 10], seed: 1)
+        let stats = Planner.planStats(plan)
+        #expect(stats.subsPerChange == Array(repeating: 2, count: 11))
+        #expect(stats.longestBenchSeconds <= 900)
+        #expect(plan.sitLimitRelaxed == false)
+        // The quick search at the cap of 2 misses it; the complete search at the cap of 2 finds it (level 1).
+        var random = SeededRandom(seed: 1)
+        let targets = Planner.blockTargets(range(11), totalPlaces: 60, random: &random)
+        let found = try Planner.searchGrid(prefix: [[2, 4, 6, 8, 10]], players: range(11), targets: targets, blocks: 12,
+                                           blockSeconds: 200, random: &random)
+        #expect(found?.level == 1)
+        #expect(found?.grid == plan.grid)
+    }
+
+    // #187 (b): the stint limit is no reason for a 3rd sub. 13 players, equal, start 2,4,6,8,10, seed 2: a plan with
+    // 2 subs at every change exists only with a stint over 10:00, and it is taken rather than a plan with 3 subs.
+    @Test func aTwoSubPlanWithAStintOverTenMinutesIsTakenRatherThanAThreeSubPlan() throws {
+        let plan = try plan(13, start: [2, 4, 6, 8, 10], seed: 2)
+        let stats = Planner.planStats(plan)
+        #expect(stats.subsPerChange == Array(repeating: 2, count: 11))
+        #expect(stats.longestStintSeconds > 600, "a stint over 10:00")
+        #expect(stats.longestBenchSeconds <= 900)
+        #expect(plan.sitLimitRelaxed == false)
+    }
+
+    // #187 (a): before the cap of 3, the complete search at the cap of 2 within the sit limit must find no plan. With
+    // 13 players in the equal schedule it proves that for start 1-5 and seed 1 (in 1 node), and finds the plan for
+    // seed 4.
+    @Test func theCapOfThreeComesOnlyAfterTheCompleteSearchProvesNoTwoSubPlanKeepsTheSitLimit() throws {
+        func fill(_ seed: Int) -> (targets: [Int: Int], random: SeededRandom) {
+            var random = SeededRandom(seed: seed)
+            return (Planner.blockTargets(range(13), totalPlaces: 60, random: &random), random)
+        }
+        var proof = fill(1)
+        #expect(Planner.completeFill(prefix: [[1, 2, 3, 4, 5]], players: range(13), targets: proof.targets, blocks: 12,
+                                     maxSit: 4, maxStint: 12, maxSubs: 2)
+            == CompleteFillResult(outcome: .impossible, grid: nil, nodes: 1))
+        let plan = try Planner.searchGrid(prefix: [[1, 2, 3, 4, 5]], players: range(13), targets: proof.targets,
+                                          blocks: 12, blockSeconds: 200, random: &proof.random)
+        #expect(plan?.level == 2, "the quick search at the cap of 3 with the stint limit")
+        #expect(Planner.maxSubsFrom(plan?.grid ?? []) == 3)
+        var found = fill(4)
+        #expect(Planner.completeFill(prefix: [[1, 2, 3, 4, 5]], players: range(13), targets: found.targets, blocks: 12,
+                                     maxSit: 4, maxStint: 12, maxSubs: 2).outcome == .found)
+        let twoSubs = try Planner.searchGrid(prefix: [[1, 2, 3, 4, 5]], players: range(13), targets: found.targets,
+                                             blocks: 12, blockSeconds: 200, random: &found.random)
+        #expect(Planner.maxSubsFrom(twoSubs?.grid ?? []) == 2)
+    }
+
+    // The catch-up contract (#41, #187): with maxLevel, searchGrid only uses the levels that keep every limit of that
+    // level. The cap of 2 without the stint limit (level 1) is looser in the stint than level 2 (the cap of 3 with the
+    // stint limit), so catch-up for a plain plan at level 2 never drops the stint limit to stay at 2 subs.
+    @Test func searchGridWithMaxLevelLeavesOutTheLevelsThatAreLooserInAnyLimit() throws {
+        func search(_ maxLevel: Int) throws -> GridSearchResult? {
+            var random = SeededRandom(seed: 1)
+            let targets = Planner.blockTargets(range(11), totalPlaces: 60, random: &random)
+            return try Planner.searchGrid(prefix: [[2, 4, 6, 8, 10]], players: range(11), targets: targets, blocks: 12,
+                                          blockSeconds: 200, random: &random, maxLevel: maxLevel)
+        }
+        #expect(try search(1)?.level == 1)
+        let kept = try search(2)
+        #expect(kept?.level == 2, "level 1 is left out")
+        #expect(Planner.maxSubsFrom(kept?.grid ?? []) == 3)
+        let stats = Planner.planStats(Plan(schedule: "equal", blocks: 12, blockSeconds: 200, blocksPerQuarter: 3,
+                                           players: range(11), start: [2, 4, 6, 8, 10], grid: kept?.grid ?? [],
+                                           sitLimitRelaxed: false))
+        #expect(stats.longestStintSeconds <= 600)
+        #expect(try search(0) == nil, "level 0 finds no plan")
     }
 
     @Test func evenTargetsGivesThePlacesLeftToTheFewestBlocksFirstNothingToPlayersWhoAreOut() throws {

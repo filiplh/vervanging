@@ -1,6 +1,6 @@
 import Foundation
 
-/// What `searchGrid` gives: the grid, whether the 15:00 sit limit had to go, and the level that found it (0 to 5).
+/// What `searchGrid` gives: the grid, whether the 15:00 sit limit had to go, and the level that found it (0 to 6).
 public struct GridSearchResult: Equatable, Sendable {
     public var grid: [[Int]]
     public var sitLimitRelaxed: Bool
@@ -129,30 +129,118 @@ extension Planner {
         // Complete search: the states from which no plan can be completed. Blocks fill one by one, so the players'
         // states are enough without the grid itself; their order does not count. The JS keys the same states.
         var failed = Set<[Int]>()
+        func playerCode(_ i: Int) -> Int {
+            ((((target[i] - played[i] + 64) * 128 + sit[i]) * 128 + stint[i]) * 2 + (avail[i] ? 1 : 0)) * 2
+                + (target[i] > 0 ? 1 : 0)
+        }
         func stateKey() -> [Int] {
-            var codes = (0..<n).map { i in
-                ((((target[i] - played[i] + 64) * 128 + sit[i]) * 128 + stint[i]) * 2 + (avail[i] ? 1 : 0)) * 2
-                    + (target[i] > 0 ? 1 : 0)
-            }
+            var codes = (0..<n).map(playerCode)
             codes.sort()
             return [grid.count] + codes
         }
-        // Complete search: can one player still play exactly `need` of the `left` blocks to come, from a sit `s` or
-        // stint `t` of that many blocks, without a sit over maxSit or a stint over maxStint? Remembered per state.
-        var reachable: [Int: Bool] = [:]
-        func canFinish(_ need: Int, _ left: Int, _ s: Int, _ t: Int) -> Bool {
-            if need < 0 || need > left { return false }
-            if left == 0 { return true }
-            let key = ((need * 64 + left) * 64 + s) * 64 + t
+        // Complete search (#187): when the bench holds at least maxSubs * maxSit players who may play, a sit that
+        // starts in a change of this search with at least maxSit blocks still to come lasts exactly maxSit blocks.
+        // Proof: every player on the bench then must come on within maxSit changes (sitting out the rest would be a
+        // sit over maxSit); the others on the bench, at least maxSubs * maxSit - maxSubs of them, have sat 2 blocks
+        // or more, so they must all come on within maxSit - 1 changes, which take at most maxSubs * (maxSit - 1)
+        // players: no place is left for a player who has just gone off before change maxSit, and they may not wait
+        // longer. The JS has the same rule.
+        let rigid = (available ?? players).count - onCourt >= maxSubs * maxSit
+        // Complete search: the ways one player can still play exactly `need` of the `left` blocks to come, from a sit
+        // `s` or stint `t` of that many blocks, without a sit over maxSit or a stint over maxStint. `forced`: the sit
+        // they are in must last exactly maxSit blocks (see `rigid`). The result is a bit mask of the lengths their
+        // last sit can have at the end of the match (bit 0: they play the last block); 0 when they cannot.
+        // Remembered per state.
+        var reachable: [Int: Int] = [:]
+        func endings(_ need: Int, _ left: Int, _ s: Int, _ t: Int, _ forced: Bool) -> Int {
+            if need < 0 || need > left { return 0 }
+            if left == 0 { return need == 0 ? 1 << s : 0 }
+            let key = (((need * 64 + left) * 64 + s) * 64 + t) * 2 + (forced ? 1 : 0)
             if let known = reachable[key] { return known }
-            let ok = (t < maxStint && canFinish(need - 1, left - 1, 0, t + 1))
-                || (s < maxSit && canFinish(need, left - 1, s + 1, 0))
-            reachable[key] = ok
-            return ok
+            var mask = 0
+            // Playing next ends the sit they are in, in the block just placed (blocks - 1 - left).
+            let sitMustBeFull = forced || (rigid && s > 0 && blocks - 1 - left >= prefix.count + maxSit - 1)
+            if t < maxStint && !(sitMustBeFull && s < maxSit) {
+                mask |= endings(need - 1, left - 1, 0, t + 1, false)
+            }
+            if s < maxSit {
+                mask |= endings(need, left - 1, s + 1, 0, s == 0 ? rigid && left - 1 >= maxSit : forced)
+            }
+            reachable[key] = mask
+            return mask
+        }
+        // Whether a player's sit so far must last exactly maxSit blocks: it started in this search, with at least
+        // maxSit blocks to come after the block it started in.
+        func forcedSit(_ i: Int, _ left: Int) -> Bool {
+            rigid && sit[i] > 0 && sit[i] <= grid.count - prefix.count && left + sit[i] - 1 >= maxSit
+        }
+
+        // Complete search (#187): can the `left` changes to come, each bringing on at most maxSubs players, bring on
+        // everyone who must come on? A lower bound on the players brought on in changes 1...j, which must stay within
+        // maxSubs * j for every j:
+        // - every player on the bench who may play and still needs blocks comes on by their deadline: before their
+        //   sit passes maxSit, and early enough to play what they need;
+        // - every available player who goes off in change c <= j - maxSit must come on again by change
+        //   c + maxSit <= j, since sitting out the rest of the match from there would be a sit over maxSit; each such
+        //   return is another entry. At least as many players go off in changes 1...i as come on, minus the players
+        //   who may not play and are still on court (they leave in change 1 and never come back);
+        // - at least as many players go off in changes 1...i as must: a player who may not play or needs no more
+        //   blocks in change 1, a player whose stint would pass maxStint, a player who has played all their blocks.
+        // It only leaves out states with no plan, so the complete search still finds the first plan in its order.
+        func enoughChanges(_ left: Int) -> Bool {
+            var mustIn = [Int](repeating: 0, count: left + 2)
+            var mustOut = [Int](repeating: 0, count: left + 2)
+            let current = grid[grid.count - 1]
+            var gone = 0
+            for i in 0..<n {
+                let need = target[i] - played[i]
+                if current.contains(players[i]) {
+                    if !avail[i] {
+                        gone += 1
+                        mustOut[1] += 1
+                        continue
+                    }
+                    let by = min(need + 1, maxStint - stint[i] + 1)
+                    if by <= left { mustOut[by] += 1 }
+                } else if avail[i] && need > 0 {
+                    mustIn[min(maxSit - sit[i] + 1, left - need + 1)] += 1
+                }
+            }
+            var least = [0]
+            var ins = 0
+            var outs = 0
+            for j in stride(from: 1, through: left, by: 1) {
+                ins += mustIn[j]
+                outs += mustOut[j]
+                let back = j > maxSit ? max(0, least[j - maxSit] - gone) : 0
+                least.append(max(outs, ins + back))
+                if least[j] > maxSubs * j { return false }
+            }
+            return true
+        }
+
+        // Complete search (#187): a player whose last sit is t blocks long goes off for the last time in the change
+        // before block `blocks - t`, and one with a last sit of 0 is among the onCourt players of the last block. A
+        // change takes off at most maxSubs players, so for every run of last-sit lengths a...b, the players who can
+        // only end with one of them must fit: maxSubs per length, plus onCourt when the run holds 0. `masks` holds
+        // the endings of the players who play again or are on court now; the others went off for the last time
+        // before this block.
+        func enoughEndings(_ masks: [Int], _ left: Int) -> Bool {
+            let top = min(left, maxSit)
+            for a in 0...top {
+                for b in a...top {
+                    let run = (1 << (b + 1)) - (1 << a)
+                    var count = 0
+                    for mask in masks where mask & ~run == 0 { count += 1 }
+                    if count > maxSubs * (b - max(a, 1) + 1) + (a == 0 ? onCourt : 0) { return false }
+                }
+            }
+            return true
         }
 
         // left = blocks still to fill after the one just placed
         func feasible(_ left: Int) -> Bool {
+            var last: [Int] = [] // complete search: the endings of the players who go off for the last time later
             for i in 0..<n {
                 let need = target[i] - played[i]
                 if need < 0 || need > left { return false }
@@ -161,9 +249,13 @@ extension Planner {
                 if stint[i] > maxStint { return false }
                 // a player who is done sits out the rest of the match: that tail counts as a sit too
                 if need == 0 && avail[i] && sit[i] + left > maxSit { return false }
-                if complete && avail[i] && target[i] > 0 && !canFinish(need, left, sit[i], stint[i]) { return false }
+                if complete && avail[i] && target[i] > 0 {
+                    let mask = endings(need, left, sit[i], stint[i], forcedSit(i, left))
+                    if mask == 0 { return false }
+                    if need > 0 || sit[i] == 0 { last.append(mask) }
+                }
             }
-            return true
+            return !complete || (enoughChanges(left) && enoughEndings(last, left))
         }
 
         func step() -> Bool {
@@ -213,9 +305,20 @@ extension Planner {
                 }
                 // Candidate c pairs outPicks[c / inPicks.count] with inPicks[c % inPicks.count], in the JS order.
                 if complete {
-                    // Every candidate, best score first; ties keep the JS order, as its stable sort does.
-                    let all = (0..<(outPicks.count * inPicks.count)).map { c in
-                        (c: c, score: inSums[c % inPicks.count] - outSums[c / inPicks.count])
+                    // #187: a line-up that swaps players for others with the same state, in the same places, leads to
+                    // the same state and the same score as the first such line-up, which comes before it; so it can
+                    // only fail as that one did, and is left out, as in the JS. That first one pairs the first pick
+                    // with its states on each side. This changes neither the plan found nor the node count.
+                    func firsts(_ picks: [[Int]], _ forced: Int) -> [Bool] {
+                        var seen = Set<[Int]>()
+                        return picks.map { seen.insert($0.dropFirst(forced).map(playerCode)).inserted }
+                    }
+                    let outFirst = firsts(outPicks, mustOut.count)
+                    let inFirst = firsts(inPicks, mustIn.count)
+                    // Every candidate left, best score first; ties keep the JS order, as its stable sort does.
+                    let all = (0..<(outPicks.count * inPicks.count)).compactMap { c in
+                        outFirst[c / inPicks.count] && inFirst[c % inPicks.count]
+                            ? (c: c, score: inSums[c % inPicks.count] - outSums[c / inPicks.count]) : nil
                     }
                     for (c, _) in all.sorted(by: { $0.score > $1.score || ($0.score == $1.score && $0.c < $1.c) }) {
                         let outs = outPicks[c / inPicks.count]
@@ -273,17 +376,20 @@ extension Planner {
         return (found ? grid : nil, nodes, !found && nodes > budget)
     }
 
-    /// Tries a cap of 2 subs with the strict limits, then a cap of 3, then drops the stint limit, then the sit limit
-    /// (never the cap of 3; plan assumption A3). Before it drops a limit it runs the complete search with that limit
-    /// (`completeFill`, #169): the quick search alone gave up 15:00 sits for 13 players in the 5-minute schedule,
-    /// where plans exist. The limit is dropped when that search is `impossible` (a proof) or `exhausted` (its budget
-    /// of `completeBudget` nodes ran out). Exhausted drops the limit without a proof, so that a plan and a live change
-    /// never fail for want of time; ⚠ no case tried up to 15 players exhausts the default budget (see #169's PR),
-    /// but that is a measurement, not a proof for every input. The complete level for a limit comes right after the
-    /// quick one and draws nothing from `random`, so a plan found before it stays the same. `level` in the result
-    /// says how far it went (0 to 5). With `maxLevel`, it goes no further than that level and gives nil when no plan
-    /// is found up to it, the last level included (#41); without `maxLevel`, it throws PlanError when no level finds
-    /// a plan. The quick levels draw from the same `random`.
+    /// Tries a cap of 2 subs with the strict limits, then the cap of 2 without the stint limit, then a cap of 3 with
+    /// the strict limits, then drops the stint limit, then the sit limit (never the cap of 3; plan assumption A3).
+    /// Before it drops a limit, or goes from the cap of 2 to the cap of 3 (#187), it runs the complete search
+    /// (`completeFill`, #169): with that limit, or at the cap of 2 within the sit limit. The quick search alone gave
+    /// up 15:00 sits for 13 players in the 5-minute schedule, and took a 3rd sub for 11 players in the equal schedule,
+    /// where plans without it exist. It moves on when that search is `impossible` (a proof) or `exhausted` (its
+    /// budget of `completeBudget` nodes ran out). Exhausted moves on without a proof, so that a plan and a live change
+    /// never fail for want of time; ⚠ no case tried up to 16 players exhausts the default budget (see #169's and
+    /// #187's PRs), but that is a measurement, not a proof for every input. The complete levels draw nothing from
+    /// `random`, so every quick level draws what it drew before them. `level` in the result says how far it went (0
+    /// to 6). With `maxLevel`, it goes no further than that level, leaves out the levels before it that are looser in
+    /// any limit (the cap of 2 without the stint limit is looser than the cap of 3 with it), and gives nil when no
+    /// plan is found up to it, the last level included (#41); without `maxLevel`, it throws PlanError when no level
+    /// finds a plan. The quick levels draw from the same `random`.
     public static func searchGrid(prefix: [[Int]], players: [Int], available: [Int]? = nil, targets: [Int: Int],
                                   blocks: Int, blockSeconds: Int, random: inout SeededRandom,
                                   maxLevel: Int? = nil,
@@ -292,18 +398,28 @@ extension Planner {
         let sitBlocks = maxSitSeconds / blockSeconds
         let stintBlocks = max(1, maxStintSeconds / blockSeconds)
         let stint = max(stintBlocks, 3)
-        // A cap of 2 first: 3 subs only where 2 cannot keep the limits (decision #21).
+        // A cap of 2 first: 3 subs only where 2 cannot keep the 15:00 sit limit (decision #21, #187). The cap of 2
+        // tries the stint limit first (the quick search), then the complete search without it, so a 3rd sub is never
+        // taken to keep a stint short, and the cap of 3 comes only after that search found no plan within the sit
+        // limit. A quick search without the stint limit would add nothing there: the complete search finds a plan
+        // whenever one exists.
         let levels: [(maxSubs: Int, maxSit: Int, maxStint: Int, budget: Int, sitLimitRelaxed: Bool,
                       complete: Bool)] = [
             (2, sitBlocks, stint, twoSubBudget, false, false),
+            (2, sitBlocks, blocks, completeBudget, false, true),
             (3, sitBlocks, stint, nodeBudget, false, false),
             (3, sitBlocks, stint, completeBudget, false, true),
             (3, sitBlocks, blocks, nodeBudget, false, false),
             (3, sitBlocks, blocks, completeBudget, false, true),
             (3, blocks, blocks, nodeBudget, true, false),
         ]
+        let keep = maxLevel.map { levels[$0] }
         for (index, level) in levels.enumerated() {
             if let maxLevel, index > maxLevel { return nil }
+            // With maxLevel, a level that is looser than that level in any limit is left out.
+            if let keep, level.maxSubs > keep.maxSubs || level.maxSit > keep.maxSit || level.maxStint > keep.maxStint {
+                continue
+            }
             let grid = level.complete
                 ? completeFill(prefix: prefix, players: players, available: available, targets: targets,
                                blocks: blocks, maxSit: level.maxSit, maxStint: level.maxStint,

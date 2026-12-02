@@ -123,28 +123,102 @@ function search({ prefix, players, available, targets, blocks, maxSit, maxStint,
   let nodes = 0;
   const failed = new Set(); // complete search: the states (stateKey) from which no plan can be completed
   // Blocks fill one by one, so a player's state is enough without the grid itself; the order of players does not count.
-  const stateKey = () => grid.length + ':' + players
-    .map((p) => ((((targets[p] - played[p] + 64) * 128 + sit[p]) * 128 + stint[p]) * 2 + (avail.has(p) ? 1 : 0)) * 2
-      + (targets[p] > 0 ? 1 : 0))
-    .sort((a, b) => a - b).join(',');
-  // Complete search: can one player still play exactly `need` of the `left` blocks to come, from a sit or stint of
-  // that many blocks, without a sit over maxSit or a stint over maxStint? Remembered per state.
+  const playerCode = (p) => ((((targets[p] - played[p] + 64) * 128 + sit[p]) * 128 + stint[p]) * 2
+    + (avail.has(p) ? 1 : 0)) * 2 + (targets[p] > 0 ? 1 : 0);
+  const stateKey = () => grid.length + ':' + players.map(playerCode).sort((a, b) => a - b).join(',');
+  // Complete search (#187): when the bench holds at least maxSubs * maxSit players who may play, a sit that starts in
+  // a change of this search with at least maxSit blocks still to come lasts exactly maxSit blocks. Proof: every
+  // player on the bench then must come on within maxSit changes (sitting out the rest would be a sit over maxSit);
+  // the others on the bench, at least maxSubs * maxSit - maxSubs of them, have sat 2 blocks or more, so they must all
+  // come on within maxSit - 1 changes, which take at most maxSubs * (maxSit - 1) players: no place is left for a
+  // player who has just gone off before change maxSit, and they may not wait longer.
+  const rigid = available.length - ON_COURT >= maxSubs * maxSit;
+  // Complete search: the ways one player can still play exactly `need` of the `left` blocks to come, from a sit or
+  // stint of that many blocks, without a sit over maxSit or a stint over maxStint. `forced`: the sit they are in must
+  // last exactly maxSit blocks (see `rigid`). The result is a bit mask of the lengths their last sit can have at the
+  // end of the match (bit 0: they play the last block); 0 when they cannot. Remembered per state.
   const reachable = new Map();
-  const canFinish = (need, left, s, t) => {
-    if (need < 0 || need > left) return false;
-    if (left === 0) return true;
-    const key = ((need * 64 + left) * 64 + s) * 64 + t;
-    let ok = reachable.get(key);
-    if (ok === undefined) {
-      ok = (t < maxStint && canFinish(need - 1, left - 1, 0, t + 1))
-        || (s < maxSit && canFinish(need, left - 1, s + 1, 0));
-      reachable.set(key, ok);
+  const endings = (need, left, s, t, forced) => {
+    if (need < 0 || need > left) return 0;
+    if (left === 0) return need === 0 ? 2 ** s : 0;
+    const key = (((need * 64 + left) * 64 + s) * 64 + t) * 2 + (forced ? 1 : 0);
+    let mask = reachable.get(key);
+    if (mask === undefined) {
+      mask = 0;
+      // Playing next ends the sit they are in, in the block just placed (blocks - 1 - left).
+      const sitMustBeFull = forced || (rigid && s > 0 && blocks - 1 - left >= prefix.length + maxSit - 1);
+      if (t < maxStint && !(sitMustBeFull && s < maxSit)) mask |= endings(need - 1, left - 1, 0, t + 1, false);
+      if (s < maxSit) mask |= endings(need, left - 1, s + 1, 0, s === 0 ? rigid && left - 1 >= maxSit : forced);
+      reachable.set(key, mask);
     }
-    return ok;
+    return mask;
+  };
+  // Whether a player's sit so far must last exactly maxSit blocks: it started in this search, with at least maxSit
+  // blocks to come after the block it started in.
+  const forcedSit = (p, left) => rigid && sit[p] > 0 && sit[p] <= grid.length - prefix.length
+    && left + sit[p] - 1 >= maxSit;
+
+  // Complete search (#187): can the `left` changes to come, each bringing on at most maxSubs players, bring on
+  // everyone who must come on? A lower bound on the players brought on in changes 1..j, which must stay within
+  // maxSubs * j for every j:
+  // - every player on the bench who may play and still needs blocks comes on by their deadline: before their sit
+  //   passes maxSit, and early enough to play what they need;
+  // - every available player who goes off in change c <= j - maxSit must come on again by change c + maxSit <= j,
+  //   since sitting out the rest of the match from there would be a sit over maxSit; each such return is another
+  //   entry. At least as many players go off in changes 1..i as come on, minus the players who may not play and are
+  //   still on court (they leave in change 1 and never come back);
+  // - at least as many players go off in changes 1..i as must: a player who may not play or needs no more blocks
+  //   in change 1, a player whose stint would pass maxStint, a player who has played all their blocks.
+  // It only leaves out states with no plan, so the complete search still finds the first plan in its order.
+  const enoughChanges = (left) => {
+    const mustIn = new Array(left + 2).fill(0);
+    const mustOut = new Array(left + 2).fill(0);
+    const current = grid[grid.length - 1];
+    let gone = 0;
+    for (const p of players) {
+      const need = targets[p] - played[p];
+      if (current.includes(p)) {
+        if (!avail.has(p)) { gone += 1; mustOut[1] += 1; continue; }
+        const by = Math.min(need + 1, maxStint - stint[p] + 1);
+        if (by <= left) mustOut[by] += 1;
+      } else if (avail.has(p) && need > 0) {
+        mustIn[Math.min(maxSit - sit[p] + 1, left - need + 1)] += 1;
+      }
+    }
+    const least = [0];
+    let ins = 0;
+    let outs = 0;
+    for (let j = 1; j <= left; j++) {
+      ins += mustIn[j];
+      outs += mustOut[j];
+      const back = j > maxSit ? Math.max(0, least[j - maxSit] - gone) : 0;
+      least.push(Math.max(outs, ins + back));
+      if (least[j] > maxSubs * j) return false;
+    }
+    return true;
+  };
+
+  // Complete search (#187): a player whose last sit is t blocks long goes off for the last time in the change before
+  // block `blocks - t`, and one with a last sit of 0 is among the ON_COURT players of the last block. A change takes
+  // off at most maxSubs players, so for every run of last-sit lengths a..b, the players who can only end with one of
+  // them must fit: maxSubs per length, plus ON_COURT when the run holds 0. `masks` holds the endings of the players
+  // who play again or are on court now; the others went off for the last time before this block.
+  const enoughEndings = (masks, left) => {
+    const top = Math.min(left, maxSit);
+    for (let a = 0; a <= top; a++) {
+      for (let b = a; b <= top; b++) {
+        const run = (2 ** (b + 1)) - (2 ** a);
+        let count = 0;
+        for (const mask of masks) if ((mask & ~run) === 0) count += 1;
+        if (count > maxSubs * (b - Math.max(a, 1) + 1) + (a === 0 ? ON_COURT : 0)) return false;
+      }
+    }
+    return true;
   };
 
   const feasible = (left) => {
     // left = blocks still to fill after the one just placed
+    const last = complete ? [] : null; // the endings of the players who go off for the last time in a change to come
     for (const p of players) {
       const need = targets[p] - played[p];
       if (need < 0 || need > left) return false;
@@ -153,9 +227,13 @@ function search({ prefix, players, available, targets, blocks, maxSit, maxStint,
       if (stint[p] > maxStint) return false;
       // a player who is done sits out the rest of the match: that tail counts as a sit too
       if (need === 0 && avail.has(p) && sit[p] + left > maxSit) return false;
-      if (complete && avail.has(p) && targets[p] > 0 && !canFinish(need, left, sit[p], stint[p])) return false;
+      if (complete && avail.has(p) && targets[p] > 0) {
+        const mask = endings(need, left, sit[p], stint[p], forcedSit(p, left));
+        if (mask === 0) return false;
+        if (need > 0 || sit[p] === 0) last.push(mask);
+      }
     }
-    return true;
+    return !complete || (enoughChanges(left) && enoughEndings(last, left));
   };
 
   const step = () => {
@@ -178,12 +256,22 @@ function search({ prefix, players, available, targets, blocks, maxSit, maxStint,
     const freeIn = bench.filter((p) => !mustIn.includes(p)).sort((a, b) => urgency(b) - urgency(a));
     if (mustOut.length > maxSubs || mustIn.length > maxSubs) return false;
     const candidates = [];
+    // Complete search (#187): a line-up that swaps players for others with the same state, in the same places, leads
+    // to the same state and the same score as the first such line-up, which comes before it; so it can only fail as
+    // that one did, and is left out. This changes neither the plan found nor the node count, only the time.
+    const code = complete ? Object.fromEntries(players.map((p) => [p, playerCode(p)])) : null;
+    const seen = complete ? new Set() : null;
     for (const k of [2, 1, 3, 0]) {
       if (k > maxSubs || k < mustOut.length || k < mustIn.length) continue;
       const perK = [];
       for (const outsExtra of combinations(freeOut, k - mustOut.length)) {
         const outs = mustOut.concat(outsExtra);
         for (const insExtra of combinations(freeIn, k - mustIn.length)) {
+          if (complete) {
+            const sig = k + ':' + outsExtra.map((p) => code[p]).join(',') + '/' + insExtra.map((p) => code[p]).join(',');
+            if (seen.has(sig)) continue;
+            seen.add(sig);
+          }
           const ins = mustIn.concat(insExtra);
           const next = current.filter((p) => !outs.includes(p)).concat(ins);
           const score = ins.reduce((s, p) => s + urgency(p), 0) - outs.reduce((s, p) => s + urgency(p), 0);
@@ -216,31 +304,41 @@ function search({ prefix, players, available, targets, blocks, maxSit, maxStint,
   return { grid: found ? grid : null, nodes, exhausted: !found && nodes > budget };
 }
 
-// Tries a cap of 2 subs with the strict limits, then a cap of 3, then drops the stint limit, then the sit limit
-// (never the cap of 3; plan assumption A3). Before it drops a limit it runs the complete search with that limit
-// (completeFill, #169): the quick search alone gave up 15:00 sits for 13 players in the 5-minute schedule, where plans
-// exist. The limit is dropped when that search is 'impossible' (a proof) or 'exhausted' (its budget of
-// `completeBudget` nodes ran out). Exhausted drops the limit without a proof, so that a plan and a live change never
-// fail for want of time; ⚠ no case we tried up to 15 players exhausts the default budget (see #169's PR), but that
-// is a measurement, not a proof for every input. The complete level for a limit comes right after the quick one and
-// draws nothing from `random`, so a plan found before it stays the same. `level` in the result says how far it went
-// (0 to 5). With `maxLevel`, it goes no further than that level and gives null when no plan is found up to it, the
-// last level included (#41); without `maxLevel`, it throws PlanError when no level finds a plan.
+// Tries a cap of 2 subs with the strict limits, then the cap of 2 without the stint limit, then a cap of 3 with the
+// strict limits, then drops the stint limit, then the sit limit (never the cap of 3; plan assumption A3). Before it
+// drops a limit, or goes from the cap of 2 to the cap of 3 (#187), it runs the complete search (completeFill, #169):
+// with that limit, or at the cap of 2 within the sit limit. The quick search alone gave up 15:00 sits for 13 players
+// in the 5-minute schedule, and took a 3rd sub for 11 players in the equal schedule, where plans without it exist. It
+// moves on when that search is 'impossible' (a proof) or 'exhausted' (its budget of `completeBudget` nodes ran out).
+// Exhausted moves on without a proof, so that a plan and a live change never fail for want of time; ⚠ no case we
+// tried up to 16 players exhausts the default budget (see #169's and #187's PRs), but that is a measurement, not a
+// proof for every input. The complete levels draw nothing from `random`, so every quick level draws what it drew
+// before them. `level` in the result says how far it went (0 to 6). With `maxLevel`, it goes no further than that
+// level, leaves out the levels before it that are looser in any limit (the cap of 2 without the stint limit is looser
+// than the cap of 3 with it), and gives null when no plan is found up to it, the last level included (#41); without
+// `maxLevel`, it throws PlanError when no level finds a plan.
 export function searchGrid({ prefix, players, available, targets, blocks, blockSeconds, random, maxLevel = null, completeBudget = COMPLETE_BUDGET }) {
   const sitBlocks = Math.floor(MAX_SIT_SECONDS / blockSeconds);
   const stintBlocks = Math.max(1, Math.floor(MAX_STINT_SECONDS / blockSeconds));
   const stint = Math.max(stintBlocks, 3);
-  // A cap of 2 first: 3 subs only where 2 cannot keep the limits (decision #21).
+  // A cap of 2 first: 3 subs only where 2 cannot keep the 15:00 sit limit (decision #21, #187). The cap of 2 tries
+  // the stint limit first (the quick search), then the complete search without it, so a 3rd sub is never taken to
+  // keep a stint short, and the cap of 3 comes only after that search found no plan within the sit limit. A quick
+  // search without the stint limit would add nothing there: the complete search finds a plan whenever one exists.
   const levels = [
     { maxSubs: 2, maxSit: sitBlocks, maxStint: stint, budget: TWO_SUB_BUDGET, sitLimitRelaxed: false },
+    { maxSubs: 2, maxSit: sitBlocks, maxStint: blocks, budget: completeBudget, sitLimitRelaxed: false, complete: true },
     { maxSubs: 3, maxSit: sitBlocks, maxStint: stint, budget: NODE_BUDGET, sitLimitRelaxed: false },
     { maxSubs: 3, maxSit: sitBlocks, maxStint: stint, budget: completeBudget, sitLimitRelaxed: false, complete: true },
     { maxSubs: 3, maxSit: sitBlocks, maxStint: blocks, budget: NODE_BUDGET, sitLimitRelaxed: false },
     { maxSubs: 3, maxSit: sitBlocks, maxStint: blocks, budget: completeBudget, sitLimitRelaxed: false, complete: true },
     { maxSubs: 3, maxSit: blocks, maxStint: blocks, budget: NODE_BUDGET, sitLimitRelaxed: true },
   ];
+  const keep = maxLevel === null ? null : levels[maxLevel];
   for (const [index, level] of levels.entries()) {
-    if (maxLevel !== null && index > maxLevel) return null;
+    if (keep && index > maxLevel) return null;
+    // With maxLevel, a level that is looser than that level in any limit is left out.
+    if (keep && (level.maxSubs > keep.maxSubs || level.maxSit > keep.maxSit || level.maxStint > keep.maxStint)) continue;
     const { complete, sitLimitRelaxed, ...limits } = level;
     const grid = complete
       ? completeFill({ prefix, players, available, targets, blocks, ...limits }).grid
@@ -254,8 +352,8 @@ export function searchGrid({ prefix, players, available, targets, blocks, blockS
 // `moves` (optional, from the history's catch-up, decision #28): [to, from] pairs of present players, most important
 // first; each moves one block from `from` to `to`, and a player is in at most one pair. The plan takes as many moves
 // from the front as still plan within the limits the plain plan (without moves) keeps: the cap of 2 or 3 subs, the
-// stint limit and the 15:00 sit limit (#21), so catch-up never relaxes a limit the plain plan keeps; when none fit,
-// it is the plain plan.
+// stint limit and the 15:00 sit limit (#21, #187), so catch-up never relaxes a limit the plain plan keeps; when none
+// fit, it is the plain plan.
 export function makePlan({ players, start, schedule = 'equal', seed = 1, extraPriority = [], moves = [] }) {
   const { blocks, blockSeconds, blocksPerQuarter } = scheduleOf(schedule);
   checkPlayers(players, start);

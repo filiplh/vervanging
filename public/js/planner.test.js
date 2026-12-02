@@ -132,8 +132,10 @@ const fiveMinuteFill = (n, extraPriority) => {
   return { prefix: [[1, 2, 3, 4, 5]], players: range(n), targets, blocks: 8, maxSit: 3, maxStint: 3, random };
 };
 
+// The node counts dropped with the bounds of #187 (on the changes to come and on how the match can end): 1,007 and
+// 1,091 nodes for 13 players, 286 and 466 to prove none for 14 and 15. The plans found are the same.
 test('completeFill finds the 13-player plans the quick fillGrid misses, and proves none for 14 and 15 players', () => {
-  for (const [extraPriority, nodes] of [[[6], 1007], [[1], 1091]]) {
+  for (const [extraPriority, nodes] of [[[6], 22], [[1], 18]]) {
     const { random, ...args } = fiveMinuteFill(13, extraPriority);
     assert.equal(fillGrid({ ...args, random }), null, 'the quick search runs out of nodes');
     const result = completeFill(args);
@@ -143,7 +145,7 @@ test('completeFill finds the 13-player plans the quick fillGrid misses, and prov
     assert.ok(stats.longestBenchSeconds <= 900 && stats.longestStintSeconds <= 900);
     assert.deepEqual(stats.subsPerChange, [3, 3, 3, 3, 3, 3, 3]);
   }
-  for (const [n, nodes] of [[14, 286], [15, 466]]) {
+  for (const [n, nodes] of [[14, 1], [15, 1]]) {
     const { random, ...args } = fiveMinuteFill(n, []);
     assert.deepEqual(completeFill(args), { outcome: 'impossible', grid: null, nodes });
   }
@@ -153,7 +155,8 @@ test('completeFill finds the 13-player plans the quick fillGrid misses, and prov
 // terug=1, uit=9, terug=9, wissel:keep=2, uit=11, terug=11, uit=3, wissel:keep=2:extra, wissel:keep=2, terug=3,
 // uit=10, uit=4; at the last uit, match.js replans from these five blocks. With a budget of 50,000 nodes the complete
 // search with the strict walls used to run out (it needed 57,800 nodes) and the stint wall was dropped without a proof.
-// The bound on what each player can still reach proves it at once; only then is the stint wall dropped.
+// The bound on what each player can still reach proves it at once; only then is the stint wall dropped. Since #187
+// the cap of 2 goes without the stint wall before the cap of 3, and its complete search finds a plan there.
 test('completeFill proves the review\'s live replan impossible with the strict walls, so the stint wall drops with a proof', () => {
   const input = {
     prefix: [[1, 2, 3, 4, 5], [1, 2, 3, 5, 8], [2, 3, 7, 8, 10], [2, 6, 7, 8, 10], [2, 6, 7, 9, 11]],
@@ -162,8 +165,9 @@ test('completeFill proves the review\'s live replan impossible with the strict w
   };
   assert.deepEqual(completeFill({ ...input, maxSit: 4, maxStint: 3 }), { outcome: 'impossible', grid: null, nodes: 1 });
   const result = searchGrid({ ...input, blockSeconds: 200, random: seededRandom(5) });
-  assert.equal(result.level, 3, 'the quick search without the stint wall');
+  assert.equal(result.level, 1, 'the complete search at the cap of 2 without the stint wall');
   assert.equal(result.sitLimitRelaxed, false);
+  assert.ok(maxSubsFrom(result.grid, input.prefix.length - 1) <= 2);
 });
 
 // The contract when the complete search runs out of nodes: nothing is known, and searchGrid still drops the limit so a
@@ -172,10 +176,172 @@ test('when completeFill runs out of nodes it says exhausted, and searchGrid drop
   const { random, ...args } = fiveMinuteFill(13, [6]);
   assert.deepEqual(completeFill({ ...args, budget: 10 }), { outcome: 'exhausted', grid: null, nodes: 11 });
   const tight = searchGrid({ ...args, blockSeconds: 300, random, completeBudget: 10 });
-  assert.equal(tight.level, 5);
+  assert.equal(tight.level, 6);
   assert.equal(tight.sitLimitRelaxed, true, 'a plan that keeps the sit limit exists, but this budget cannot find it');
   const { random: again } = fiveMinuteFill(13, [6]);
   assert.equal(searchGrid({ ...args, blockSeconds: 300, random: again }).sitLimitRelaxed, false, 'the default budget finds it');
+});
+
+// #187: decision 21 allows a 3rd sub only where 2 cannot keep every sit at 15:00. With 11 players in the equal
+// schedule, start 2,4,6,8,10 and seed 1, the quick search at the cap of 2 found no plan, so the planner took a 3rd sub
+// at the last two changes; the complete search at the cap of 2 finds a plan with 2 subs at every change (and it even
+// keeps the stint limit).
+test('a plan with 2 subs at every change is found when one exists (#187: 11 players, equal, start 2,4,6,8,10)', () => {
+  const players = range(11);
+  const plan = makePlan({ players, start: [2, 4, 6, 8, 10], schedule: 'equal', seed: 1 });
+  const stats = planStats(plan);
+  assert.deepEqual(stats.subsPerChange, Array(11).fill(2));
+  assert.ok(stats.longestBenchSeconds <= 900);
+  assert.equal(plan.sitLimitRelaxed, false);
+  // The quick search at the cap of 2 misses it; the complete search at the cap of 2 finds it (level 1).
+  const random = seededRandom(1);
+  const targets = blockTargets(players, 60, random, []);
+  const found = searchGrid({ prefix: [[2, 4, 6, 8, 10]], players, targets, blocks: 12, blockSeconds: 200, random });
+  assert.equal(found.level, 1);
+  assert.deepEqual(found.grid, plan.grid);
+});
+
+// #187 (b): the stint limit is no reason for a 3rd sub. 13 players, equal, start 2,4,6,8,10, seed 2: a plan with 2 subs
+// at every change exists only with a stint over 10:00, and it is taken rather than a plan with 3 subs.
+test('a 2-sub plan with a stint over 10:00 is taken rather than a 3-sub plan (#187)', () => {
+  const plan = makePlan({ players: range(13), start: [2, 4, 6, 8, 10], schedule: 'equal', seed: 2 });
+  const stats = planStats(plan);
+  assert.deepEqual(stats.subsPerChange, Array(11).fill(2));
+  assert.ok(stats.longestStintSeconds > 600, 'a stint over 10:00');
+  assert.ok(stats.longestBenchSeconds <= 900);
+  assert.equal(plan.sitLimitRelaxed, false);
+});
+
+// #187 (a): before the cap of 3, the complete search at the cap of 2 within the sit limit must find no plan. With 13
+// players in the equal schedule it proves that for start 1-5 and seed 1 (in 1 node), and finds the plan for seed 4.
+test('the cap of 3 comes only after the complete search proves no 2-sub plan keeps the sit limit (#187)', () => {
+  const players = range(13);
+  const fill = (seed) => {
+    const random = seededRandom(seed);
+    return { prefix: [[1, 2, 3, 4, 5]], players, targets: blockTargets(players, 60, random, []), blocks: 12, random };
+  };
+  const { random, ...proof } = fill(1);
+  assert.deepEqual(completeFill({ ...proof, maxSit: 4, maxStint: 12, maxSubs: 2 }),
+    { outcome: 'impossible', grid: null, nodes: 1 });
+  const plan = searchGrid({ ...proof, blockSeconds: 200, random });
+  assert.equal(plan.level, 2, 'the quick search at the cap of 3 with the stint limit');
+  assert.equal(maxSubsFrom(plan.grid), 3);
+  const { random: other, ...found } = fill(4);
+  assert.equal(completeFill({ ...found, maxSit: 4, maxStint: 12, maxSubs: 2 }).outcome, 'found');
+  assert.equal(maxSubsFrom(searchGrid({ ...found, blockSeconds: 200, random: other }).grid), 2);
+});
+
+// The catch-up contract (#41, #187): with maxLevel, searchGrid only uses the levels that keep every limit of that
+// level. The cap of 2 without the stint limit (level 1) is looser in the stint than level 2 (the cap of 3 with the
+// stint limit), so catch-up for a plain plan at level 2 never drops the stint limit to stay at 2 subs.
+test('searchGrid with maxLevel leaves out the levels that are looser in any limit (#187)', () => {
+  const players = range(11);
+  const args = () => {
+    const random = seededRandom(1);
+    const targets = blockTargets(players, 60, random, []);
+    return { prefix: [[2, 4, 6, 8, 10]], players, targets, blocks: 12, blockSeconds: 200, random };
+  };
+  assert.equal(searchGrid({ ...args(), maxLevel: 1 }).level, 1);
+  const kept = searchGrid({ ...args(), maxLevel: 2 });
+  assert.equal(kept.level, 2, 'level 1 is left out');
+  assert.equal(maxSubsFrom(kept.grid), 3);
+  assert.ok(planStats({ grid: kept.grid, players, blockSeconds: 200 }).longestStintSeconds <= 600);
+  assert.equal(searchGrid({ ...args(), maxLevel: 0 }), null, 'level 0 finds no plan');
+});
+
+// An independent exhaustive search for the tests: does any plan exist? It tries every line-up with at most maxSubs
+// players coming on, and remembers the states it has tried; no other shortcut.
+function choose(list, k) {
+  if (k === 0) return [[]];
+  if (list.length < k) return [];
+  const [head, ...rest] = list;
+  return [...choose(rest, k - 1).map((c) => [head, ...c]), ...choose(rest, k)];
+}
+
+function anyPlan({ prefix, players, available = players, targets, blocks, maxSit, maxStint, maxSubs }) {
+  const avail = new Set(available);
+  const played = {}; const sit = {}; const stint = {};
+  for (const p of players) { played[p] = 0; sit[p] = 0; stint[p] = 0; }
+  const place = (court) => {
+    for (const p of players) {
+      if (court.includes(p)) { played[p] += 1; stint[p] += 1; sit[p] = 0; } else { sit[p] += 1; stint[p] = 0; }
+    }
+  };
+  prefix.forEach(place);
+  const tried = new Set();
+  const step = (grid) => {
+    if (grid.length === blocks) return true;
+    const key = grid.length + ':' + players
+      .map((p) => [targets[p] - played[p], sit[p], stint[p], avail.has(p) ? 1 : 0].join('.')).sort().join(',');
+    if (tried.has(key)) return false;
+    const current = grid[grid.length - 1];
+    const stay = current.filter((p) => avail.has(p));
+    const bench = available.filter((p) => !current.includes(p));
+    const left = blocks - grid.length - 1;
+    for (let kept = Math.max(0, 5 - maxSubs); kept <= Math.min(5, stay.length); kept++) {
+      for (const keep of choose(stay, kept)) {
+        for (const come of choose(bench, 5 - kept)) {
+          const next = keep.concat(come);
+          const saved = players.map((p) => [played[p], sit[p], stint[p]]);
+          place(next);
+          const ok = players.every((p) => played[p] <= targets[p] && targets[p] - played[p] <= left
+            && stint[p] <= maxStint && !(avail.has(p) && sit[p] > maxSit)
+            && !(avail.has(p) && targets[p] === played[p] && sit[p] + left > maxSit));
+          if (ok && step([...grid, next])) return true;
+          players.forEach((p, i) => { [played[p], sit[p], stint[p]] = saved[i]; });
+        }
+      }
+    }
+    tried.add(key);
+    return false;
+  };
+  return step(prefix.map((c) => c.slice()));
+}
+
+// The bounds of #187 leave out only states with no plan. On random states the complete search gives a plan exactly
+// when the exhaustive search above finds one: live changes with a player out (even targets), the plan's own blocks
+// (a plan exists), and one block moved between two players. The first three rosters have maxSubs * maxSit players on
+// the bench, where the rule of the full sits applies; 13 players in the equal schedule start from a 2-sub plan.
+test('completeFill finds a plan exactly when one exists, on random states (#187)', () => {
+  const random = seededRandom(187);
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const rosters = [
+    ['equal', 13, 2, [1, 2, 3, 4, 5], 4], ['five', 11, 2, null, 0], ['five', 14, 3, null, 0],
+    ['five', 10, 2, null, 0], ['equal', 9, 2, null, 0], ['five', 9, 2, null, 0],
+  ];
+  const seen = { found: 0, impossible: 0, rigidFound: 0, rigidImpossible: 0 };
+  for (let round = 0; round < 10; round++) {
+    for (const [schedule, n, maxSubs, fixedStart, fixedSeed] of rosters) {
+      const { blocks, blockSeconds } = SCHEDULES[schedule];
+      const players = range(n);
+      const start = fixedStart ?? players.slice().sort(() => random() - 0.5).slice(0, 5);
+      const plan = makePlan({ players, start, schedule, seed: fixedSeed || 1 + round });
+      const fromBlock = Math.max(fixedStart ? 4 : 1, 1 + Math.floor(random() * (blocks - 2)));
+      let available = players;
+      let targets = blockCounts(plan.grid, players);
+      const kind = random();
+      if (kind < 0.3) {
+        available = players.filter((p) => p !== pick(players));
+        targets = evenTargets({ grid: plan.grid, players, available, fromBlock });
+      } else if (kind < 0.65) {
+        const [to, from] = [pick(players), pick(players)];
+        if (to !== from && targets[from] > 1 && targets[to] < blocks) { targets[to] += 1; targets[from] -= 1; }
+      }
+      const maxSit = Math.floor(900 / blockSeconds);
+      const input = {
+        prefix: plan.grid.slice(0, fromBlock), players, available, targets, blocks, maxSit,
+        maxStint: pick([3, blocks]), maxSubs,
+      };
+      const result = completeFill({ ...input, budget: 1000000 });
+      assert.notEqual(result.outcome, 'exhausted');
+      const label = JSON.stringify({ schedule, n, maxSubs, start, round, fromBlock, targets, available });
+      assert.equal(result.outcome === 'found', anyPlan(input), label);
+      const rigid = available.length - 5 >= maxSubs * maxSit ? 'rigid' : '';
+      seen[result.outcome] += 1;
+      if (rigid) seen[result.outcome === 'found' ? 'rigidFound' : 'rigidImpossible'] += 1;
+    }
+  }
+  for (const [kind, count] of Object.entries(seen)) assert.ok(count > 0, `${kind} is covered: ${JSON.stringify(seen)}`);
 });
 
 test('evenTargets gives the places left to the fewest blocks first, nothing to players who are out', () => {
