@@ -277,6 +277,8 @@ final class LiveUITests: XCTestCase {
         try plantRoster(12)
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         XCTAssertTrue(waitFor(boardMotionProbe(), value: "roll"), "the numbers roll to their new value")
+        XCTAssertEqual(subTime(), "Wissel op 6:40")
+        save("phone-live-boards-top")
         tapWissel(expecting: "Blok 2 van 12")
         XCTAssertEqual(subTime(), "Wissel op 3:20")
         XCTAssertFalse(labels("live.off.").isEmpty)
