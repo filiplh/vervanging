@@ -6,6 +6,10 @@ import SwiftUI
 /// each. Screens use these tokens, never literal colours. Text goes only on the fill it is paired with in
 /// ``textPairs``: those pairs are the ones `TokenContrastTests` proves reach WCAG's 4.5:1 in every variant.
 ///
+/// ⚠ The Increase Contrast values were chosen for #173 (except `#6E4500`, from the spike) so that every pair's ratio
+/// goes up; nobody has looked at them on screen yet. ⚠ Every ratio is computed with the WCAG formula from these
+/// values; none was measured on a real iPhone, the iPhone Duo or in a sports hall.
+///
 /// Glass stays in the bars (plan decision #37): these colours are for the content layer, plus the amber background of
 /// the one prominent glass action (Wissel, Start), which is ``signal`` with ``onSignal`` text.
 enum WisselColors {

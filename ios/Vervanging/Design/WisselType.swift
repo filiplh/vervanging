@@ -21,6 +21,7 @@ enum WisselType {
     }
 
     /// The tracking of a label at its text style's default size, in points; it scales with Dynamic Type like the text.
+    /// ⚠ 1.2 pt is a judged value, not yet seen on a screen.
     static let labelTracking: CGFloat = 1.2
 }
 
