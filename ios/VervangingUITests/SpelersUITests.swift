@@ -556,7 +556,85 @@ final class SpelersUITests: XCTestCase {
         expectShown(app.staticTexts["spelers.empty"])
     }
 
+    // MARK: - The Wisselbord look (#177)
+
+    @MainActor
+    func testToolbarPlusTakesTheCoachToTheFormWithTheNameReady() throws {
+        // 14 players: a list taller than the screen, and still room for one more.
+        try plant(players: (1...14).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
+        launch()
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<8 where !inView(app.buttons["spelers.edit.24"]) { list.swipeUp() }
+        XCTAssertTrue(inView(app.buttons["spelers.edit.24"]), "scrolled down to the last row")
+        XCTAssertFalse(inView(field("spelers.name")), "the form is scrolled away")
+
+        tap(addButton)
+        XCTAssertTrue(waitUntil { self.inView(self.field("spelers.name")) }, "the + scrolls back to the form")
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) }, "the name field is ready")
+
+        // The fifteenth fills the roster: the form is gone and so is the +.
+        add("Lotte", "7")
+        expectShown(app.staticTexts["spelers.full"])
+        expectGone(addButton, "the + leaves with the form while the roster is full")
+        tapInRow(app.buttons["spelers.remove.7"])
+        tap(app.alerts["#7 Lotte verwijderen?"].buttons["Verwijder"])
+        expectShown(addButton, "the + is back once there is room again")
+    }
+
+    @MainActor
+    func testRowsKeepTodaysLabelsAndVisibleButtons() throws {
+        try plant(players: [(id: 1, name: "Marie-Charlotte", number: "5")])
+        launch()
+        expectRow("5", containing: "Marie-Charlotte")
+        XCTAssertEqual(row("5").label, "#5 Marie-Charlotte", "VoiceOver reads the number and the name as before")
+        XCTAssertEqual(app.buttons["spelers.edit.5"].label, "Wijzig")
+        XCTAssertEqual(app.buttons["spelers.remove.5"].label, "Verwijder")
+        XCTAssertEqual(app.staticTexts["spelers.total.5"].label, "speeltijd 0:00 min")
+        for id in ["spelers.edit.5", "spelers.remove.5"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.isHittable, "\(id) is a visible control, not only a swipe")
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(id) is a 44 pt tap target")
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) is a 44 pt tap target")
+        }
+    }
+
+    @MainActor
+    func testAtAccessibilityLALongNameAndTheMinutesStayReadableAndTheButtonsWork() throws {
+        // The longest name the form takes (20 characters).
+        let name = "Marie-Charlotte Anne"
+        try plant(players: [(id: 1, name: name, number: "88"), (id: 2, name: "Fien", number: "7")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        launch()
+        expectRow("88", containing: name)
+        let row = row("88"), total = app.staticTexts["spelers.total.88"]
+        reveal(total)
+        XCTAssertTrue(total.isHittable, "the minutes are on screen")
+        XCTAssertGreaterThan(total.frame.minY, row.frame.minY, "the minutes sit under the number and the name")
+        XCTAssertLessThanOrEqual(row.frame.maxX, app.frame.maxX, "the name is not pushed off the screen")
+
+        let edit = app.buttons["spelers.edit.88"]
+        reveal(edit)
+        tap(edit)
+        expectShown(sheet)
+        expectValue(field("spelers.sheet.name"), name)
+        tap(cancelButton)
+        expectGone(sheet)
+        let remove = app.buttons["spelers.remove.88"]
+        reveal(remove)
+        tap(remove)
+        expectShown(app.alerts["#88 \(name) verwijderen?"])
+    }
+
     // MARK: - Helpers
+
+    /// The toolbar + (#177).
+    @MainActor private var addButton: XCUIElement { app.buttons["spelers.add"] }
+
+    /// Scrolls the list until the element is on screen.
+    @MainActor private func reveal(_ element: XCUIElement) {
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<8 where !inView(element) { list.swipeUp() }
+    }
 
     @MainActor private func launch() {
         app.launch()

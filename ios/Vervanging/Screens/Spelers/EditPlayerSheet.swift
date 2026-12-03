@@ -26,7 +26,7 @@ struct EditPlayerSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Voornaam", text: $name)
+                    TextField("Voornaam", text: $name, prompt: Text("Voornaam").foregroundStyle(WisselColors.muted))
                         // The same field settings as the add form (#61, #145).
                         .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.words)
@@ -38,7 +38,7 @@ struct EditPlayerSheet: View {
                             if new.count > SpelersModel.maxName { name = String(new.prefix(SpelersModel.maxName)) }
                         }
                         .accessibilityIdentifier("spelers.sheet.name")
-                    TextField("Rugnummer", text: $number)
+                    TextField("Rugnummer", text: $number, prompt: Text("Rugnummer").foregroundStyle(WisselColors.muted))
                         .keyboardType(.numberPad)
                         .textContentType(SpelersScreen.noAutoFill)
                         .focused($focus, equals: .number)
@@ -50,13 +50,17 @@ struct EditPlayerSheet: View {
                         .accessibilityIdentifier("spelers.sheet.number")
                 } footer: {
                     if !model.editMessage.isEmpty {
-                        Text(model.editMessage)
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("spelers.sheet.message")
-                            .accessibilityAddTraits(.updatesFrequently)
+                        // Ink on the page with a warning symbol, as under the add form (#177).
+                        WarningText(text: model.editMessage, identifier: "spelers.sheet.message")
                     }
                 }
+                .listRowBackground(WisselColors.page)
+                .foregroundStyle(WisselColors.ink)
             }
+            // The page of the Wisselbord look behind the form, so its text is on a fill `WisselColors.textPairs`
+            // allows (#177). The fields and the copy stay as they were.
+            .scrollContentBackground(.hidden)
+            .background(WisselColors.page)
             // As on the list (#145): dragging the form down hides the keyboard, and so does Klaar above it.
             .scrollDismissesKeyboard(.interactively)
             // ⚠ "Speler wijzigen" is new copy, to confirm with the owner.
