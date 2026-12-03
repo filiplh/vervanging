@@ -5,7 +5,8 @@ import XCTest
 /// The live screen (#102): Wissel through a whole match, the minutes at a glance and in the table, undo, a double tap
 /// that counts once, the match restored after a force-quit, long names on one line above the Wissel bar (#152), whole
 /// minutes and bar labels at an accessibility text size (#199), the screen kept awake only while the match runs, and
-/// the question before a new Start replaces a running match.
+/// the question before a new Start replaces a running match. The time board and the substitution board at the top
+/// (#174): the coming wissel on them, nothing on them moving on its own, and no rolling numbers with Reduce Motion.
 ///
 /// Every test gives the app its own storage folder through `VERVANGING_STORAGE_DIR` and a fixed first seed through
 /// `VERVANGING_SEED` (both read by debug builds only). The checks wait for elements instead of reading them at once.
@@ -157,10 +158,12 @@ final class LiveUITests: XCTestCase {
             XCTAssertTrue(row.isHittable, row.label)
             XCTAssertLessThanOrEqual(row.frame.maxY, barTop, "\(row.label): the whole row sits above the Wissel bar")
         }
-        // Every name on the screen: the change, the court and the minutes table.
-        let named = rows + elements("live.court.") + elements("live.minutes.")
+        // Every name on the screen: the change, the court and the minutes table. On the substitution board each name
+        // sits under its big jersey number (#174), so those rows may be one board number taller.
         XCTAssertEqual(elements("live.minutes.").count, 15)
-        assertOneLine(named, line: line, rowPadding: 4, whole: whole, "during the match")
+        assertOneLine(rows, line: line, rowPadding: 4 + boardNumberLine(.extraLarge), whole: whole, "on the board")
+        assertOneLine(elements("live.court.") + elements("live.minutes."), line: line, rowPadding: 4, whole: whole,
+                      "during the match")
 
         // The end of the match: the minutes per player, every name still on one line.
         while block < 12 {
@@ -179,6 +182,14 @@ final class LiveUITests: XCTestCase {
         let heading = app.staticTexts["Op het veld"].firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: 5))
         return heading.frame.height
+    }
+
+    /// The height of one line of the substitution board's jersey numbers at this text size: 44 pt Compressed Black for
+    /// the default size, scaled like the large title (`wisselBoardNumber(size: 44)` in `LiveBoards.swift`).
+    @MainActor private func boardNumberLine(_ size: UIContentSizeCategory) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: size)
+        let points = UIFontMetrics(forTextStyle: .largeTitle).scaledValue(for: 44, compatibleWith: traits)
+        return ceil(UIFont.systemFont(ofSize: points, weight: .black).lineHeight)
     }
 
     /// No name row is taller than one line (with its own padding): two lines would be about twice the line height.
@@ -257,6 +268,48 @@ final class LiveUITests: XCTestCase {
             .sorted { $0.boundingBox.minY > $1.boundingBox.minY }
             .compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: " ")
+    }
+
+    // MARK: - The boards (#174)
+
+    @MainActor
+    func testTheBoardsShowTheComingWisselAndNothingOnThemMovesOnItsOwn() throws {
+        try plantRoster(12)
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        XCTAssertTrue(waitFor(boardMotionProbe(), value: "roll"), "the numbers roll to their new value")
+        tapWissel(expecting: "Blok 2 van 12")
+        XCTAssertEqual(subTime(), "Wissel op 3:20")
+        XCTAssertFalse(labels("live.off.").isEmpty)
+        XCTAssertFalse(labels("live.on.").isEmpty)
+        for row in elements("live.off.") + elements("live.on.") {
+            XCTAssertTrue(timeBoard().frame.maxY <= row.frame.minY, "\(row.label) sits under the time board")
+            XCTAssertTrue(changeBoard().frame.contains(row.frame), "\(row.label) sits on the substitution board")
+        }
+        save("phone-live-boards")
+
+        // ADR-001: no clock. The boards look exactly the same seconds later: nothing counts down, ticks or glows.
+        let before = [timeBoard(), changeBoard()].map { $0.screenshot().pngRepresentation }
+        Thread.sleep(forTimeInterval: 3)
+        let after = [timeBoard(), changeBoard()].map { $0.screenshot().pngRepresentation }
+        XCTAssertEqual(before, after, "nothing on the boards changes without a tap")
+
+        tapWissel(expecting: "Blok 3 van 12")
+        XCTAssertEqual(subTime(), "Einde kwart")
+        save("phone-live-boards-end-of-quarter")
+    }
+
+    @MainActor
+    func testWithReduceMotionTheBoardsSwapTheirNumbersWithoutRolling() throws {
+        // Debug builds force Reduce Motion on with this variable: the simulator's own setting cannot be changed from a
+        // UI test.
+        app.launchEnvironment["VERVANGING_REDUCE_MOTION"] = "1"
+        try plantRoster(12)
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        XCTAssertTrue(waitFor(boardMotionProbe(), value: "swap"), "no transition and no animation")
+        tapWissel(expecting: "Blok 2 van 12")
+        XCTAssertEqual(subTime(), "Wissel op 3:20")
+        XCTAssertTrue(waitFor(boardMotionProbe(), value: "swap"))
+        save("phone-live-boards-reduce-motion")
     }
 
     // MARK: - A running match and a new Start
@@ -342,8 +395,12 @@ final class LiveUITests: XCTestCase {
         return text.waitForExistence(timeout: 5) ? text.label : nil
     }
 
+    /// A cell of the minutes at a glance, scrolled into reach: since #174 the cells sit under the substitution board,
+    /// and they are a lazy grid, whose cells are only there while in view.
     @MainActor private func overviewCell(_ number: String) -> XCUIElement {
-        app.descendants(matching: .any)["live.overview.\(number)"]
+        let cell = app.descendants(matching: .any)["live.overview.\(number)"]
+        reveal(cell)
+        return cell
     }
 
     @MainActor private func tableRow(_ number: String) -> XCUIElement {
@@ -367,6 +424,13 @@ final class LiveUITests: XCTestCase {
     }
 
     @MainActor private func awakeProbe() -> XCUIElement { app.descendants(matching: .any)["debug.screenAwake"] }
+
+    /// How the boards' numbers change, "roll" or "swap" (debug builds only, #174).
+    @MainActor private func boardMotionProbe() -> XCUIElement { app.descendants(matching: .any)["debug.boardMotion"] }
+
+    @MainActor private func timeBoard() -> XCUIElement { app.descendants(matching: .any)["live.timeBoard"] }
+
+    @MainActor private func changeBoard() -> XCUIElement { app.descendants(matching: .any)["live.changeBoard"] }
 
     /// The Wissel bar's own controls, which lie inside the bar by design.
     private let barControls: Set<String> = ["live.undo", "live.wissel", "live.newMatch"]

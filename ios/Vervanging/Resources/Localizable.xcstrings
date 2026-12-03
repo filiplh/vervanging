@@ -971,6 +971,16 @@
         }
       }
     },
+    "Wissel op": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wissel op"
+          }
+        }
+      }
+    },
     "Wissel op %@": {
       "localizations": {
         "nl": {

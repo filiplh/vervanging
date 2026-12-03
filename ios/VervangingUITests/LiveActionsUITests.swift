@@ -330,8 +330,12 @@ final class LiveActionsUITests: XCTestCase {
         return text.waitForExistence(timeout: 5) ? text.label : nil
     }
 
+    /// A cell of the minutes at a glance, scrolled into view: since #174 the cells sit under the substitution board, and
+    /// they are a lazy grid, whose cells are only there while in view.
     @MainActor private func overviewCell(_ number: String) -> XCUIElement {
-        app.descendants(matching: .any)["live.overview.\(number)"]
+        let cell = app.descendants(matching: .any)["live.overview.\(number)"]
+        reveal(cell)
+        return cell
     }
 
     @MainActor private func tableRow(_ number: String) -> XCUIElement {

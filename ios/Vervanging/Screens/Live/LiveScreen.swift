@@ -1,10 +1,12 @@
 import SwiftUI
 import VervangingCore
 
-/// The live screen (plan decisions #8, #9, #11, #12, #17, #18, #24, #25, #27): the block, when it ends on the official
-/// clock, every player's minutes at a glance, who goes off and comes on at the next wissel with In the zone and Extra
-/// minuten for it, who is on court, one big Wissel button with Ongedaan maken beside it, and the full minutes table
-/// below with Uit and Terug. After the last block it shows the minutes per player.
+/// The live screen (plan decisions #8, #9, #11, #12, #17, #18, #24, #25, #27): at the top the time board (when the block
+/// ends on the official clock, the block, the LED strip) and the substitution board (who goes off and comes on at the
+/// next wissel) in the Wisselbord look (#49, #174), with In the zone and Extra minuten under it; then every player's
+/// minutes at a glance, who is on court, one big Wissel button with Ongedaan maken beside it, and the full minutes table
+/// below with Uit and Terug. After the last block it shows the minutes per player. One layout, no separate focus state
+/// for the wissel moment (decision #51).
 /// Copy and behaviour follow the web app's live screen (`liveScreen` in `public/js/live.js`). On the Duo's inner screen
 /// everything sits side by side in columns, so a match needs no scrolling (#105, #143). No timer of any kind (ADR-001).
 struct LiveScreen: View {
@@ -21,6 +23,10 @@ struct LiveScreen: View {
     @State private var wideWidth: CGFloat = 0
     /// The text size: from the first accessibility size on, the Wissel bar stacks its buttons (#199).
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Reduce Motion: the boards' numbers then swap without rolling (#174).
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var motion: BoardMotion { .current(systemReduceMotion: reduceMotion) }
 
     var body: some View {
         #if DEBUG
@@ -89,6 +95,12 @@ struct LiveScreen: View {
         }
         .measuresWideLayout($layout)
         .safeAreaBar(edge: .bottom) { actions }
+        // A firm tap under the finger once per wissel that went through, never for an ignored second tap, a refusal or
+        // an undo (#174). ⚠ Not felt on a real iPhone: the simulator plays no haptics.
+        .sensoryFeedback(.impact(weight: .heavy, intensity: 1), trigger: model.wissels)
+        #if DEBUG
+        .background(alignment: .topLeading) { BoardMotionProbe(motion: motion) }
+        #endif
         .navigationTitle(model.isRunning ? model.blockTitle : String(localized: "Einde match"))
         .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -122,10 +134,10 @@ struct LiveScreen: View {
 
     @ViewBuilder
     private var playing: some View {
-        subTime
-        MinutesOverview(rows: model.minutes)
-        // The change comes before Op het veld (the web app has it after), so on the Duo's short outer screen the Eruit
-        // and Erin rows still sit above the Wissel bar with long names (#77). ⚠ Order chosen by the agent.
+        timeBoard()
+        // The substitution board sits right under the time board, as in the spike's proofs (#174), and before Op het
+        // veld (the web app has it after), so on the Duo's short outer screen the Eruit and Erin rows still sit above the
+        // Wissel bar with long names (#77). The minutes at a glance follow under the change. ⚠ Order chosen by the agent.
         if let change = model.nextChange {
             nextChange(change)
             if !model.zoneCandidates.isEmpty { zoneChoice(change) }
@@ -133,17 +145,16 @@ struct LiveScreen: View {
         // The line under the last action sits in the page, under the change, as on the web: in the Wissel bar a
         // confirmation naming three long names would make the bar taller and cover the Eruit and Erin rows (#77).
         message
+        MinutesOverview(rows: model.minutes)
         court
         MinutesTable(heading: String(localized: "Minuten tot nu"), rows: model.minutes, model: model)
     }
 
-    /// When the coming wissel falls on the official clock, "Wissel op 6:40".
-    private var subTime: some View {
-        Text(model.subTimeText)
-            .font(.title2.bold())
-            .monospacedDigit()
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("live.subTime")
+    /// The time board: "Wissel op 6:40" (or "Einde kwart", "Laatste blok"), the block and the LED strip (#174).
+    private func timeBoard(compact: Bool = false) -> some View {
+        TimeBoard(subTime: model.state.subTime, subTimeText: model.subTimeText, block: model.state.block,
+                  blocks: model.state.blocks, blocksPerQuarter: model.state.blocksPerQuarter, motion: motion,
+                  compact: compact)
     }
 
     /// The wide layout with the inner screen upright (decision #41, #143): two columns from the top. On the left the
@@ -153,7 +164,7 @@ struct LiveScreen: View {
     private var playingWide: some View {
         HStack(alignment: .top, spacing: 24) {
             VStack(alignment: .leading, spacing: 8) {
-                subTime
+                timeBoard(compact: true)
                 MinutesOverview(rows: model.minutes, perRow: 6)
                 changeAndCourt(width: wideColumn(0.5, gap: 24))
                 replacementNotes
@@ -174,7 +185,7 @@ struct LiveScreen: View {
     private var playingWideTurned: some View {
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
-                subTime
+                timeBoard(compact: true)
                 changeAndCourt(width: wideColumn(0.40, gap: 20))
                 replacementNotes
                 if let change = model.nextChange, !model.zoneCandidates.isEmpty { zoneChoice(change) }
@@ -199,7 +210,7 @@ struct LiveScreen: View {
     private func changeAndCourt(width: CGFloat?) -> some View {
         HStack(alignment: .top, spacing: 12) {
             if let change = model.nextChange {
-                nextChange(change).frame(width: width.map { ($0 - 24) / 3 * 2 + 12 })
+                nextChange(change, compact: true).frame(width: width.map { ($0 - 24) / 3 * 2 + 12 })
             }
             courtList.frame(width: width.map { ($0 - 24) / 3 }, alignment: .leading)
         }
@@ -296,31 +307,9 @@ struct LiveScreen: View {
         .id(Self.zoneID)
     }
 
-    private func nextChange(_ change: (off: [Player], on: [Player])) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Bij de volgende wissel")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-            HStack(alignment: .top, spacing: 12) {
-                changeColumn(String(localized: "Eruit"), change.off, id: "live.off")
-                changeColumn(String(localized: "Erin"), change.on, id: "live.on")
-            }
-        }
-    }
-
-    private func changeColumn(_ heading: String, _ players: [Player], id: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(heading)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
-            if players.isEmpty {
-                Text("Niemand").foregroundStyle(.secondary)
-            } else {
-                NameList(players: players, id: id, emphasis: false)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    /// The substitution board: ▼ Eruit and ▲ Erin with the jersey numbers and names (#174).
+    private func nextChange(_ change: (off: [Player], on: [Player]), compact: Bool = false) -> some View {
+        SubstitutionBoard(off: change.off, on: change.on, motion: motion, compact: compact)
     }
 
     // MARK: - After the end
