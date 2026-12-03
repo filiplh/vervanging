@@ -171,6 +171,16 @@
         }
       }
     },
+    "Aanwezig": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aanwezig"
+          }
+        }
+      }
+    },
     "Aanwezig en basisvijf": {
       "localizations": {
         "nl": {
@@ -531,6 +541,16 @@
         }
       }
     },
+    "Naam": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Naam"
+          }
+        }
+      }
+    },
     "Naar Spelers": {
       "localizations": {
         "nl": {
@@ -577,6 +597,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nog geen spelers. Voeg je spelers toe met voornaam en rugnummer."
+          }
+        }
+      }
+    },
+    "Nr": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nr"
           }
         }
       }
