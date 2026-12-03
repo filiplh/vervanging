@@ -52,8 +52,8 @@ private struct SetupContent: View {
     /// Whether the keyboard is up for Tegenstander.
     @FocusState private var opponentFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// The text's height in Basis, Terug naar de match and Naar Spelers: with the bordered style's own padding each
-    /// button is a 44 pt tap target (#167).
+    /// The text's height in Terug naar de match and Naar Spelers: with the bordered style's own padding each button is
+    /// a 44 pt tap target (#167).
     static let buttonLabelHeight: CGFloat = 30
 
     var body: some View {
@@ -91,6 +91,7 @@ private struct SetupContent: View {
     private var setupSections: some View {
         if let runningMatch {
             Section { backToMatch(runningMatch) }
+                .listRowBackground(WisselColors.page)
         }
         attendanceSection
         scheduleSection
@@ -104,6 +105,7 @@ private struct SetupContent: View {
             setupSections
             planSection
         }
+        .wisselPage()
         .scrollDismissesKeyboard(.interactively)
         .safeAreaBar(edge: .bottom) { startBar }
     }
@@ -115,11 +117,13 @@ private struct SetupContent: View {
         GeometryReader { proxy in
             HStack(spacing: 0) {
                 List { setupSections }
+                    .wisselPage()
                     .scrollDismissesKeyboard(.interactively)
                     .contentMargins(.leading, 16, for: .scrollContent)
                     .contentMargins(.trailing, 12, for: .scrollContent)
                     .frame(width: min(332, max(296, proxy.size.width * 0.4)))
                 List { planSection }
+                    .wisselPage()
                     .scrollDismissesKeyboard(.interactively)
                     .contentMargins(.leading, 12, for: .scrollContent)
                     .contentMargins(.trailing, 16, for: .scrollContent)
@@ -155,91 +159,38 @@ private struct SetupContent: View {
 
     // MARK: - Aanwezig en basisvijf
 
+    /// The players as a table (#176): the column labels, then one row per player. The rows set their own height (the
+    /// 44 pt "B" key), so the list adds no padding above or below them.
     private var attendanceSection: some View {
         Section {
+            AttendanceHeader()
+                .listRowInsets(Self.tableInsets)
+                .listRowSeparator(.hidden)
             ForEach(model.players) { player in
-                attendanceRow(player)
+                AttendanceRow(player: player,
+                              isPresent: model.isPresent(player.id),
+                              inStart: model.isStarter(player.id),
+                              canToggleStart: model.canToggleStart(player.id),
+                              onTogglePresent: { model.togglePresent(player.id) },
+                              onToggleStart: { model.toggleStart(player.id) })
+                    .listRowInsets(Self.tableInsets)
+                    .listRowSeparator(.hidden)
             }
         } header: {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Aanwezig en basisvijf")
                 Text("Aanwezig: \(model.present.count) · Basisvijf: \(model.start.count) van \(SetupModel.onCourt)")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WisselColors.muted)
                     .accessibilityIdentifier("setup.counts")
             }
         }
+        .listRowBackground(WisselColors.page)
     }
 
-    /// At the accessibility text sizes Basis sits under the name, at the right as before, so it no longer takes the
-    /// name's room (#200).
-    @ViewBuilder
-    private func attendanceRow(_ player: Player) -> some View {
-        if typeSize.isAccessibilitySize {
-            VStack(alignment: .trailing, spacing: 8) {
-                presentButton(player)
-                basisButton(player, inStart: model.isStarter(player.id))
-            }
-        } else {
-            HStack(spacing: 12) {
-                presentButton(player)
-                basisButton(player, inStart: model.isStarter(player.id))
-            }
-        }
-    }
-
-    private func presentButton(_ player: Player) -> some View {
-        let isPresent = model.isPresent(player.id)
-        return Button {
-            model.togglePresent(player.id)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: isPresent ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isPresent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                // One line: the rugnummer in full, the name cut with … where the row runs out (#152).
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(verbatim: "#\(player.number)").monospacedDigit().foregroundStyle(.secondary).fixedSize()
-                    Text(verbatim: player.name)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(isPresent ? .primary : .secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "#\(player.number) \(player.name)"))
-        .accessibilityValue(isPresent ? Text("aanwezig") : Text("afwezig"))
-        .accessibilityAddTraits(isPresent ? [.isButton, .isSelected] : .isButton)
-        .accessibilityIdentifier("setup.present.\(player.number)")
-    }
-
-    @ViewBuilder
-    private func basisButton(_ player: Player, inStart: Bool) -> some View {
-        // Not glass: glass is for the bars, not for rows (#167). In the basisvijf the button is filled and carries a
-        // checkmark, so the state shows by more than colour.
-        let button = Button { model.toggleStart(player.id) } label: {
-            Label {
-                Text("Basis")
-            } icon: {
-                if inStart { Image(systemName: "checkmark") }
-            }
-            .labelStyle(.titleAndIcon)
-            .frame(minHeight: Self.buttonLabelHeight)
-        }
-        Group {
-            if inStart { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
-        }
-        // Never squeezed by a long name beside it (#152).
-        .fixedSize()
-        .disabled(!model.canToggleStart(player.id))
-        .accessibilityLabel(Text(verbatim: "Basis #\(player.number) \(player.name)"))
-        .accessibilityAddTraits(inStart ? .isSelected : [])
-        .accessibilityIdentifier("setup.basis.\(player.number)")
-    }
+    /// The table's row margins: none above and below, and the list's usual 16 pt at the sides, which also keeps the
+    /// wide layout's gap between the two columns (#143).
+    private static let tableInsets = EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
 
     // MARK: - Schema and history
 
@@ -252,6 +203,7 @@ private struct SetupContent: View {
             .pickerStyle(.inline)
             .labelsHidden()
         }
+        .listRowBackground(WisselColors.page)
     }
 
     private var historySection: some View {
@@ -274,6 +226,7 @@ private struct SetupContent: View {
             }
             .accessibilityIdentifier("setup.historyNote")
         }
+        .listRowBackground(WisselColors.page)
     }
 
     private var opponentSection: some View {
@@ -287,6 +240,7 @@ private struct SetupContent: View {
                 }
                 .accessibilityIdentifier("setup.opponent")
         }
+        .listRowBackground(WisselColors.page)
     }
 
     // MARK: - Plan
@@ -295,32 +249,37 @@ private struct SetupContent: View {
         Section {
             if let missing = model.missing {
                 Text(missing)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WisselColors.muted)
                     .accessibilityIdentifier("setup.note")
             } else if model.plan != nil {
                 Text("Tik twee spelers aan om hun rijen te ruilen: twee van de basisvijf, of twee die er niet in staan.")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WisselColors.muted)
                     .accessibilityIdentifier("setup.note")
             }
             if !model.message.isEmpty {
                 Text(model.message)
-                    .foregroundStyle(model.message == SetupModel.saveFailed ? .red : .primary)
+                    .foregroundStyle(model.message == SetupModel.saveFailed ? .red : WisselColors.ink)
                     .accessibilityIdentifier("setup.message")
                     .accessibilityAddTraits(.updatesFrequently)
             }
             if let plan = model.plan {
+                // The board is the row itself: it sits on the page with the list's margins, and the grid inside it
+                // keeps the 10 pt it had from the card's edge before (#143).
                 PlanGrid(rows: model.rows, blocks: plan.blocks, blocksPerQuarter: plan.blocksPerQuarter,
                          starters: plan.start.count, selected: model.selected, onTap: model.tapRow)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
         } header: {
             Text("Plan")
         }
+        .listRowBackground(WisselColors.page)
     }
 
-    /// Ander plan and Start in a bar pinned to the bottom, like the Wissel bar on the live screen, so Start is in view
-    /// without scrolling past a long plan (#150). The list scrolls its last rows up above the bar. While the keyboard
+    /// Ander plan and Start in a bar pinned to the bottom (glass stays in the bars, plan decision #37), like the Wissel
+    /// bar on the live screen, so Start is in view without scrolling past a long plan (#150). The list scrolls its last rows up above the bar. While the keyboard
     /// is up for Tegenstander the bar steps aside, so it never sits on Klaar's toolbar or hides the field. ⚠ Ander plan
     /// moving into the bar beside Start, and the bar leaving while typing, are the agent's choices. Its text grows no
     /// further than Accessibility L (the size #180 aims at), so at the largest sizes it stays a bar instead of covering
@@ -330,14 +289,22 @@ private struct SetupContent: View {
     private var startBar: some View {
         if !opponentFocused {
             HStack {
-                Button("Ander plan", action: model.anotherPlan)
-                    .buttonStyle(.glass)
-                    .disabled(model.plan == nil)
-                    .accessibilityShowsLargeContentViewer()
-                    .accessibilityIdentifier("setup.anotherPlan")
+                // The shuffle symbol only at the usual text sizes: at the accessibility sizes it would cut the label.
+                Button(action: model.anotherPlan) {
+                    Label("Ander plan", systemImage: "shuffle")
+                        .labelStyle(AnotherPlanLabelStyle(showsIcon: !typeSize.isAccessibilitySize))
+                }
+                .buttonStyle(.glass)
+                .disabled(model.plan == nil)
+                .accessibilityShowsLargeContentViewer()
+                .accessibilityIdentifier("setup.anotherPlan")
                 Spacer()
-                Button("Start", action: start)
+                // The one amber action (plan decision #49): LED amber glass with black text, Start in the board's
+                // label type.
+                Button(action: start) { Text("Start").wisselLabel(.headline) }
                     .buttonStyle(.glassProminent)
+                    .tint(WisselColors.signal)
+                    .foregroundStyle(WisselColors.onSignal)
                     .disabled(!model.canStart)
                     .accessibilityShowsLargeContentViewer()
                     .accessibilityIdentifier("setup.start")
@@ -359,6 +326,29 @@ private struct SetupContent: View {
     private func startNow() {
         guard let match = model.startMatch() else { return }
         onStart(match)
+    }
+}
+
+/// Ander plan's label: the shuffle symbol and the title, or the title alone.
+private struct AnotherPlanLabelStyle: LabelStyle {
+    let showsIcon: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if showsIcon {
+            Label(configuration)
+        } else {
+            configuration.title
+        }
+    }
+}
+
+private extension View {
+    /// The Wisselbord page behind a setup list: white in light mode, black in dark mode, instead of the grouped grey.
+    /// Its rows may be as low as 44 pt, so the table's rows are the height of their targets, as in the spike's proof.
+    func wisselPage() -> some View {
+        scrollContentBackground(.hidden)
+            .background(WisselColors.page)
+            .environment(\.defaultMinListRowHeight, AttendanceTable.target)
     }
 }
 

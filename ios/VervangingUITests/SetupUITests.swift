@@ -207,6 +207,71 @@ final class SetupUITests: XCTestCase {
         XCTAssertEqual(app.switches["setup.useHistory"].value as? String, "1")
     }
 
+    // MARK: - The table and the plan board (#176)
+
+    /// The table carries the column labels Nr, Naam, Aanwezig and Basis over its rows.
+    @MainActor
+    func testTheTableHasItsColumnLabels() throws {
+        try plantRoster(6)
+        openSetup()
+        let header = app.descendants(matching: .any)["setup.tableHeader"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertEqual(header.label, "Nr, Naam, Aanwezig, Basis")
+        XCTAssertLessThan(header.frame.maxY, present("4").frame.minY + 1, "the labels sit over the first row")
+    }
+
+    /// Every row is a tap target of at least 44 pt: a tap just above or below a present row's own frame still ticks
+    /// it, the "B" key is 44 × 44 pt, and a tap just outside a plan row's frame still picks that row. The rows' own
+    /// frames stay one line high (WideLayoutUITests reads that as "the name is on one line").
+    @MainActor
+    func testEveryRowIsATapTargetOfAtLeastFortyFourPoints() throws {
+        try plantRoster(9)
+        openSetup()
+
+        // Present: 3 pt above the row, then 3 pt below it.
+        let row = present("12")
+        reveal(row)
+        XCTAssertTrue(row.isSelected)
+        XCTAssertLessThan(row.frame.height, 44, "the row's own frame is one line")
+        tap(row, dy: row.frame.minY - 3)
+        XCTAssertTrue(waitFor(row, selected: false), "a tap 3 pt above the row ticks it off")
+        tap(row, dy: row.frame.maxY + 3)
+        XCTAssertTrue(waitFor(row, selected: true), "a tap 3 pt below the row ticks it on again")
+
+        // Basis: the whole key is at least 44 × 44 pt.
+        for number in numbers.prefix(9) {
+            let key = basis(number)
+            reveal(key)
+            // 43.5: the frames come back with rounding errors (43.99999…), as in WideLayoutUITests.
+            XCTAssertGreaterThanOrEqual(key.frame.width, 43.5, "#\(number) Basis is \(key.frame.width) pt wide")
+            XCTAssertGreaterThanOrEqual(key.frame.height, 43.5, "#\(number) Basis is \(key.frame.height) pt tall")
+        }
+
+        // Plan rows: a tap 3 pt above one bench row picks it, a tap 3 pt below another swaps them.
+        pickBasisvijf(["4", "7", "8", "10", "11"])
+        tapReveal(app.buttons["Blokken van 5 minuten"])
+        reveal(app.descendants(matching: .any)["setup.grid"])
+        let bench = Array(gridRows().dropFirst(5))
+        let a = bench[1], b = bench[2]
+        let aLabel = a.label, bLabel = b.label
+        reveal(b)
+        XCTAssertLessThan(a.frame.height, 44, "the plan row's own frame is one line")
+        tap(a, dy: a.frame.minY - 3)
+        XCTAssertEqual(message(), "\(aLabel) gekozen. Tik de speler aan om mee te ruilen.")
+        tap(b, dy: b.frame.maxY + 3)
+        XCTAssertEqual(message(), "\(name(aLabel)) en \(name(bLabel)) geruild.")
+    }
+
+    /// Taps the screen at the element's horizontal middle and the given height.
+    @MainActor private func tap(_ element: XCUIElement, dy: CGFloat) {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: element.frame.midX, dy: dy)).tap()
+    }
+
+    @MainActor private func waitFor(_ element: XCUIElement, selected: Bool) -> Bool {
+        let predicate = NSPredicate(format: "isSelected == %@", NSNumber(value: selected))
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: 5) == .completed
+    }
+
     // MARK: - Large text (#200)
 
     /// At Accessibility L (the size phase 6 aims at, #180) every attendance row shows its whole short name, every plan
@@ -418,13 +483,16 @@ final class SetupUITests: XCTestCase {
     }
 
     /// Whether the element can be tapped where it is: hittable and, unless it is one of the Start bar's own buttons,
-    /// clear of that bar (#150). `isHittable` alone counts a row under the bar as reachable, and a tap there lands on
-    /// Start.
+    /// clear of that bar (#150) and below the navigation bar. `isHittable` alone counts a row under either bar as
+    /// reachable: a tap under the Start bar lands on Start, and one under the status bar scrolls the list to the top
+    /// (the table's taller rows, #176, scroll a row there).
     @MainActor private func isReachable(_ element: XCUIElement) -> Bool {
         guard element.exists, element.isHittable else { return false }
         // Only controls get tapped; a tall element such as the plan grid only needs to be on screen.
         guard [.button, .switch, .textField].contains(element.elementType) else { return true }
         if ["setup.start", "setup.anotherPlan"].contains(element.identifier) { return true }
+        let navigationBar = app.navigationBars["Match"]
+        if navigationBar.exists, element.frame.minY < navigationBar.frame.maxY { return false }
         let bar = app.descendants(matching: .any)["setup.actions"]
         return !bar.exists || !element.frame.intersects(bar.frame)
     }

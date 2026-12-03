@@ -1,9 +1,21 @@
 import SwiftUI
 
-/// The plan grid (decision #7): one row per player (the basisvijf first), one column per block with the quarters set
-/// apart, and the planned minutes. Tapping a row picks the player for a swap (`planGrid` in `public/js/setup.js`).
-/// At the accessibility text sizes each row puts the name and the minutes on one line above its blocks, so neither is
-/// cut away by fixed columns (#200).
+/// The plan as a dot-matrix board (decision #7, in the Wisselbord look of plan decision #49, #176): one row per player
+/// (the basisvijf first, a line under them), one column of dots per block with the quarters set apart, a lit dot for
+/// each block played and the planned minutes at the end of the row. Tapping a row picks the player for a swap
+/// (`planGrid` in `public/js/setup.js`).
+///
+/// The board is opaque content on the page, not glass (plan decision #37): near black in light and dark mode, with a
+/// hairline edge so it reads on black. Text on it is ``WisselColors/boardText``; the lit dots are LED amber, as the
+/// blocks are the app's measure of time (ADR-001). ⚠ Amber for a played block follows the spike's proof; decision
+/// #49 keeps amber for time, and reading a played block as time is the agent's call.
+///
+/// A played block shows as a large lit dot and a block on the bench as a small dim one, so the two differ by size as
+/// well as by light. Each row is a tap target of at least 44 pt: its own frame is 36 pt (the UI tests read that as
+/// "on one line") and its target reaches 4 pt into the gap above and below it.
+///
+/// At the accessibility text sizes each row puts the name and the minutes on one line above its dots, so neither is cut
+/// away by fixed columns (#200).
 struct PlanGrid: View {
     let rows: [PlanRow]
     let blocks: Int
@@ -16,19 +28,32 @@ struct PlanGrid: View {
     private let nameWidth: CGFloat = 92
     /// Room for "16:40" on one line, growing with the text (40 pt at the default size).
     @ScaledMetric(relativeTo: .footnote) private var minWidth: CGFloat = 40
+    /// A lit dot's size, growing with the text; capped so twelve dots still fit side by side.
+    @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 13
 
-    /// The name and the minutes on their own line above the blocks.
+    /// A row's own height, and the gap between rows; together one 44 pt tap target per row.
+    private static let rowHeight = AttendanceTable.lineHeight
+    private static let rowGap = 2 * AttendanceTable.targetOutset
+    /// The board's inner margin, and the corner of the board and of a picked row.
+    private static let inset: CGFloat = 10
+    private static let corner: CGFloat = 16
+
+    /// The name and the minutes on their own line above the dots.
     private var stacked: Bool { typeSize.isAccessibilitySize }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if index == starters {
-                    // The line under the basisvijf.
-                    Rectangle().fill(.secondary).frame(height: 1.5).padding(.vertical, 2)
-                } else if index > 0 {
-                    Divider()
+                if index > 0 {
+                    // The line under the basisvijf stands out; the others are hairlines.
+                    let underStarters = index == starters
+                    Rectangle()
+                        .fill(WisselColors.boardText.opacity(underStarters ? 0.55 : 0.14))
+                        .frame(height: underStarters ? 1.5 : 0.5)
+                        .frame(height: Self.rowGap)
+                        // The line sits inside the rows' tap targets, so it must not take their taps.
+                        .allowsHitTesting(false)
                 }
                 rowView(row)
             }
@@ -36,6 +61,12 @@ struct PlanGrid: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Plan: spelers per blok, met de geplande minuten"))
         .accessibilityIdentifier("setup.grid")
+        .padding(Self.inset)
+        .background(WisselColors.board, in: .rect(cornerRadius: Self.corner))
+        .overlay {
+            RoundedRectangle(cornerRadius: Self.corner)
+                .strokeBorder(WisselColors.muted.opacity(0.45), lineWidth: 0.5)
+        }
     }
 
     @ViewBuilder
@@ -58,15 +89,17 @@ struct PlanGrid: View {
                 }
             }
         }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.bottom, 4)
+        .wisselLabel(.caption2)
+        .foregroundStyle(WisselColors.boardText)
+        .padding(.horizontal, 6)
+        .padding(.bottom, 6)
     }
 
-    /// The block numbers. At the accessibility sizes they shrink to fit their column instead of running into each other.
+    /// The block numbers, in the label type but without its tracking, which would run "10 11 12" together. At the
+    /// accessibility sizes they shrink to fit their column instead of running into each other.
     private var blockNumbers: some View {
         blockCells { b in
-            let number = Text(verbatim: "\(b + 1)").monospacedDigit().lineLimit(1)
+            let number = Text(verbatim: "\(b + 1)").tracking(0).monospacedDigit().lineLimit(1)
             Group {
                 if stacked { number.minimumScaleFactor(0.4) } else { number.fixedSize() }
             }
@@ -77,21 +110,19 @@ struct PlanGrid: View {
     private func rowView(_ row: PlanRow) -> some View {
         let isSelected = row.id == selected
         // One line: the rugnummer in full, the name cut with … where the room runs out (#152).
-        let name = HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(verbatim: "#\(row.player.number)").monospacedDigit().foregroundStyle(.secondary).fixedSize()
-            Text(verbatim: row.player.name).lineLimit(1).truncationMode(.tail)
+        let name = HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(verbatim: row.player.number)
+                .font(WisselType.number(.subheadline))
+                .fixedSize()
+            Text(verbatim: row.player.name)
+                .font(WisselType.name(.footnote))
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
-        .font(.footnote)
         let minutes = Text(verbatim: formatSeconds(row.seconds))
-            .font(.footnote)
-            .monospacedDigit()
+            .font(WisselType.number(.footnote))
             .lineLimit(1)
-        let blocks = blockCells { b in
-            RoundedRectangle(cornerRadius: 3)
-                .fill(row.plays[b] ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
-                .frame(height: 18)
-                .padding(.horizontal, 1)
-        }
+        let dots = blockCells { b in dot(lit: row.plays[b]) }
         return Button {
             onTap(row.id)
         } label: {
@@ -103,19 +134,30 @@ struct PlanGrid: View {
                             Spacer(minLength: 0)
                             minutes.fixedSize()
                         }
-                        blocks
+                        dots
                     }
+                    .padding(.vertical, 4)
                 } else {
                     HStack(spacing: 0) {
                         name.frame(width: nameWidth, alignment: .leading)
-                        blocks
+                        dots
                         minutes.frame(width: minWidth, alignment: .trailing)
                     }
                 }
             }
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
-            .background(isSelected ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 6))
+            .foregroundStyle(WisselColors.boardText)
+            .padding(.horizontal, 6)
+            .frame(minHeight: Self.rowHeight)
+            // A picked row: a light band with an edge, so it shows by more than a shade.
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(WisselColors.boardText.opacity(0.16))
+                        .strokeBorder(WisselColors.boardText.opacity(0.7), lineWidth: 1.5)
+                }
+            }
+            .contentShape(.interaction, TallerTarget(outset: AttendanceTable.targetOutset))
+            .contentShape(.accessibility, Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
@@ -125,13 +167,22 @@ struct PlanGrid: View {
         .accessibilityIdentifier("setup.row.\(row.player.number)")
     }
 
-    /// The blocks, with a small gap before each new quarter.
+    /// One block's dot: large and lit when the player plays it, small and dim on the bench.
+    private func dot(lit: Bool) -> some View {
+        let size = min(dotSize, 22)
+        return Circle()
+            .fill(lit ? WisselColors.signal : WisselColors.boardText.opacity(0.24))
+            .frame(width: lit ? size : size * 0.5, height: lit ? size : size * 0.5)
+            .frame(height: size)
+    }
+
+    /// The blocks, with a gap before each new quarter.
     private func blockCells(@ViewBuilder _ cell: @escaping (Int) -> some View) -> some View {
         HStack(spacing: 0) {
             ForEach(0..<blocks, id: \.self) { b in
                 cell(b)
                     .frame(maxWidth: .infinity)
-                    .padding(.leading, b > 0 && b % blocksPerQuarter == 0 ? 4 : 0)
+                    .padding(.leading, b > 0 && b % blocksPerQuarter == 0 ? 6 : 0)
             }
         }
     }
