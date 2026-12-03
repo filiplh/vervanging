@@ -148,12 +148,12 @@ struct PlanGrid: View {
             .foregroundStyle(WisselColors.boardText)
             .padding(.horizontal, 6)
             .frame(minHeight: Self.rowHeight)
-            // A picked row: a light band with an edge, so it shows by more than a shade.
+            // A picked row: an outline on the plain board, so its text stays on the board fill (an allowed pair) and the
+            // pick shows by shape, not by a shade.
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(WisselColors.boardText.opacity(0.16))
-                        .strokeBorder(WisselColors.boardText.opacity(0.7), lineWidth: 1.5)
+                        .strokeBorder(WisselColors.boardText, lineWidth: 2)
                 }
             }
             .contentShape(.interaction, TallerTarget(outset: AttendanceTable.targetOutset))

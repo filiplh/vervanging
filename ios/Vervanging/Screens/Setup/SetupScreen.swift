@@ -147,7 +147,7 @@ private struct SetupContent: View {
             if let runningMatch { backToMatch(runningMatch) }
             Text("Voeg eerst minstens \(SetupModel.onCourt) spelers toe bij Spelers.")
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WisselColors.muted)
                 .accessibilityIdentifier("setup.tooFew")
             Button(action: onShowSpelers) { Text("Naar Spelers").frame(minHeight: Self.buttonLabelHeight) }
                 .buttonStyle(.borderedProminent)
@@ -155,6 +155,7 @@ private struct SetupContent: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WisselColors.page)
     }
 
     // MARK: - Aanwezig en basisvijf
@@ -179,6 +180,7 @@ private struct SetupContent: View {
         } header: {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Aanwezig en basisvijf")
+                    .foregroundStyle(WisselColors.muted)
                 Text("Aanwezig: \(model.present.count) · Basisvijf: \(model.start.count) van \(SetupModel.onCourt)")
                     .font(.footnote)
                     .foregroundStyle(WisselColors.muted)
@@ -195,13 +197,16 @@ private struct SetupContent: View {
     // MARK: - Schema and history
 
     private var scheduleSection: some View {
-        Section("Schema") {
+        Section {
             Picker("Schema", selection: Binding(get: { model.schedule }, set: { model.setSchedule($0) })) {
                 Text("Gelijke minuten").tag("equal")
                 Text("Blokken van 5 minuten").tag("five")
             }
             .pickerStyle(.inline)
             .labelsHidden()
+            .foregroundStyle(WisselColors.ink)
+        } header: {
+            Text("Schema").foregroundStyle(WisselColors.muted)
         }
         .listRowBackground(WisselColors.page)
     }
@@ -210,9 +215,10 @@ private struct SetupContent: View {
         Section {
             Toggle("Houd rekening met vorige matchen",
                    isOn: Binding(get: { model.history.useHistory }, set: { model.setUseHistory($0) }))
+                .foregroundStyle(WisselColors.ink)
                 .accessibilityIdentifier("setup.useHistory")
         } header: {
-            Text("Vorige matchen")
+            Text("Vorige matchen").foregroundStyle(WisselColors.muted)
         } footer: {
             Group {
                 let count = model.history.matches.count
@@ -224,6 +230,7 @@ private struct SetupContent: View {
                     Text("\(count) matchen bewaard. Aan: de extra blokken gaan naar wie in vorige matchen het minst speelde.")
                 }
             }
+            .foregroundStyle(WisselColors.muted)
             .accessibilityIdentifier("setup.historyNote")
         }
         .listRowBackground(WisselColors.page)
@@ -231,7 +238,10 @@ private struct SetupContent: View {
 
     private var opponentSection: some View {
         Section {
-            TextField("Tegenstander (niet verplicht)", text: $model.opponent)
+            // The placeholder in muted, the text in ink: both pairs on the page (`WisselColors.textPairs`).
+            TextField("Tegenstander (niet verplicht)", text: $model.opponent,
+                      prompt: Text("Tegenstander (niet verplicht)").foregroundStyle(WisselColors.muted))
+                .foregroundStyle(WisselColors.ink)
                 .autocorrectionDisabled(true)
                 .textInputAutocapitalization(.words)
                 .focused($opponentFocused)
@@ -258,10 +268,18 @@ private struct SetupContent: View {
                     .accessibilityIdentifier("setup.note")
             }
             if !model.message.isEmpty {
-                Text(model.message)
-                    .foregroundStyle(model.message == SetupModel.saveFailed ? .red : WisselColors.ink)
-                    .accessibilityIdentifier("setup.message")
-                    .accessibilityAddTraits(.updatesFrequently)
+                // Ink on the page, as every text here (`WisselColors.textPairs` has no red for the page). A failed
+                // save carries a warning symbol, so it reads as one without a colour of its own.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if model.message == SetupModel.saveFailed {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .accessibilityHidden(true)
+                    }
+                    Text(model.message)
+                        .accessibilityIdentifier("setup.message")
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+                .foregroundStyle(WisselColors.ink)
             }
             if let plan = model.plan {
                 // The board is the row itself: it sits on the page with the list's margins, and the grid inside it
@@ -273,7 +291,7 @@ private struct SetupContent: View {
                     .listRowSeparator(.hidden)
             }
         } header: {
-            Text("Plan")
+            Text("Plan").foregroundStyle(WisselColors.muted)
         }
         .listRowBackground(WisselColors.page)
     }
