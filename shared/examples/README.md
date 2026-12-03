@@ -19,8 +19,8 @@ node scripts/export-examples.mjs --check   # compares the files with what the JS
 
 `--check` exits 0 with the last line `<n> examples match`, or exits 1 and names each example that is out of date,
 missing or not in the list. `node --test` runs it (`scripts/export-examples.test.js`), so verify fails when an example
-goes stale. Re-running the export on an unchanged tree changes no file. During phase 3 the JS rules change only for
-bug fixes (plan decision #36); such a fix regenerates the examples in the same PR.
+goes stale. Re-running the export on an unchanged tree changes no file. While the web app lives, the JS rules change
+only for bug fixes (plan decisions #36, #45); such a fix regenerates the examples in the same PR.
 
 ## One file
 
