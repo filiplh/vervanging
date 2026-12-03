@@ -46,11 +46,13 @@ struct TimeBoard: View {
     let blocks: Int
     let blocksPerQuarter: Int
     let motion: BoardMotion
-    /// Smaller numbers for the wide layout's narrower column.
+    /// The wide layout's version (#143), so the whole match still fits the inner screen turned: "Wissel op", the time
+    /// and the block on one row, smaller numbers, and no LED strip (it did not fit the turned inner screen with In the
+    /// zone open). ⚠ Arrangement chosen by the agent; the wide layout's own look is #179's.
     var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 12) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
             // The block beside the time while both fit on one line; under it at the larger text sizes, so neither is
             // cut.
             ViewThatFits(in: .horizontal) {
@@ -64,9 +66,10 @@ struct TimeBoard: View {
                     blockLabel
                 }
             }
-            LEDStrip(block: block, blocks: blocks, perQuarter: blocksPerQuarter)
+            if !compact { strip }
         }
-        .padding(compact ? 12 : 16)
+        .padding(.horizontal, compact ? 10 : 16)
+        .padding(.vertical, compact ? 5 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .boardSurface()
         .accessibilityElement(children: .contain)
@@ -74,25 +77,29 @@ struct TimeBoard: View {
     }
 
     private var time: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Group {
             switch subTime {
             case let .sub(clockSeconds):
-                Text("Wissel op")
+                let label = Text("Wissel op")
                     .wisselLabel(.subheadline)
                     .foregroundStyle(WisselColors.boardText)
-                Text(verbatim: formatSeconds(clockSeconds))
-                    .wisselBoardNumber(size: compact ? 44 : 64)
+                let clock = Text(verbatim: formatSeconds(clockSeconds))
+                    .wisselBoardNumber(size: compact ? 24 : 64)
                     .foregroundStyle(WisselColors.signal)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
                     .contentTransition(motion.transition)
+                if compact {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) { label; clock }
+                } else {
+                    VStack(alignment: .leading, spacing: 0) { label; clock }
+                }
             case .endQuarter:
                 word(Text("Einde kwart"), colour: WisselColors.signal)
             case .endMatch:
                 word(Text("Laatste blok"), colour: WisselColors.boardText)
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
         .animation(motion.animation, value: subTime)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: subTimeText))
@@ -100,10 +107,14 @@ struct TimeBoard: View {
         .accessibilityIdentifier("live.subTime")
     }
 
+    private var strip: some View {
+        LEDStrip(block: block, blocks: blocks, perQuarter: blocksPerQuarter)
+    }
+
     /// "Einde kwart" or "Laatste blok" in the board's big type, over as many lines as the text size needs.
     private func word(_ text: Text, colour: Color) -> some View {
         text
-            .wisselBoardNumber(size: compact ? 32 : 44)
+            .wisselBoardNumber(size: compact ? 24 : 44)
             .foregroundStyle(colour)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -157,7 +168,7 @@ private struct LEDStrip: View {
 /// The substitution board, as the referee holds it up: "Bij de volgende wissel", then ▼ Eruit on the left with the
 /// jersey numbers in red and ▲ Erin on the right in green, each number over its player's name. In and out are told by
 /// the arrow, the word and the side, never by colour alone. In the wide layout (`compact`) each number sits beside its
-/// name, so the whole match still fits the inner screen.
+/// name and the heading is left out, so the whole match still fits the inner screen.
 ///
 /// The rows are kept by their place in the column, not by player, so a number that changes after a Wissel or an undo
 /// rolls to the new one (or, with Reduce Motion, is swapped). Each row is one element for VoiceOver and the UI tests,
@@ -170,11 +181,15 @@ struct SubstitutionBoard: View {
     var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 12) {
-            Text("Bij de volgende wissel")
-                .wisselLabel(.subheadline)
-                .foregroundStyle(WisselColors.boardText)
-                .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
+            // The wide layout leaves the heading out, so the whole match fits the inner screen turned; ▼ Eruit and ▲ Erin
+            // still say what the numbers are, on screen and to VoiceOver. ⚠ Agent's call, for #179 to revisit.
+            if !compact {
+                Text("Bij de volgende wissel")
+                    .wisselLabel(.subheadline)
+                    .foregroundStyle(WisselColors.boardText)
+                    .accessibilityAddTraits(.isHeader)
+            }
             HStack(alignment: .top, spacing: compact ? 10 : 16) {
                 column(.off)
                 Rectangle()
@@ -185,7 +200,7 @@ struct SubstitutionBoard: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(compact ? 12 : 16)
+        .padding(compact ? 8 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .boardSurface()
         .accessibilityElement(children: .contain)
@@ -235,7 +250,7 @@ struct SubstitutionBoard: View {
         Group {
             if compact {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    number.font(WisselType.number(.title2)).fixedSize()
+                    number.font(WisselType.number(.title3)).fixedSize()
                     name
                 }
             } else {
