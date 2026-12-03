@@ -50,8 +50,8 @@ Core skills find the plan, the decisions, the spike write-ups and the grill file
   with Xcode 27.2, minimum iOS 27.0. The rules are a pure Swift package that imports only Foundation; the screens use
   it and never compute rules themselves. No third-party Swift packages without a person's approval (see Dependencies).
 - The match rules exist twice while the web app lives: `public/js` and the Swift package. Both test suites run the
-  shared examples in `shared/examples/` and must give exactly the same output. During phase 3 the JS rules change only
-  for bug fixes, and each fix lands in Swift too, with an updated example (plan decision #36).
+  shared examples in `shared/examples/` and must give exactly the same output. While the web app lives, the JS rules
+  change only for bug fixes, and each fix lands in Swift too, with an updated example (plan decisions #36, #45).
 
 The commands every agent uses are in `factory.yaml` › `commands` (`setup`, `verify`, `serve`, `checks`). Run them
 from the repo root of your worktree; never invent another way to run the tests.
