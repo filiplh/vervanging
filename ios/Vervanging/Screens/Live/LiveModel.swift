@@ -53,6 +53,9 @@ final class LiveModel {
     private(set) var actions = 0
     /// In the zone or Extra minuten chosen for the coming wissel; nil when none is. Any action clears it, as on the web.
     private(set) var zone: Zone?
+    /// Goes up by one after every Wissel (or Einde match) that went through, so the screen can give its haptic once per
+    /// wissel and never for an ignored second tap, a refusal or an undo (#174).
+    private(set) var wissels = 0
 
     @ObservationIgnored private let store: MatchStore
     @ObservationIgnored private let history: HistoryStore
@@ -165,7 +168,9 @@ final class LiveModel {
         if let last = lastWisselAt, at.timeIntervalSince(last) < Self.doubleTapInterval { return }
         lastWisselAt = at
         let zone = zone
+        let before = state
         act({ try $0.wissel(keep: zone?.keep, bench: zone?.bench, extra: zone?.extra ?? false) }, confirm: wisselLine)
+        if state != before { wissels += 1 }
     }
 
     /// In the zone: `keep` (due off) stays on at the coming wissel, with the engine's proposed player staying on the

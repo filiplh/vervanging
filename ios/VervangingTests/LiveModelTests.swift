@@ -254,6 +254,60 @@ struct LiveModelTests {
         #expect(model.keepsScreenAwake)
     }
 
+    // MARK: - The Wissel counter (the haptic, #174)
+
+    @Test func theWisselCounterGoesUpOncePerWisselThatGoesThroughIncludingEindeMatch() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        #expect(model.wissels == 0, "a new match has had no wissel")
+        for block in 2...12 {
+            wissel(model, clock, times: 1)
+            #expect(model.state.block == block)
+            #expect(model.wissels == block - 1, "one per wissel")
+        }
+        wissel(model, clock, times: 1)
+        #expect(model.state.ended)
+        #expect(model.wissels == 12, "Einde match is a wissel that goes through too")
+    }
+
+    @Test func anIgnoredSecondTapUndoAndATapAfterTheEndLeaveTheWisselCounterAlone() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        model.tapWissel()
+        clock.advance(0.3)
+        model.tapWissel()
+        #expect(model.state.block == 2)
+        #expect(model.wissels == 1, "the ignored second tap gives no haptic (#49)")
+
+        clock.advance(1)
+        model.undo()
+        #expect(model.state.block == 1)
+        #expect(model.wissels == 1, "Ongedaan maken is not a wissel")
+
+        wissel(model, clock, times: 12)
+        #expect(model.state.ended)
+        #expect(model.wissels == 13)
+        // After the end the engine leaves the match as it is: the tap does not go through.
+        let ended = model.state
+        wissel(model, clock, times: 1)
+        #expect(model.state == ended)
+        #expect(model.wissels == 13, "a Wissel that changes nothing gives no haptic")
+    }
+
+    @Test func aRestoredMatchStartsTheWisselCounterAtZero() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        wissel(model, clock, times: 5)
+        #expect(model.wissels == 5)
+
+        let again = LiveModel(match: try #require(store.load()), store: store, now: { clock.now })
+        #expect(again.state.block == 6)
+        #expect(again.wissels == 0, "a relaunch is not a wissel: no haptic on opening the screen")
+        clock.advance(1)
+        again.tapWissel()
+        #expect(again.wissels == 1)
+    }
+
     // MARK: - Saved after every tap, restored on launch
 
     @Test func theMatchIsSavedAtStartAndAfterEveryTap() throws {
@@ -388,6 +442,7 @@ struct LiveModelTests {
         #expect(model.state.block == 2)
         #expect(model.message == SetupModel.saveFailed)
         #expect(!model.confirmed)
+        #expect(model.wissels == 1, "the wissel went through on screen, so it gives its haptic")
     }
 
     // MARK: - Helpers
