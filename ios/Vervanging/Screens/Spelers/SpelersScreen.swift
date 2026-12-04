@@ -256,7 +256,13 @@ struct SpelersScreen: View {
             onRemove: { removing = player }
         )
         .listRowBackground(
-            player.id == model.editingId ? WisselColors.signalText.opacity(0.12) : WisselColors.page
+            // The row being edited keeps the page fill, so its ink text stays on a tested pair (WisselColors.textPairs),
+            // and shows a 2 pt ink outline instead of a tint, like the picked plan row on the setup screen (#221).
+            WisselColors.page.overlay {
+                if player.id == model.editingId {
+                    Rectangle().strokeBorder(WisselColors.ink, lineWidth: 2)
+                }
+            }
         )
     }
 
