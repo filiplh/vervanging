@@ -646,7 +646,8 @@ final class WideLayoutUITests: XCTestCase {
     }
 
     /// Lays the setup out at the inner screen's size in the debug canvas (`VERVANGING_CANVAS` with
-    /// `VERVANGING_CANVAS_SETUP=1`), picks a basisvijf and checks that every plan row is in view at once.
+    /// `VERVANGING_CANVAS_SETUP=1`), picks a basisvijf, checks that every plan row is in view at once, swaps two rows,
+    /// and starts the match with Start.
     @MainActor private func checkInnerSetup(_ canvasSpec: String, players: Int, name: String, long: Bool = false,
                                             fullRows: Bool = false, leastRow: CGFloat = 23.5) throws {
         if long { try plantLongNameRoster() } else { try plantRoster(players) }
@@ -677,7 +678,8 @@ final class WideLayoutUITests: XCTestCase {
         let bar = app.descendants(matching: .any)["setup.actions"]
         let start = app.buttons["setup.start"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
-        // Start in view: `isHittable` says no for the bar's buttons in the scaled canvas window, so its frame is read.
+        // Start in view: `isHittable` says no for the bar's buttons in the scaled canvas window, so its frame is read
+        // here, and at the end a tap on that spot must start the match (PR #235 review).
         XCTAssertTrue(waitUntil { start.isEnabled }, "Start is on with a basisvijf")
         XCTAssertTrue(canvas.frame.insetBy(dx: -0.5, dy: -0.5).contains(start.frame), "Start is in view: \(start.frame)")
         // The plan sits beside the table and starts near the top.
@@ -722,6 +724,16 @@ final class WideLayoutUITests: XCTestCase {
         second.tap()
         let message = app.staticTexts["setup.message"]
         XCTAssertTrue(waitUntil { message.exists && message.label.hasSuffix("geruild.") }, "\(name): the two rows swapped")
+
+        // Start takes its tap where it is drawn: a tap on the middle of its frame (not on the element, which XCUITest
+        // would only reach through `isHittable`) lands on whatever is on top there, so anything covering Start fails
+        // here. The match starts: the setup's canvas closes and the live screen's opens on block 1.
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let live = app.windows["debug.canvas"]
+        XCTAssertTrue(live.waitForExistence(timeout: 10), "\(name): Start opens the live screen in its canvas")
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5), "\(name): the match starts at block 1")
+        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5), "\(name): with Wissel")
+        XCTAssertTrue(waitUntil { !canvas.exists }, "\(name): the setup's canvas closes")
     }
 
     // MARK: - The Duo's inner screen
