@@ -253,8 +253,12 @@ final class LiveUITests: XCTestCase {
         XCTAssertEqual(button.label, label)
         let read = try readText(button)
         XCTAssertFalse(read.contains("…") || read.contains("..."), "\(id) is cut: \(read)")
+        // Every letter of the label, in order, is in the picture: a cut label ("Ongedaan mak…") misses some. Not an
+        // exact match: on the amber glass of Wissel (#175) the simulator's Vision reads the whole, uncut "WISSEL" as
+        // "WISSELR", and reads any crop of the same picture as "WISSEL" (seen on iOS 27.2), so the extra letter is
+        // the recogniser's, not the screen's.
         let letters = { (text: String) in text.lowercased().filter(\.isLetter) }
-        XCTAssertEqual(letters(read), letters(label), "\(id) shows \"\(read)\", not \"\(label)\"")
+        XCTAssertTrue(letters(read).contains(letters(label)), "\(id) shows \"\(read)\", not \"\(label)\"")
     }
 
     /// The text Vision reads in a picture of the element, its lines from top to bottom joined with spaces.
