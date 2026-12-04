@@ -206,6 +206,33 @@ struct LiveActionsModelTests {
         #expect(!model.confirmed)
     }
 
+    /// Each row's menu (#175) offers Uit for a player not uit, Terug for a player uit while a next block exists, and
+    /// nothing for a player uit in the last block or for anyone after the end.
+    @Test func eachRowOffersUitOrTerugOrNothing() throws {
+        let clock = Clock()
+        let model = try model(clock: clock)
+        func action(_ player: Player) -> LiveModel.RowAction? {
+            model.minutes.first { $0.player.id == player.id }.flatMap(model.action(for:))
+        }
+        let player = try #require(model.onCourt.first)
+        let benched = try #require(model.players.first { !model.onCourt.contains($0) })
+        #expect(action(player) == .uit, "on court")
+        #expect(action(benched) == .uit, "on the bench")
+
+        model.uit(player)
+        #expect(action(player) == .terug, "uit, with a next block")
+        #expect(action(benched) == .uit)
+
+        wissel(model, clock, times: 11)
+        #expect(model.isLastBlock)
+        #expect(action(player) == nil, "uit in the last block: Terug cannot apply")
+        #expect(action(benched) == .uit, "Uit works in the last block too")
+
+        wissel(model, clock)
+        #expect(!model.isRunning)
+        #expect(model.minutes.allSatisfy { model.action(for: $0) == nil }, "nothing after the end")
+    }
+
     @Test func uitBelowFiveAvailablePlayersIsRefusedWithTheReason() throws {
         let clock = Clock()
         let model = try model(6, clock: clock)

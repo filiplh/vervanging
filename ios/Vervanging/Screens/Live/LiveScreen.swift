@@ -4,9 +4,11 @@ import VervangingCore
 /// The live screen (plan decisions #8, #9, #11, #12, #17, #18, #24, #25, #27): at the top the time board (when the block
 /// ends on the official clock, the block, the LED strip) and the substitution board (who goes off and comes on at the
 /// next wissel) in the Wisselbord look (#49, #174), with In the zone and Extra minuten under it; then every player's
-/// minutes at a glance, who is on court, one big Wissel button with Ongedaan maken beside it, and the full minutes table
-/// below with Uit and Terug. After the last block it shows the minutes per player. One layout, no separate focus state
-/// for the wissel moment (decision #51).
+/// minutes at a glance, who is on court, one big amber Wissel button with Ongedaan maken beside it, and the full minutes
+/// table below as a stat sheet, with Uit and Terug in a menu on each row (#175). After the last block it shows the
+/// minutes per player in the same stat sheet. One layout, no separate focus state for the wissel moment (decision #51).
+/// All text is in the `WisselColors` tokens, only on the fills `WisselColors.textPairs` allows (here the page), and
+/// glass stays in the bar (decision #37).
 /// Copy and behaviour follow the web app's live screen (`liveScreen` in `public/js/live.js`). On the Duo's inner screen
 /// everything sits side by side in columns, so a match needs no scrolling (#105, #143). No timer of any kind (ADR-001).
 struct LiveScreen: View {
@@ -83,6 +85,9 @@ struct LiveScreen: View {
                 }
                 // On the inner screen a match fits without scrolling: the page then stays still instead of bouncing (#143).
                 .scrollBounceBehavior(layout.isWide ? .basedOnSize : .automatic)
+                // The system's hard edge under the Wissel bar: the amber glass is light, and text scrolling under it
+                // showed through the button's black label (Vision read "WISSEL" as "WISSELR" at Accessibility L, #175).
+                .scrollEdgeEffectStyle(.hard, for: .bottom)
                 // After every action the line under it is brought into view, also when the coach had scrolled down the
                 // minutes table (or tapped Uit there): it is the only answer to the tap (PR #130 review). Choosing In the
                 // zone, or switching Extra minuten, brings the zone choice into view, as the web does for its toggle
@@ -94,6 +99,7 @@ struct LiveScreen: View {
             .onChange(of: geometry.size.width, initial: true) { _, width in wideWidth = max(0, width - 32) }
         }
         .measuresWideLayout($layout)
+        .background(WisselColors.page)
         .safeAreaBar(edge: .bottom) { actions }
         // A firm tap under the finger once per wissel that went through, never for an ignored second tap, a refusal or
         // an undo (#174). ⚠ Not felt on a real iPhone: the simulator plays no haptics.
@@ -226,8 +232,10 @@ struct LiveScreen: View {
     /// "Op het veld" and who is on court.
     private var courtList: some View {
         VStack(alignment: .leading, spacing: 2) {
+            // A headline, not the label look: the UI tests take its height as one line of body text (#152).
             Text("Op het veld")
                 .font(.headline)
+                .foregroundStyle(WisselColors.ink)
                 .accessibilityAddTraits(.isHeader)
             NameList(players: model.onCourt, id: "live.court", emphasis: true)
         }
@@ -238,7 +246,7 @@ struct LiveScreen: View {
         ForEach(model.replacements, id: \.starter.id) { pair in
             Text("\(LiveModel.label(pair.replacement)) kwam erin voor \(LiveModel.label(pair.starter)) (uit). Het blok telt voor \(LiveModel.label(pair.starter)).")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WisselColors.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 4)
                 .accessibilityIdentifier("live.replaced.\(pair.starter.number)")
@@ -301,9 +309,16 @@ struct LiveScreen: View {
                 }
             }
         }
+        // Ink on the page, inside a hairline: no fill of its own under the text, since `WisselColors.textPairs` pairs
+        // text with the page only (#175). The switch keeps the system's own colours: no text sits on its track.
+        .foregroundStyle(WisselColors.ink)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.fill.quaternary, in: .rect(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(WisselColors.muted.opacity(0.45), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .id(Self.zoneID)
     }
 
@@ -322,18 +337,26 @@ struct LiveScreen: View {
 
     // MARK: - The Wissel bar
 
-    /// The confirmation of the last action, or why it failed.
+    /// The confirmation of the last action, or why it failed. Ink on the page in both cases (`WisselColors.textPairs` has
+    /// no red for the page, #175): a refusal or a failed save carries a warning symbol, so it reads as one without a
+    /// colour of its own, as on setup (#176).
     @ViewBuilder
     private var message: some View {
         if !model.message.isEmpty {
-            Text(model.message)
-                .font(.callout)
-                .foregroundStyle(model.confirmed ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("live.message")
-                .accessibilityAddTraits(.updatesFrequently)
-                .id(Self.messageID)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if !model.confirmed {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .accessibilityHidden(true)
+                }
+                Text(model.message)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("live.message")
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            .font(.callout)
+            .foregroundStyle(WisselColors.ink)
+            .id(Self.messageID)
         }
     }
 
@@ -369,21 +392,22 @@ struct LiveScreen: View {
         .accessibilityIdentifier("live.undo")
     }
 
+    /// The one amber action (plan decision #49, the lead's note on #175): LED amber glass with black text, in the board's
+    /// label type, like Start on setup (#176). Nieuwe match takes its place after the end, the end screen's one primary
+    /// action, so it is amber too. ⚠ Nieuwe match in amber is the agent's choice; the spike drew only Wissel and Start.
     @ViewBuilder
     private var mainButton: some View {
         if model.isRunning {
             Button(action: model.tapWissel) {
-                barLabel(Text(model.wisselLabel).font(.title2.bold()), fill: true)
+                barLabel(Text(model.wisselLabel).wisselLabel(.title2), fill: true)
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.extraLarge)
+            .amberAction()
             .accessibilityIdentifier("live.wissel")
         } else {
             Button(action: onNewMatch) {
-                barLabel(Text("Nieuwe match").font(.title3.bold()), fill: true)
+                barLabel(Text("Nieuwe match").wisselLabel(.title3), fill: true)
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.extraLarge)
+            .amberAction()
             .accessibilityIdentifier("live.newMatch")
         }
     }
@@ -392,7 +416,7 @@ struct LiveScreen: View {
     /// in at most `lines` lines, shrunk down to `scale` before it is cut. At the accessibility text sizes it takes the
     /// page's width and as many lines as the text needs, at full size (#199).
     @ViewBuilder
-    private func barLabel(_ text: Text, lines: Int? = nil, scale: CGFloat = 1, fill: Bool = false) -> some View {
+    private func barLabel(_ text: some View, lines: Int? = nil, scale: CGFloat = 1, fill: Bool = false) -> some View {
         if typeSize.isAccessibilitySize {
             text
                 .multilineTextAlignment(.center)
@@ -410,6 +434,17 @@ struct LiveScreen: View {
     }
 }
 
+extension Button {
+    /// The bar's prominent glass action in amber: ``WisselColors/signal`` behind ``WisselColors/onSignal`` text, the one
+    /// pair `WisselColors.textPairs` allows on that fill. The button is never disabled, so no dimmed state shows.
+    @MainActor fileprivate func amberAction() -> some View {
+        buttonStyle(.glassProminent)
+            .controlSize(.extraLarge)
+            .tint(WisselColors.signal)
+            .foregroundStyle(WisselColors.onSignal)
+    }
+}
+
 /// One of the zone's two menus: the choice on one line, a long name cut at its end with … (#152), with the menu's
 /// chevrons; tapping it lists every option in full, with a check mark at the choice. A menu picker draws its own label
 /// and wraps a long name over two lines whatever line limit it gets, so this menu wraps the picker instead.
@@ -423,10 +458,12 @@ private struct ZoneMenu<Options: View>: View {
         Menu {
             options()
         } label: {
+            // Ink, not the tint: the chevrons say it is a menu, and the text stays on a pair the tokens allow (#175).
             HStack(spacing: 4) {
                 chosen.lineLimit(1).truncationMode(.tail)
                 Image(systemName: "chevron.up.chevron.down").imageScale(.small).fontWeight(.semibold)
             }
+            .foregroundStyle(WisselColors.ink)
         }
         .accessibilityLabel(title)
         .accessibilityValue(chosen)
@@ -447,7 +484,9 @@ private struct NameList: View {
                     .fontWeight(emphasis ? .semibold : .regular)
                     .padding(.vertical, 2)
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                    .overlay(alignment: .bottom) { Divider() }
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(WisselColors.muted.opacity(0.35)).frame(height: 0.5).accessibilityHidden(true)
+                    }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: LiveModel.label(player)))
                     .accessibilityIdentifier("\(id).\(player.number)")
@@ -456,27 +495,55 @@ private struct NameList: View {
     }
 }
 
-/// "#11 Hanne", the number in the secondary colour. On one line (#152): the rugnummer always in full, the name cut at
-/// its end with … where the room runs out, never hyphenated or broken mid-word. A player uit is struck through.
-/// The views around it carry the full name for VoiceOver.
+/// "#11 Hanne", the number in muted, the name in ink. On one line (#152): the rugnummer always in full, the name cut at
+/// its end with … where the room runs out, never hyphenated or broken mid-word. The views around it carry the full
+/// name for VoiceOver.
 private struct PlayerName: View {
     let player: Player
-    var struck = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Text(verbatim: "#\(player.number)").foregroundStyle(.secondary).monospacedDigit().fixedSize()
+            Text(verbatim: "#\(player.number)").foregroundStyle(WisselColors.muted).monospacedDigit().fixedSize()
             Text(verbatim: player.name)
-                .strikethrough(struck)
+                .foregroundStyle(WisselColors.ink)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
     }
 }
 
-/// Every player's minutes at a glance (decision #27): small cells in jersey order, six or eight to a row, the number
-/// above the minutes, players on court filled, so all of them fit on a phone without scrolling. The full table is
-/// below. At the accessibility text sizes each cell is wide enough for its whole minutes, so fewer fit to a row (#199).
+/// The stat sheet's look (#175, plan decision #49, `docs/spikes/2026-redesign.md` › The Wisselbord look): ink on the
+/// page, jersey numbers in Compressed Black, and who is on court marked by an amber bar at the row's or cell's leading
+/// edge and by weight (their minutes in Black, the others' in Medium; their name in Semibold), never by colour alone.
+/// A player uit is muted and struck through, with the word "uit" in the table. No glass and no fill under the text
+/// (decision #37); every text sits on the page, a pair `WisselColors.textPairs` allows.
+enum OnCourtCell {
+    /// The text of a cell or row: ink, the same on court as off it (the bar and the weight mark who is on court).
+    static let textName = WisselColors.Name.ink
+    /// The amber bar on who is on court: the amber text tint, which reaches 4.5:1 on the page in every variant (#167).
+    static let barName = WisselColors.Name.signalText
+    /// What both sit on.
+    static let fillName = WisselColors.Name.page
+    static let barWidth: CGFloat = 4
+
+    /// The minutes: Compressed, Black on court and Medium off it, with digits of one width so the column lines up.
+    static func minutesFont(_ style: Font.TextStyle, onCourt: Bool) -> Font {
+        .system(style, weight: onCourt ? .black : .medium).width(.compressed).monospacedDigit()
+    }
+
+    /// The bar on who is on court, a hairline on the others, so the cells read as the columns of one sheet.
+    static func edge(onCourt: Bool) -> some View {
+        Rectangle()
+            .fill(onCourt ? WisselColors.signalText : WisselColors.muted.opacity(0.35))
+            .frame(width: onCourt ? barWidth : 1)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Every player's minutes at a glance (decision #27), in the stat sheet's look (#175): small cells in jersey order, six
+/// or eight to a row, the jersey number above the minutes, who is on court with the amber bar, so all of them fit on a
+/// phone without scrolling. The full table is below. At the accessibility text sizes each cell is wide enough for its
+/// whole minutes, so fewer fit to a row (#199).
 private struct MinutesOverview: View {
     let rows: [MinutesRow]
     /// How many cells to a row; by default six (as on the web) up to twelve players and eight for 13 to 15, so the grid
@@ -485,8 +552,8 @@ private struct MinutesOverview: View {
     var perRow: Int?
 
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// At the accessibility text sizes the narrowest a cell may be: room for "40:00" in the cell's bold callout plus its
-    /// padding, growing with the callout text (#199). `LiveUITests` measures the minutes against the cells.
+    /// At the accessibility text sizes the narrowest a cell may be: room for "40:00" in the cell's minutes font plus its
+    /// bar and padding, growing with the callout text (#199). `LiveUITests` measures the minutes against the cells.
     @ScaledMetric(relativeTo: .callout) private var accessibleCellWidth: CGFloat = 52
 
     private var columns: [GridItem] {
@@ -497,27 +564,28 @@ private struct MinutesOverview: View {
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 4) {
+        LazyVGrid(columns: columns, spacing: 6) {
             ForEach(rows) { row in
-                VStack(spacing: 0) {
-                    Text(verbatim: "#\(row.player.number)").font(.caption)
-                    // A player uit: muted and struck through, as on the web.
-                    Text(verbatim: formatSeconds(row.seconds))
-                        .font(row.out ? .callout : .callout.weight(.semibold))
-                        .strikethrough(row.out)
+                HStack(spacing: 0) {
+                    OnCourtCell.edge(onCourt: row.onCourt)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: row.player.number).font(WisselType.number(.headline))
+                        // A player uit: muted and struck through, as on the web.
+                        Text(verbatim: formatSeconds(row.seconds))
+                            .font(OnCourtCell.minutesFont(.subheadline, onCourt: row.onCourt))
+                            .strikethrough(row.out)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.leading, 5)
+                    .padding(.trailing, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .padding(.horizontal, 3)
-                // On court: bold, in white on a darker blue than the tint, so the text reaches 4.5:1 in light and
-                // dark, with and without Increase Contrast (#167).
-                .fontWeight(row.onCourt ? .bold : nil)
-                .foregroundStyle(row.onCourt ? AnyShapeStyle(OnCourtCell.text)
-                                 : row.out ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                .foregroundStyle(row.out ? WisselColors.muted : WisselColors.ink)
                 .frame(maxWidth: .infinity, minHeight: 38)
-                .background(row.onCourt ? AnyShapeStyle(OnCourtCell.fill) : AnyShapeStyle(.fill.tertiary),
-                            in: .rect(cornerRadius: 8))
+                // The whole cell is the element, as when it had a fill: without one, VoiceOver's frame (and the one the
+                // UI tests measure) would shrink to the texts.
+                .contentShape(.accessibility, Rectangle())
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: "#\(row.player.number)"))
                 .accessibilityValue(minutesValue(row))
@@ -529,18 +597,16 @@ private struct MinutesOverview: View {
     }
 }
 
-/// The colours of an on-court cell in the minutes at a glance (#167). The fill is the colour set `OnCourtFill`, a
-/// darker blue than the system tint (which gave white text 3.5:1 in light mode), with its own Increase Contrast
-/// variants; `LiveColourTests` checks every variant reaches 4.5:1.
-enum OnCourtCell {
-    static let fillName = "OnCourtFill"
-    static let text = Color.white
-    static let fill = Color(fillName)
-}
-
-/// The minutes table: every player by jersey number with their minutes, players on court marked, players uit muted and
-/// struck through with an "uit" tag. While the match runs each row has Uit, or Terug for a player uit while a next
-/// block exists (the Actie column in live.js).
+/// The minutes table as a stat sheet (#175): the columns Nr, Naam and Minuten, every player by jersey number with their
+/// minutes, who is on court with the amber bar and in heavier type, players uit muted and struck through with the word
+/// "uit". While the match runs each row ends in a menu (the ⋯ symbol, a 44 × 44 pt target) with Uit, or Terug for a
+/// player uit while a next block exists (the Actie column in live.js): not a button in the row, so a stray tap while
+/// reading the sheet takes no one out. ⚠ The menu, and the extra tap it asks for, are the agent's choice from the
+/// issue's "a menu per cell or a sheet"; not tried at a match.
+///
+/// The menu is a small popover of SwiftUI buttons rather than a system `Menu`: a system menu's items drop their
+/// accessibility identifier and label (seen in the simulator on iOS 27.2), and the items must keep today's
+/// (`live.uit.4`, "Uit: #4 Lotte").
 private struct MinutesTable: View {
     let heading: String
     let rows: [MinutesRow]
@@ -549,10 +615,16 @@ private struct MinutesTable: View {
 
     /// Below the court on the phone. Beside it on the wide layout upright: its heading level with the other column.
     /// In two halves side by side on the wide layout turned, without heading (the minutes at a glance sit above it), so
-    /// 15 players take eight rows. On the wide layout every Uit and Terug is a full 44 × 44 pt target (#143).
+    /// 15 players take eight rows.
     enum Style { case below, beside, halves }
 
-    private var isWide: Bool { style != .below }
+    /// The Nr column's width, shared by the header and the rows so the columns line up; it grows with the text. ⚠ The
+    /// width is the agent's choice, sized for two digits.
+    @ScaledMetric(relativeTo: .title3) private var numberWidth: CGFloat = 30
+    /// The menu's side: a full 44 pt target (the touch-target guideline, #167).
+    private static let target: CGFloat = 44
+    /// The player whose menu is open, if any.
+    @State private var menuFor: Int?
 
     var body: some View {
         if style == .halves {
@@ -564,18 +636,21 @@ private struct MinutesTable: View {
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 Text(heading)
-                    .font(.headline)
+                    .wisselLabel(.subheadline)
+                    .foregroundStyle(WisselColors.ink)
                     .padding(.bottom, 6)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("live.table.heading")
-                HStack {
-                    Text("Speler")
+                HStack(spacing: 8) {
+                    Text("Nr").frame(width: numberWidth, alignment: .leading)
+                    Text("Naam")
                     Spacer()
                     Text("Minuten")
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
+                .wisselLabel()
+                .foregroundStyle(WisselColors.muted)
+                .padding(.leading, 12)
+                .padding(.trailing, model.isRunning ? Self.target + 8 : 8)
                 .padding(.bottom, 4)
                 .accessibilityHidden(true)
                 rowList(rows[...])
@@ -588,74 +663,138 @@ private struct MinutesTable: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows) { row in
                 HStack(spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        PlayerName(player: row.player, struck: row.out)
-                        // Only the name gives way to a narrow column (#152): the tag and the minutes stay whole.
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: row.player.number)
+                            .font(WisselType.number(.title3))
+                            .frame(minWidth: numberWidth, alignment: .leading)
+                            .fixedSize()
+                        // Only the name gives way to a narrow column (#152): the number, the tag and the minutes stay
+                        // whole.
+                        Text(verbatim: row.player.name)
+                            .font(WisselType.name())
+                            .fontWeight(row.onCourt ? .semibold : .regular)
+                            .strikethrough(row.out)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         if row.out {
-                            Text("uit").font(.subheadline.weight(.semibold)).foregroundStyle(.red).fixedSize()
+                            Text("uit").wisselLabel(.subheadline).foregroundStyle(WisselColors.ink).fixedSize()
                         }
                         Spacer(minLength: 12)
-                        Text(verbatim: formatSeconds(row.seconds)).monospacedDigit().strikethrough(row.out).fixedSize()
+                        Text(verbatim: formatSeconds(row.seconds))
+                            .font(OnCourtCell.minutesFont(.body, onCourt: row.onCourt))
+                            .strikethrough(row.out)
+                            .fixedSize()
                     }
-                    .foregroundStyle(row.out ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                    .foregroundStyle(row.out ? WisselColors.muted : WisselColors.ink)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: LiveModel.label(row.player)))
                     .accessibilityValue(minutesValue(row))
                     .accessibilityIdentifier("live.minutes.\(row.player.number)")
-                    if model.isRunning { action(row) }
+                    if model.isRunning { actionMenu(row) }
                 }
-                .fontWeight(row.onCourt ? .semibold : .regular)
-                .padding(.horizontal, 8)
-                // ⚠ 46 pt: a 44 pt button with a point free above and below. Chosen by the agent (wide layout), and
-                // on the phone too since the buttons became 44 pt targets there (#167).
+                .padding(.leading, 12)
+                .padding(.trailing, model.isRunning ? 0 : 8)
+                // ⚠ 46 pt: a 44 pt target with a point free above and below. Chosen by the agent (wide layout, #143).
                 .frame(minHeight: 46)
                 .overlay(alignment: .leading) {
-                    if row.onCourt { Rectangle().fill(.tint).frame(width: 4) }
+                    if row.onCourt { OnCourtCell.edge(onCourt: true) }
                 }
-                .overlay(alignment: .bottom) { Divider() }
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(WisselColors.muted.opacity(0.35)).frame(height: 0.5).accessibilityHidden(true)
+                }
             }
         }
     }
 
-    /// Uit, or Terug for a player uit; nothing for a player uit in the last block, where Terug cannot apply. The column
-    /// keeps one width, so the minutes stay in line. The button fills a 68 × 44 pt frame on the wide layout and an
-    /// 84 × 44 pt one on the phone, so each one is a target of its own of at least 44 × 44 pt (the touch-target
-    /// guideline, #167).
+    /// The row's menu with Uit or Terug (``LiveModel/action(for:)``); for a player uit in the last block, where Terug
+    /// cannot apply, an empty column of the same width, so the minutes stay in line. VoiceOver reads the ⋯ button as
+    /// today's button ("Uit: #4 Lotte"), and the item inside keeps today's label and identifier (`live.uit.4`,
+    /// `live.terug.4`), so it works as the button did (#103).
     @ViewBuilder
-    private func action(_ row: MinutesRow) -> some View {
-        if isWide {
-            actionButton(row)
-                .controlSize(.regular)
-                .frame(width: 68, height: 44)
-        } else {
-            actionButton(row)
-                .controlSize(.small)
-                .frame(width: 84, height: 44)
-        }
-    }
-
-    private func actionButton(_ row: MinutesRow) -> some View {
-        Group {
-            if !row.out {
-                Button { model.uit(row.player) } label: { label("Uit") }
-                    .accessibilityLabel(Text("Uit: \(LiveModel.label(row.player))"))
-                    .accessibilityIdentifier("live.uit.\(row.player.number)")
-            } else if model.canTerug {
-                Button { model.terug(row.player) } label: { label("Terug") }
-                    .accessibilityLabel(Text("Terug: \(LiveModel.label(row.player))"))
-                    .accessibilityIdentifier("live.terug.\(row.player.number)")
-            } else {
-                Color.clear.frame(height: 1).accessibilityHidden(true)
+    private func actionMenu(_ row: MinutesRow) -> some View {
+        if let action = model.action(for: row) {
+            let label = LiveModel.label(row.player)
+            let spoken = action == .uit ? Text("Uit: \(label)") : Text("Terug: \(label)")
+            let isOpen = Binding(get: { menuFor == row.player.id },
+                                 set: { open in menuFor = open ? row.player.id : nil })
+            Button { menuFor = row.player.id } label: {
+                // Muted on the page, like the table's other secondary marks; a symbol, so no text sits on a fill.
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(WisselColors.muted)
+                    .frame(width: Self.target, height: Self.target)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(spoken)
+            .accessibilityIdentifier("live.menu.\(row.player.number)")
+            .popover(isPresented: isOpen) {
+                RowActionMenu(title: label, action: action, spoken: spoken, number: row.player.number) {
+                    menuFor = nil
+                    switch action {
+                    case .uit: model.uit(row.player)
+                    case .terug: model.terug(row.player)
+                    }
+                }
+            }
+        } else {
+            Color.clear.frame(width: Self.target, height: 1).accessibilityHidden(true)
         }
-        // Not glass: glass is for the bars, not for the table's rows (#167).
-        .buttonStyle(.bordered)
-        .font(.subheadline.weight(.medium))
     }
+}
 
-    /// The button's text; it fills the frame, so the button does.
-    private func label(_ text: LocalizedStringKey) -> some View {
-        Text(text).frame(maxWidth: .infinity, maxHeight: .infinity)
+/// The popover a row's ⋯ opens (#175): the player's label as its title, in muted, and the one action, Uit or Terug, in
+/// ink, a full-width target at least 44 pt tall. It sits on the opaque page, not on glass, so its text keeps a pair
+/// `WisselColors.textPairs` allows; a press draws an ink outline round the action instead of dimming its text.
+private struct RowActionMenu: View {
+    let title: String
+    let action: LiveModel.RowAction
+    let spoken: Text
+    let number: String
+    let perform: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: title)
+                .font(.subheadline)
+                .foregroundStyle(WisselColors.muted)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .accessibilityAddTraits(.isHeader)
+            Button(action: perform) {
+                Group {
+                    switch action {
+                    case .uit: Text("Uit")
+                    case .terug: Text("Terug")
+                    }
+                }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(WisselColors.ink)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(OutlineWhenPressed())
+            .accessibilityLabel(spoken)
+            .accessibilityIdentifier(action == .uit ? "live.uit.\(number)" : "live.terug.\(number)")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(minWidth: 180, alignment: .leading)
+        .presentationBackground(WisselColors.page)
+        .presentationCompactAdaptation(.popover)
+    }
+}
+
+/// A press shows as an ink outline round the label; the label's own colour never changes, so it keeps its contrast
+/// while pressed.
+private struct OutlineWhenPressed: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(WisselColors.ink, lineWidth: configuration.isPressed ? 1.5 : 0)
+            }
     }
 }
 

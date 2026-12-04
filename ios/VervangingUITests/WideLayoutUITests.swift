@@ -255,18 +255,24 @@ final class WideLayoutUITests: XCTestCase {
         // A player on court uit: Terug in the table and who came on for the player under the court.
         let starter = try XCTUnwrap(elements("live.court.").first?.label)
         let number = String(starter.dropFirst().prefix { $0 != " " })
+        // Uit and Terug sit in each row's menu since #175: the ⋯ button, then the item.
+        let menu = app.buttons["live.menu.\(number)"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
         let uit = app.buttons["live.uit.\(number)"]
         XCTAssertTrue(uit.waitForExistence(timeout: 5))
         uit.tap()
-        let terug = app.buttons["live.terug.\(number)"]
-        XCTAssertTrue(terug.waitForExistence(timeout: 5), "Terug for \(starter)")
+        XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "Terug for \(starter)")
         XCTAssertTrue(app.staticTexts["live.replaced.\(number)"].waitForExistence(timeout: 5), "who came on for \(starter)")
-        assertWholeMatchInView(canvas, scale: scale, also: ["live.terug.\(number)", "live.replaced.\(number)"],
+        assertWholeMatchInView(canvas, scale: scale, also: ["live.menu.\(number)", "live.replaced.\(number)"],
                                "\(name), a player uit")
         assertFullSizeTargets(scale: scale, name)
         save("inner-\(name)-uit")
 
         // The targets take their own taps: Terug answers.
+        menu.tap()
+        let terug = app.buttons["live.terug.\(number)"]
+        XCTAssertTrue(terug.waitForExistence(timeout: 5), "Terug in the menu of \(starter)")
         terug.tap()
         XCTAssertTrue(waitUntil { self.app.staticTexts["live.message"].label.contains("terug vanaf het volgende blok") },
                       "Terug was tapped")
@@ -292,7 +298,7 @@ final class WideLayoutUITests: XCTestCase {
             XCTAssertLessThanOrEqual(frame.maxY, bar.frame.minY + 0.5,
                                      "\(context): \(element.identifier) sits above the Wissel bar (\(frame.maxY) > \(bar.frame.minY))")
         }
-        for button in elements("live.uit.") + elements("live.terug.") {
+        for button in elements("live.menu.") {
             XCTAssertTrue(button.isHittable, "\(context): \(button.identifier) can be tapped")
         }
         // Every name on one line (#152), and nothing in the left column runs into the minutes beside it.
@@ -302,7 +308,7 @@ final class WideLayoutUITests: XCTestCase {
                       line: heading.frame.height, rowPadding: 4 * scale, context)
         let rightColumn = elements("live.minutes.").map(\.frame.minX).min() ?? .infinity
         for element in wisselAndCourt() + ids.map({ app.descendants(matching: .any)[$0] }) where element.exists {
-            guard !element.identifier.hasPrefix("live.terug.") else { continue }
+            guard !element.identifier.hasPrefix("live.menu.") else { continue }
             XCTAssertLessThanOrEqual(element.frame.maxX, rightColumn + 0.5,
                                      "\(context): \(element.identifier) stays in its column (\(element.frame))")
         }
@@ -326,9 +332,9 @@ final class WideLayoutUITests: XCTestCase {
     /// the check mark beside it is about 28 pt, two lines about 48 pt (#152).
     private static let setupOneLine: CGFloat = 38
 
-    /// Every Uit and Terug is at least 44 × 44 pt on the inner screen, and no two overlap.
+    /// Every row's menu with Uit or Terug (#175) is at least 44 × 44 pt on the inner screen, and no two overlap.
     @MainActor private func assertFullSizeTargets(scale: CGFloat, _ context: String) {
-        let frames = (elements("live.uit.") + elements("live.terug.")).map { ($0.identifier, $0.frame) }
+        let frames = elements("live.menu.").map { ($0.identifier, $0.frame) }
         XCTAssertFalse(frames.isEmpty)
         for (id, frame) in frames {
             XCTAssertGreaterThanOrEqual(frame.width / scale, 43.5, "\(context): \(id) is \(frame.width / scale) pt wide")
@@ -670,9 +676,9 @@ final class WideLayoutUITests: XCTestCase {
             + elements("live.court.") + elements("live.replaced.")).filter(\.exists)
     }
 
-    /// The minutes: at a glance, and the table with Uit and Terug.
+    /// The minutes: at a glance, and the table with each row's menu with Uit or Terug (#175).
     @MainActor private func minutesElements() -> [XCUIElement] {
-        elements("live.overview.") + elements("live.minutes.") + elements("live.uit.") + elements("live.terug.")
+        elements("live.overview.") + elements("live.minutes.") + elements("live.menu.")
     }
 
     /// Everything the coach needs during a match (#143).
