@@ -10,7 +10,7 @@ import VervangingCore
 /// All text is in the `WisselColors` tokens, only on the fills `WisselColors.textPairs` allows (here the page), and
 /// glass stays in the bar (decision #37).
 /// Copy and behaviour follow the web app's live screen (`liveScreen` in `public/js/live.js`). On the Duo's inner screen
-/// everything sits side by side in columns, so a match needs no scrolling (#105, #143). No timer of any kind (ADR-001).
+/// the boards sit beside the stat sheet, so a match needs no scrolling (#105, #143, #179). No timer of any kind (ADR-001).
 struct LiveScreen: View {
     let model: LiveModel
     /// Back to setup for a new match, from the end of the match.
@@ -157,21 +157,25 @@ struct LiveScreen: View {
     }
 
     /// The time board: "Wissel op 6:40" (or "Einde kwart", "Laatste blok"), the block and the LED strip (#174).
-    private func timeBoard(compact: Bool = false) -> some View {
+    private func timeBoard(_ size: BoardSize = .phone) -> some View {
         TimeBoard(subTime: model.state.subTime, subTimeText: model.subTimeText, block: model.state.block,
                   blocks: model.state.blocks, blocksPerQuarter: model.state.blocksPerQuarter, motion: motion,
-                  compact: compact)
+                  size: size)
     }
 
-    /// The wide layout with the inner screen upright (decision #41, #143): two columns from the top. On the left the
-    /// block's time, the minutes at a glance, who goes off and comes on beside who is on court, who came on for a player
-    /// uit, In the zone and the last action; on the right the minutes table with Uit and Terug, each a 44 pt target.
-    /// ⚠ Arrangement chosen by the agent.
+    // The wide layout for the Duo's inner screen in the Wisselbord look (decision #41, #49, #179): the boards on the left,
+    // the stat sheet on the right, both from the top, so the whole match fits between the bars without scrolling. The
+    // minutes at a glance are left out: the whole stat sheet is in view beside the boards, with the same minutes and the
+    // same amber bars for who is on court. ⚠ Arrangement, column shares and leaving out the minutes at a glance are the
+    // agent's choices, seen only in the debug canvas (plan assumption A6).
+
+    /// The inner screen upright: on the left the time board as on the phone, the substitution board beside who is on
+    /// court, who came on for a player uit, In the zone and the last action; on the right the stat sheet with Uit and
+    /// Terug, each a 44 pt target, one row per player.
     private var playingWide: some View {
         HStack(alignment: .top, spacing: 24) {
             VStack(alignment: .leading, spacing: 8) {
-                timeBoard(compact: true)
-                MinutesOverview(rows: model.minutes, perRow: 6)
+                timeBoard()
                 changeAndCourt(width: wideColumn(0.5, gap: 24))
                 replacementNotes
                 if let change = model.nextChange, !model.zoneCandidates.isEmpty { zoneChoice(change) }
@@ -183,25 +187,23 @@ struct LiveScreen: View {
         }
     }
 
-    /// The wide layout with the inner screen turned (#143): two columns from the top, so the whole match fits between
-    /// the bars without scrolling. On the left the coming wissel and the court: the time, who goes off and comes on
-    /// beside who is on court, who came on for a player uit, In the zone and the last action. On the right the minutes:
-    /// at a glance, eight to a row, and the table with Uit and Terug in two halves, its rows and buttons 44 pt tall, so
-    /// every button is a full-size target even with 15 players. ⚠ Arrangement and column shares chosen by the agent.
+    /// The inner screen turned, which is only about 520 pt tall between the bars: on the left both boards at their wide
+    /// size (``BoardSize/wide``), the substitution board beside who is on court, who came on for a player uit and In the
+    /// zone; on the right the stat sheet in two halves side by side, so 15 players take eight rows of 44 pt targets, and
+    /// the last action under it, right above the Wissel bar.
     private var playingWideTurned: some View {
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
-                timeBoard(compact: true)
+                timeBoard(.wide)
                 changeAndCourt(width: wideColumn(0.40, gap: 20))
                 replacementNotes
                 if let change = model.nextChange, !model.zoneCandidates.isEmpty { zoneChoice(change) }
-                message
             }
             .frame(width: wideColumn(0.40, gap: 20), alignment: .leading)
             VStack(alignment: .leading, spacing: 8) {
-                MinutesOverview(rows: model.minutes, perRow: 8)
                 MinutesTable(heading: String(localized: "Minuten tot nu"), rows: model.minutes, model: model,
                              style: .halves)
+                message
             }
             .frame(width: wideColumn(0.60, gap: 20), alignment: .leading)
         }
@@ -216,7 +218,7 @@ struct LiveScreen: View {
     private func changeAndCourt(width: CGFloat?) -> some View {
         HStack(alignment: .top, spacing: 12) {
             if let change = model.nextChange {
-                nextChange(change, compact: true).frame(width: width.map { ($0 - 24) / 3 * 2 + 12 })
+                nextChange(change, size: .wide).frame(width: width.map { ($0 - 24) / 3 * 2 + 12 })
             }
             courtList.frame(width: width.map { ($0 - 24) / 3 }, alignment: .leading)
         }
@@ -323,8 +325,8 @@ struct LiveScreen: View {
     }
 
     /// The substitution board: ▼ Eruit and ▲ Erin with the jersey numbers and names (#174).
-    private func nextChange(_ change: (off: [Player], on: [Player]), compact: Bool = false) -> some View {
-        SubstitutionBoard(off: change.off, on: change.on, motion: motion, compact: compact)
+    private func nextChange(_ change: (off: [Player], on: [Player]), size: BoardSize = .phone) -> some View {
+        SubstitutionBoard(off: change.off, on: change.on, motion: motion, size: size)
     }
 
     // MARK: - After the end
@@ -548,7 +550,7 @@ private struct MinutesOverview: View {
     let rows: [MinutesRow]
     /// How many cells to a row; by default six (as on the web) up to twelve players and eight for 13 to 15, so the grid
     /// never takes more than two rows and the change below it stays above the Wissel bar on the Duo's outer screen
-    /// (#77). The wide layout sets six upright and eight turned, so the cells keep their full text size.
+    /// (#77). The wide layout has no minutes at a glance: its whole stat sheet is in view (#179).
     var perRow: Int?
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -613,9 +615,9 @@ private struct MinutesTable: View {
     let model: LiveModel
     var style = Style.below
 
-    /// Below the court on the phone. Beside it on the wide layout upright: its heading level with the other column.
-    /// In two halves side by side on the wide layout turned, without heading (the minutes at a glance sit above it), so
-    /// 15 players take eight rows.
+    /// Below the court on the phone. Beside the boards on the wide layout upright: its heading level with the other
+    /// column. In two halves side by side on the wide layout turned, under one heading and each with its own column
+    /// labels, so 15 players take eight rows (#179).
     enum Style { case below, beside, halves }
 
     /// The Nr column's width, shared by the header and the rows so the columns line up; it grows with the text. ⚠ The
@@ -627,36 +629,49 @@ private struct MinutesTable: View {
     @State private var menuFor: Int?
 
     var body: some View {
-        if style == .halves {
-            let half = (rows.count + 1) / 2
-            HStack(alignment: .top, spacing: 12) {
-                rowList(rows.prefix(half))
-                rowList(rows.dropFirst(half))
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(heading)
-                    .wisselLabel(.subheadline)
-                    .foregroundStyle(WisselColors.ink)
-                    .padding(.bottom, 6)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("live.table.heading")
-                HStack(spacing: 8) {
-                    Text("Nr").frame(width: numberWidth, alignment: .leading)
-                    Text("Naam")
-                    Spacer()
-                    Text("Minuten")
+        VStack(alignment: .leading, spacing: 0) {
+            Text(heading)
+                .wisselLabel(.subheadline)
+                .foregroundStyle(WisselColors.ink)
+                .padding(.bottom, 6)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("live.table.heading")
+            if style == .halves {
+                let half = (rows.count + 1) / 2
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        columnLabels
+                        rowList(rows.prefix(half))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 0) {
+                        columnLabels
+                        rowList(rows.dropFirst(half))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .wisselLabel()
-                .foregroundStyle(WisselColors.muted)
-                .padding(.leading, 12)
-                .padding(.trailing, model.isRunning ? Self.target + 8 : 8)
-                .padding(.bottom, 4)
-                .accessibilityHidden(true)
+            } else {
+                columnLabels
                 rowList(rows[...])
             }
-            .padding(.top, style == .below ? 8 : 0)
         }
+        .padding(.top, style == .below ? 8 : 0)
+    }
+
+    /// Nr, Naam and Minuten over the rows, lined up with their columns.
+    private var columnLabels: some View {
+        HStack(spacing: 8) {
+            Text("Nr").frame(width: numberWidth, alignment: .leading)
+            Text("Naam")
+            Spacer()
+            Text("Minuten")
+        }
+        .wisselLabel()
+        .foregroundStyle(WisselColors.muted)
+        .padding(.leading, 12)
+        .padding(.trailing, model.isRunning ? Self.target + 8 : 8)
+        .padding(.bottom, 4)
+        .accessibilityHidden(true)
     }
 
     private func rowList(_ rows: ArraySlice<MinutesRow>) -> some View {
