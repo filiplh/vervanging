@@ -25,6 +25,7 @@ enum WisselColors {
         static let erin = "WisselErin"
         static let ink = "WisselInk"
         static let muted = "WisselMuted"
+        static let pageRed = "WisselPageRed"
     }
 
     /// The page behind everything: white in light mode, black in dark mode.
@@ -51,6 +52,11 @@ enum WisselColors {
     static let ink = Color(Name.ink)
     /// Muted text on the ``page``, for secondary information.
     static let muted = Color(Name.muted)
+    /// Red for error text on the ``page`` (#225), such as the setup screen's save-failed message: a deep red on white,
+    /// the Eruit red on black. Always with a warning symbol, never colour alone. ``eruit`` is for the ``board`` only.
+    ///
+    /// ⚠ The values were chosen for #225 from the WCAG formula; nobody has looked at them on a real iPhone yet.
+    static let pageRed = Color(Name.pageRed)
 
     /// A text colour on the fill it may be used on.
     struct TextPair: Sendable {
@@ -72,5 +78,6 @@ enum WisselColors {
         TextPair(text: Name.signalText, fill: Name.page, floor: 5.73),
         TextPair(text: Name.ink, fill: Name.page, floor: 4.5),
         TextPair(text: Name.muted, fill: Name.page, floor: 4.5),
+        TextPair(text: Name.pageRed, fill: Name.page, floor: 4.5),
     ]
 }
