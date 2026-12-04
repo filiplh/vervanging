@@ -253,13 +253,18 @@ final class LiveUITests: XCTestCase {
         XCTAssertEqual(button.label, label)
         let read = try readText(button)
         XCTAssertFalse(read.contains("…") || read.contains("..."), "\(id) is cut: \(read)")
-        // Every letter of the label, in order, is in the picture: a cut label ("Ongedaan mak…") misses some. Not an
-        // exact match: on the amber glass of Wissel (#175) the simulator's Vision reads the whole, uncut "WISSEL" as
-        // "WISSELR", and reads any crop of the same picture as "WISSEL" (seen on iOS 27.2), so the extra letter is
-        // the recogniser's, not the screen's.
+        // Exactly the label's letters (spaces and line breaks aside): a cut, wrong or extra word fails. The one
+        // tolerated reading is the known misread in `knownMisreads`.
         let letters = { (text: String) in text.lowercased().filter(\.isLetter) }
-        XCTAssertTrue(letters(read).contains(letters(label)), "\(id) shows \"\(read)\", not \"\(label)\"")
+        let accepted = [letters(label)] + (Self.knownMisreads[label] ?? [])
+        XCTAssertTrue(accepted.contains(letters(read)), "\(id) shows \"\(read)\", not \"\(label)\"")
     }
+
+    /// Readings of a whole, uncut bar label that Vision gets wrong, by label, as letters only. On the amber glass of
+    /// Wissel (#175) the simulator's Vision reads the uncut "WISSEL" as "WISSELR", while it reads any crop of the same
+    /// picture, and macOS Vision the whole picture, as "WISSEL" (seen on iOS 27.2): the extra letter is the
+    /// recogniser's, not the screen's. Only this exact reading is let through; any other extra letter still fails.
+    private static let knownMisreads: [String: [String]] = ["Wissel": ["wisselr"]]
 
     /// The text Vision reads in a picture of the element, its lines from top to bottom joined with spaces.
     @MainActor private func readText(_ element: XCUIElement) throws -> String {

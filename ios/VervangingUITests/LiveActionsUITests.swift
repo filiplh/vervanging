@@ -199,6 +199,11 @@ final class LiveActionsUITests: XCTestCase {
         undo(expecting: "Blok 2 van 12")
         XCTAssertEqual(rowValue(number(player)), "\(played), uit", "undo of Terug leaves the player uit")
         XCTAssertEqual(app.buttons["live.menu.\(number(player))"].label, "Terug: \(player)", "the menu offers Terug")
+        // The menu really holds Terug again, with its VoiceOver label; it is not tapped.
+        tapReveal(app.buttons["live.menu.\(number(player))"])
+        let terug = app.buttons["live.terug.\(number(player))"]
+        XCTAssertTrue(terug.waitForExistence(timeout: 5), "Terug is back in the menu of \(player)")
+        XCTAssertEqual(terug.label, "Terug: \(player)")
     }
 
     // MARK: - The line comes into view (PR #130 review)
