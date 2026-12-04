@@ -280,9 +280,9 @@ struct LEDSegment: Shape {
         RoundedRectangle(cornerRadius: Self.cornerRadius(rect.size), style: .continuous).path(in: rect)
     }
 
-    /// Half the height (a capsule), but never more than a quarter of the width.
+    /// Half the height (a capsule), but never more than a third of the width.
     static func cornerRadius(_ size: CGSize) -> CGFloat {
-        max(0, min(size.height / 2, size.width / 4))
+        max(0, min(size.height / 2, size.width / 3))
     }
 }
 

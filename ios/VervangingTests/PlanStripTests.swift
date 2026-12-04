@@ -64,8 +64,8 @@ struct PlanStripTests {
     @Test func aNarrowSegmentKeepsItsCornersSmallerThanACapsule() {
         // The phone: 13 × 8 pt, a capsule (radius half the height).
         #expect(LEDSegment.cornerRadius(CGSize(width: 13, height: 8)) == 4)
-        // The Duo's inner screen upright: about 8 × 8 pt, a rounded bar (a quarter of the width), not a circle.
-        #expect(LEDSegment.cornerRadius(CGSize(width: 8, height: 8)) == 2)
+        // The Duo's inner screen upright: about 8 × 8 pt, a rounded bar (a third of the width), not a circle.
+        #expect(abs(LEDSegment.cornerRadius(CGSize(width: 8, height: 8)) - 8 / 3) < 1e-9)
         // A thin bench segment stays a capsule wherever it fits.
         #expect(LEDSegment.cornerRadius(CGSize(width: 8, height: 3)) == 1.5)
         #expect(LEDSegment.cornerRadius(.zero) == 0)
