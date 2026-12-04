@@ -694,7 +694,6 @@ final class WideLayoutUITests: XCTestCase {
             XCTAssertTrue(bounds.contains(row.frame), "\(name): \(row.identifier) is inside the screen: \(row.frame)")
             XCTAssertGreaterThanOrEqual(row.frame.minY, navBar.frame.maxY - 0.5, "\(name): \(row.identifier) under the bar")
             XCTAssertLessThanOrEqual(row.frame.maxY, bar.frame.minY + 0.5, "\(name): \(row.identifier) above Start")
-            XCTAssertTrue(row.isHittable, "\(name): \(row.identifier) can be tapped")
             // The least row is 24 pt with a 2 pt gap; upright there is room for the phone's 36 pt row and 8 pt gap.
             XCTAssertGreaterThanOrEqual(row.frame.height / scale, fullRows ? 35.5 : leastRow,
                                         "\(name): \(row.identifier) is \(row.frame.height / scale) pt tall")
@@ -708,7 +707,8 @@ final class WideLayoutUITests: XCTestCase {
         assertOneLine(planRows(), line: Self.setupOneLine / 1.5, rowPadding: 0, "\(name): the plan")
         save("inner-setup-\(name)")
 
-        // The rows take their own taps, also where they are less tall: two starters swap.
+        // The rows take their own taps, also where they are less tall: two starters swap. (`isHittable` says no for
+        // the rows in the turned canvas window, as for Start, so the taps themselves are the check.)
         let first = rows[0], second = rows[1]
         first.tap()
         XCTAssertTrue(waitUntil { first.isSelected }, "\(name): the first row is picked")

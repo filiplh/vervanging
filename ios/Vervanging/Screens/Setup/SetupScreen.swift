@@ -218,6 +218,10 @@ private struct SetupContent: View {
             fitPlan()
         }
         .onChange(of: planRows) { fitPlan() }
+        // The system's hard edge under the Start bar, as under the Wissel bar on the live screen (#175): with 15
+        // players turned the hint under the plan sits behind the bar until scrolled to, and must not show through the
+        // glass.
+        .scrollEdgeEffectStyle(.hard, for: .bottom)
         .scrollDismissesKeyboard(.interactively)
         .background(WisselColors.page)
         .accessibilityIdentifier("setup.planColumn")
