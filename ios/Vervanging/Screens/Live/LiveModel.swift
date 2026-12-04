@@ -147,6 +147,17 @@ final class LiveModel {
     /// block exists (`canTerug` in live.js).
     var canTerug: Bool { !state.ended && state.block < state.blocks }
 
+    /// What a player's row in the minutes table offers (the Actie column in live.js).
+    enum RowAction: Equatable, Sendable { case uit, terug }
+
+    /// The action a row's menu offers (#175): Uit for a player not uit, Terug for a player uit while a next block exists,
+    /// and nothing for a player uit in the last block or after the end of the match.
+    func action(for row: MinutesRow) -> RowAction? {
+        guard isRunning else { return nil }
+        if !row.out { return .uit }
+        return canTerug ? .terug : nil
+    }
+
     /// The players due off at the coming wissel who can stay on (In the zone), by jersey number.
     var zoneCandidates: [Player] { (nextChange?.off ?? []).filter { !isOut($0) } }
 
