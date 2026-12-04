@@ -104,7 +104,7 @@ final class LiveActionsUITests: XCTestCase {
         let dueOn = labels("live.on.")
         let player = try XCTUnwrap(labels("live.court.").first)
 
-        tapReveal(app.buttons["live.uit.\(number(player))"])
+        choose("uit", number(player))
         let line = try XCTUnwrap(message())
         let replacement = try XCTUnwrap(dueOn.first { line == "\(player) uit, \($0) erin." },
                                         "\(line): a player due on at the next wissel comes on")
@@ -119,7 +119,7 @@ final class LiveActionsUITests: XCTestCase {
 
         tapWissel(expecting: "Blok 2 van 12")
         XCTAssertEqual(minutes(overviewCell(number(player))), "3:20", "the block counts for the starter")
-        tapReveal(app.buttons["live.terug.\(number(player))"])
+        choose("terug", number(player))
         XCTAssertEqual(message(), "\(player) terug vanaf het volgende blok.")
         XCTAssertEqual(rowValue(number(player)), "3:20", "no longer uit")
         XCTAssertFalse(labels("live.court.").contains(player), "not back in the current block")
@@ -140,11 +140,11 @@ final class LiveActionsUITests: XCTestCase {
         let benched = try XCTUnwrap(names.prefix(6).indices.map { "#\(numbers[$0]) \(names[$0])" }
             .first { !court.contains($0) })
 
-        tapReveal(app.buttons["live.uit.\(number(benched))"])
+        choose("uit", number(benched))
         XCTAssertEqual(message(), "\(benched) uit.")
         XCTAssertEqual(labels("live.court."), court, "nobody changes on court")
 
-        tapReveal(app.buttons["live.uit.\(number(try XCTUnwrap(court.first)))"])
+        choose("uit", number(try XCTUnwrap(court.first)))
         XCTAssertEqual(message(), "Dat kan nu niet: er moeten minstens 5 spelers overblijven.")
         XCTAssertTrue(waitForVisible(app.staticTexts["live.message"]), "the reason comes into view")
         XCTAssertEqual(labels("live.court."), court, "refused: nothing changed")
@@ -185,7 +185,7 @@ final class LiveActionsUITests: XCTestCase {
         // Uit on court.
         let player = try XCTUnwrap(court.first)
         let played = try XCTUnwrap(minutes(tableRow(number(player))))
-        tapReveal(app.buttons["live.uit.\(number(player))"])
+        choose("uit", number(player))
         XCTAssertFalse(labels("live.court.").contains(player))
         undo(expecting: "Blok 2 van 12")
         XCTAssertEqual(labels("live.court."), court, "\(player) is back on")
@@ -193,12 +193,17 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["live.replaced.\(number(player))"].exists)
 
         // Terug.
-        tapReveal(app.buttons["live.uit.\(number(player))"])
-        tapReveal(app.buttons["live.terug.\(number(player))"])
+        choose("uit", number(player))
+        choose("terug", number(player))
         XCTAssertEqual(message(), "\(player) terug vanaf het volgende blok.")
         undo(expecting: "Blok 2 van 12")
         XCTAssertEqual(rowValue(number(player)), "\(played), uit", "undo of Terug leaves the player uit")
-        XCTAssertTrue(app.buttons["live.terug.\(number(player))"].exists)
+        XCTAssertEqual(app.buttons["live.menu.\(number(player))"].label, "Terug: \(player)", "the menu offers Terug")
+        // The menu really holds Terug again, with its VoiceOver label; it is not tapped.
+        tapReveal(app.buttons["live.menu.\(number(player))"])
+        let terug = app.buttons["live.terug.\(number(player))"]
+        XCTAssertTrue(terug.waitForExistence(timeout: 5), "Terug is back in the menu of \(player)")
+        XCTAssertEqual(terug.label, "Terug: \(player)")
     }
 
     // MARK: - The line comes into view (PR #130 review)
@@ -408,6 +413,15 @@ final class LiveActionsUITests: XCTestCase {
             app.swipeDown(velocity: .slow)
         }
         XCTAssertTrue(shown(), "could not scroll to \(element)")
+    }
+
+    /// Uit or Terug through the player's row (#175): the ⋯ menu at the end of the row in the minutes table, then the
+    /// item, which keeps today's identifier (`live.uit.4`, `live.terug.4`).
+    @MainActor private func choose(_ action: String, _ number: String) {
+        tapReveal(app.buttons["live.menu.\(number)"])
+        let item = app.buttons["live.\(action).\(number)"]
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(action) in the menu of #\(number)")
+        item.tap()
     }
 
     @MainActor private func tapReveal(_ element: XCUIElement) {

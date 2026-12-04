@@ -362,7 +362,7 @@ final class SetupUITests: XCTestCase {
     /// The lines of text the system recognizes in a screenshot of the element. Vision's synchronous request, so the
     /// test stays synchronous: an async test that fails with `continueAfterFailure` off hangs in its tear-down.
     @MainActor private func recognizedLines(_ element: XCUIElement) throws -> [String] {
-        clearOfTheEdges(element)
+        _ = nudgeIntoTheClear(element)
         let shot = element.screenshot()
         let image = try XCTUnwrap(shot.image.cgImage)
         let request = VNRecognizeTextRequest()
@@ -379,28 +379,38 @@ final class SetupUITests: XCTestCase {
         return lines
     }
 
-    /// `reveal` can stop with a row right under the navigation bar or right above the Start bar, where the scroll edges
-    /// blur it: drags the list a little, slowly and without a fling, until the row is clear of both.
-    @MainActor private func clearOfTheEdges(_ element: XCUIElement) {
+    /// Drags the list by just the distance that puts an element that exists into the clear, between the navigation
+    /// bar and the Start bar, 24 pt from each (there the scroll edges no longer blur it, and a tap lands on it), then
+    /// says whether it can be tapped there. The drag is slow and holds before it lets go, so the list does not glide on
+    /// (#223): a swipe flings the list a distance that varies with how the events arrive, and on a loaded machine one
+    /// swipe carried a row at the largest text size from under the Start bar to under the navigation bar.
+    @MainActor private func nudgeIntoTheClear(_ element: XCUIElement) -> Bool {
         let window = app.windows.firstMatch
         let bar = app.descendants(matching: .any)["setup.actions"]
-        for _ in 0..<3 {
+        for _ in 0..<4 {
+            guard element.exists else { return false }
             let top = app.navigationBars["Match"].frame.maxY + 24
             let bottom = (bar.exists ? bar.frame.minY : window.frame.maxY) - 24
             let frame = element.frame
             let shift: CGFloat
             if frame.minY < top {
-                shift = top - frame.minY + 40
-            } else if frame.maxY > bottom {
-                shift = bottom - frame.maxY - 40
+                shift = top - frame.minY + 16
+            } else if frame.maxY > bottom, frame.height < bottom - top {
+                shift = bottom - frame.maxY - 16
             } else {
-                return
+                return isReachable(element)
             }
-            // In the list's left margin, beside the rows: a drag that starts on a row can count as a tap on it.
-            let start = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 8, dy: window.frame.midY))
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: shift)), withVelocity: .slow,
+            // At most a third of the window per drag, so the drag stays inside the list; the loop takes the rest.
+            let limit = window.frame.height / 3
+            let step = min(max(shift, -limit), limit)
+            // In the list's margin, beside the rows: a drag that starts on a row can count as a tap on it.
+            let x = max(8, frame.minX - 8)
+            let start = window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: x, dy: window.frame.midY - step / 2))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
                         thenHoldForDuration: 0.3)
         }
+        return isReachable(element)
     }
 
     private func folded(_ text: String) -> String {
@@ -497,14 +507,16 @@ final class SetupUITests: XCTestCase {
         return !bar.exists || !element.frame.intersects(bar.frame)
     }
 
-    /// Scrolls the list until the element is on screen: down first, then back up.
+    /// Scrolls the list until the element is on screen: down first, then back up. Swipes only until the element exists;
+    /// from there a measured drag puts it in the clear, as a swipe can carry it past the space between the bars (#223).
     @MainActor private func reveal(_ element: XCUIElement) {
         for i in 0..<12 {
-            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists, isReachable(element) { return }
+            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists,
+               isReachable(element) || nudgeIntoTheClear(element) { return }
             app.swipeUp(velocity: .slow)
         }
         for _ in 0..<16 {
-            if isReachable(element) { return }
+            if isReachable(element) || nudgeIntoTheClear(element) { return }
             app.swipeDown(velocity: .slow)
         }
         XCTAssertTrue(isReachable(element), "could not scroll to \(element)")
