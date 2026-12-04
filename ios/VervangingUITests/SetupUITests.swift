@@ -101,11 +101,15 @@ final class SetupUITests: XCTestCase {
         let aLabel = a.label, bLabel = b.label
         let aBefore = a.value as? String, bBefore = b.value as? String
 
-        a.tap()
-        XCTAssertEqual(message(), "\(aLabel) gekozen. Tik de speler aan om mee te ruilen.")
-        XCTAssertTrue(a.isSelected)
-        b.tap()
-        XCTAssertEqual(message(), "\(name(aLabel)) en \(name(bLabel)) geruild.")
+        // Each row is scrolled into the clear before its tap: `reveal` on the grid stops as soon as part of it can be
+        // tapped, and a bench row left under the Start bar's strip takes no tap (#237).
+        tapReveal(a)
+        let picked = "\(aLabel) gekozen. Tik de speler aan om mee te ruilen."
+        XCTAssertEqual(message(becoming: picked), picked)
+        XCTAssertTrue(waitFor(a, selected: true))
+        tapReveal(b)
+        let swapped = "\(name(aLabel)) en \(name(bLabel)) geruild."
+        XCTAssertEqual(message(becoming: swapped), swapped)
         let aAfter = row(aLabel), bAfter = row(bLabel)
         XCTAssertEqual(aAfter.value as? String, bBefore, "the rows are swapped, blocks and minutes")
         XCTAssertEqual(bAfter.value as? String, aBefore)
@@ -115,9 +119,11 @@ final class SetupUITests: XCTestCase {
         let starter = gridRows()[0]
         let starterLabel = starter.label
         let starterBefore = starter.value as? String
-        starter.tap()
-        row(aLabel).tap()
-        XCTAssertEqual(message(), "Wissel \(starterLabel) en \(aLabel) kan niet: de ene staat in de basisvijf en de andere niet.")
+        tapReveal(starter)
+        XCTAssertTrue(waitFor(starter, selected: true))
+        tapReveal(row(aLabel))
+        let refused = "Wissel \(starterLabel) en \(aLabel) kan niet: de ene staat in de basisvijf en de andere niet."
+        XCTAssertEqual(message(becoming: refused), refused)
         XCTAssertEqual(row(starterLabel).value as? String, starterBefore)
     }
 
@@ -257,9 +263,11 @@ final class SetupUITests: XCTestCase {
         reveal(b)
         XCTAssertLessThan(a.frame.height, 44, "the plan row's own frame is one line")
         tap(a, dy: a.frame.minY - 3)
-        XCTAssertEqual(message(), "\(aLabel) gekozen. Tik de speler aan om mee te ruilen.")
+        let picked = "\(aLabel) gekozen. Tik de speler aan om mee te ruilen."
+        XCTAssertEqual(message(becoming: picked), picked)
         tap(b, dy: b.frame.maxY + 3)
-        XCTAssertEqual(message(), "\(name(aLabel)) en \(name(bLabel)) geruild.")
+        let swapped = "\(name(aLabel)) en \(name(bLabel)) geruild."
+        XCTAssertEqual(message(becoming: swapped), swapped)
     }
 
     /// Taps the screen at the element's horizontal middle and the given height.
@@ -465,9 +473,13 @@ final class SetupUITests: XCTestCase {
         return text.exists ? text.label : nil
     }
 
-    @MainActor private func message() -> String? {
+    /// The message under the plan once it reads `expected`, or what it reads after 5 s (nil when there is none). A tap
+    /// changes the text a moment later, so reading it once can still give the previous message, or none yet (#237).
+    @MainActor private func message(becoming expected: String) -> String? {
         let text = app.staticTexts["setup.message"]
-        return text.waitForExistence(timeout: 5) ? text.label : nil
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", expected), object: text)
+        _ = XCTWaiter().wait(for: [shown], timeout: 5)
+        return text.exists ? text.label : nil
     }
 
     @MainActor private func pickBasisvijf(_ numbers: [String]) {
@@ -493,9 +505,9 @@ final class SetupUITests: XCTestCase {
     }
 
     /// Whether the element can be tapped where it is: hittable and, unless it is one of the Start bar's own buttons,
-    /// clear of that bar (#150) and below the navigation bar. `isHittable` alone counts a row under either bar as
-    /// reachable: a tap under the Start bar lands on Start, and one under the status bar scrolls the list to the top
-    /// (the table's taller rows, #176, scroll a row there).
+    /// above that bar (#150) and below the navigation bar. `isHittable` alone counts a row under either bar as
+    /// reachable: a tap under the Start bar lands on Start, one in the strip below it reaches no row (#237), and one
+    /// under the status bar scrolls the list to the top (the table's taller rows, #176, scroll a row there).
     @MainActor private func isReachable(_ element: XCUIElement) -> Bool {
         guard element.exists, element.isHittable else { return false }
         // Only controls get tapped; a tall element such as the plan grid only needs to be on screen.
@@ -504,7 +516,7 @@ final class SetupUITests: XCTestCase {
         let navigationBar = app.navigationBars["Match"]
         if navigationBar.exists, element.frame.minY < navigationBar.frame.maxY { return false }
         let bar = app.descendants(matching: .any)["setup.actions"]
-        return !bar.exists || !element.frame.intersects(bar.frame)
+        return !bar.exists || element.frame.maxY <= bar.frame.minY
     }
 
     /// Scrolls the list until the element is on screen: down first, then back up. Swipes only until the element exists;
