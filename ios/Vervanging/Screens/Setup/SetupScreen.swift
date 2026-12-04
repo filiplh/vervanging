@@ -268,10 +268,11 @@ private struct SetupContent: View {
                     .accessibilityIdentifier("setup.note")
             }
             if !model.message.isEmpty {
-                // Ink on the page, as every text here (`WisselColors.textPairs` has no red for the page). A failed
-                // save carries a warning symbol, so it reads as one without a colour of its own.
+                // A failed save is page red with a warning symbol (#225), so it never relies on colour alone; any
+                // other message is ink on the page.
+                let failed = model.message == SetupModel.saveFailed
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if model.message == SetupModel.saveFailed {
+                    if failed {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .accessibilityHidden(true)
                     }
@@ -279,7 +280,7 @@ private struct SetupContent: View {
                         .accessibilityIdentifier("setup.message")
                         .accessibilityAddTraits(.updatesFrequently)
                 }
-                .foregroundStyle(WisselColors.ink)
+                .foregroundStyle(failed ? WisselColors.pageRed : WisselColors.ink)
             }
             if let plan = model.plan {
                 // The board is the row itself: it sits on the page with the list's margins, and the grid inside it

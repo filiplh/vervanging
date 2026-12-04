@@ -17,7 +17,7 @@ struct TokenContrastTests {
     nonisolated static let allNames = [
         WisselColors.Name.page, WisselColors.Name.board, WisselColors.Name.boardText, WisselColors.Name.signal,
         WisselColors.Name.onSignal, WisselColors.Name.signalText, WisselColors.Name.eruit, WisselColors.Name.erin,
-        WisselColors.Name.ink, WisselColors.Name.muted,
+        WisselColors.Name.ink, WisselColors.Name.muted, WisselColors.Name.pageRed,
     ]
 
     static func traits(_ style: UIUserInterfaceStyle, _ contrast: UIAccessibilityContrast) -> UITraitCollection {
@@ -66,11 +66,24 @@ struct TokenContrastTests {
 
     /// The tokens that change with the mode do change: the page, the text on it, and the amber text tint.
     @Test(arguments: [WisselColors.Name.page, WisselColors.Name.ink, WisselColors.Name.muted,
-                      WisselColors.Name.signalText])
+                      WisselColors.Name.signalText, WisselColors.Name.pageRed])
     func pageTokensDifferBetweenLightAndDark(_ name: String) throws {
         let light = LiveColourTests.components(try Self.resolved(name, Self.traits(.light, .normal)))
         let dark = LiveColourTests.components(try Self.resolved(name, Self.traits(.dark, .normal)))
         #expect(light != dark, "\(name)")
+    }
+
+    /// The page red (#225) in all four variants: these values are not in the spike, so they are pinned here.
+    @Test func thePageRedValues() throws {
+        let expected: [(UIUserInterfaceStyle, UIAccessibilityContrast, UInt32)] = [
+            (.light, .normal, 0xB3261E), (.dark, .normal, 0xFF5C4F), (.light, .high, 0x8C1D18), (.dark, .high, 0xFF7A6E),
+        ]
+        for (style, contrast, hex) in expected {
+            let rgb = LiveColourTests.components(try Self.resolved(WisselColors.Name.pageRed, Self.traits(style, contrast)))
+            let value = rgb.prefix(3).reduce(UInt32(0)) { ($0 << 8) | UInt32(($1 * 255).rounded()) }
+            let variant = "\(style == .light ? "light" : "dark")\(contrast == .high ? ", Increase Contrast" : "")"
+            #expect(value == hex, "\(variant): \(String(value, radix: 16))")
+        }
     }
 
     /// The values match the spike's palette table (`docs/spikes/2026-redesign.md` › The Wisselbord look).
