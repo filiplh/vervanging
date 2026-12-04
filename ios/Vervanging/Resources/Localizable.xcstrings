@@ -1090,6 +1090,16 @@
           }
         }
       }
+    },
+    "Seizoen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seizoen"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

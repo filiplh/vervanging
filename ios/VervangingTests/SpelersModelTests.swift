@@ -148,4 +148,34 @@ struct SpelersModelTests {
             }
         }
     }
+
+    // MARK: - The season bar's length (#177)
+
+    /// `PlayerRow.barFraction`: the share of the Seizoen column a player's bar fills, the player's total over the
+    /// roster's highest total.
+    @Test func aPlayerWithoutMinutesHasNoBar() {
+        #expect(PlayerRow.barFraction(0, top: 2400) == 0)
+    }
+
+    @Test func thePlayerWithTheSeasonMaximumFillsTheColumn() {
+        #expect(PlayerRow.barFraction(2400, top: 2400) == 1)
+    }
+
+    @Test(arguments: [(1200, 2400, 0.5), (600, 2400, 0.25), (1600, 4800, 1.0 / 3), (1, 4000, 0.00025)])
+    func aPlayerInBetweenFillsTheirShare(seconds: Int, top: Int, expected: Double) {
+        #expect(abs(Double(PlayerRow.barFraction(seconds, top: top)) - expected) < 1e-9)
+    }
+
+    /// An empty roster or a season in which nobody has played yet: the highest total is 0, so every bar is empty (and
+    /// nothing is divided by zero).
+    @Test func anAllZeroSeasonHasNoBars() {
+        #expect(PlayerRow.barFraction(0, top: 0) == 0)
+    }
+
+    /// The clamps: never more than the full column, never a negative length, and no bar without a positive maximum.
+    @Test(arguments: [(3000, 2400, 1.0), (-60, 2400, 0.0), (600, 0, 0.0), (600, -1, 0.0)])
+    func theFractionStaysBetweenZeroAndOne(seconds: Int, top: Int, expected: Double) {
+        // As a Double: the function returns a CGFloat, and the arguments are Doubles.
+        #expect(Double(PlayerRow.barFraction(seconds, top: top)) == expected)
+    }
 }
