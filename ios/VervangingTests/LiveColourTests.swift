@@ -3,9 +3,10 @@ import Testing
 import UIKit
 @testable import Vervanging
 
-/// The on-court cells in the live screen's minutes at a glance (#167): white text on the `OnCourtFill` colour set
-/// reaches WCAG's 4.5:1 for text in light and dark mode, with and without Increase Contrast. The system tint gave 3.5:1
-/// in light mode.
+/// Who is on court in the live screen's stat sheet (#167, #175): the ink text and the amber bar of an on-court cell or
+/// row each reach WCAG's 4.5:1 on the page in light and dark mode, with and without Increase Contrast, and Increase
+/// Contrast never lowers them. Both are `WisselColors` tokens; the text is a pair `WisselColors.textPairs` lists, so
+/// `TokenContrastTests` covers it too. (Before #175 this checked white text on the blue `OnCourtFill`.)
 @MainActor
 struct LiveColourTests {
     nonisolated static let variants: [(String, UIUserInterfaceStyle, UIAccessibilityContrast)] = [
@@ -15,29 +16,61 @@ struct LiveColourTests {
         ("dark, Increase Contrast", .dark, .high),
     ]
 
-    @Test(arguments: variants.indices)
-    func onCourtTextOnFillReachesFourPointFiveToOne(_ index: Int) throws {
-        let (name, style, contrast) = Self.variants[index]
-        let traits = UITraitCollection { traits in
+    /// The on-court text and the on-court bar, each on what it sits on.
+    nonisolated static let onCourtColours = [("text", OnCourtCell.textName), ("bar", OnCourtCell.barName)]
+
+    static func traits(_ style: UIUserInterfaceStyle, _ contrast: UIAccessibilityContrast) -> UITraitCollection {
+        UITraitCollection { traits in
             traits.userInterfaceStyle = style
             traits.accessibilityContrast = contrast
         }
-        let fill = try #require(UIColor(named: OnCourtCell.fillName, in: .main, compatibleWith: traits),
-                                "the colour set is in the app")
-        let text = UIColor(OnCourtCell.text).resolvedColor(with: traits)
-        let ratio = Self.contrast(text, fill.resolvedColor(with: traits))
-        #expect(ratio >= 4.5, "\(name): \(ratio):1")
     }
 
-    @Test func theIncreaseContrastVariantsDifferFromThePlainOnes() throws {
-        func fill(_ style: UIUserInterfaceStyle, _ contrast: UIAccessibilityContrast) throws -> [CGFloat] {
-            let traits = UITraitCollection { $0.userInterfaceStyle = style; $0.accessibilityContrast = contrast }
-            let color = try #require(UIColor(named: OnCourtCell.fillName, in: .main, compatibleWith: traits))
-            return Self.components(color.resolvedColor(with: traits))
+    static func resolved(_ name: String, _ traits: UITraitCollection) throws -> UIColor {
+        let color = try #require(UIColor(named: name, in: .main, compatibleWith: traits), "\(name) is in the app")
+        return color.resolvedColor(with: traits)
+    }
+
+    static func ratio(_ name: String, _ traits: UITraitCollection) throws -> Double {
+        contrast(try resolved(name, traits), try resolved(OnCourtCell.fillName, traits))
+    }
+
+    @Test(arguments: onCourtColours.indices, variants.indices)
+    func onCourtTextAndBarReachFourPointFiveToOne(_ colourIndex: Int, _ variantIndex: Int) throws {
+        let (part, name) = Self.onCourtColours[colourIndex]
+        let (variant, style, contrast) = Self.variants[variantIndex]
+        let ratio = try Self.ratio(name, Self.traits(style, contrast))
+        #expect(ratio >= 4.5, "the on-court \(part), \(variant): \(ratio):1")
+    }
+
+    @Test(arguments: onCourtColours.indices)
+    func increaseContrastNeverLowersTheOnCourtColours(_ colourIndex: Int) throws {
+        let (part, name) = Self.onCourtColours[colourIndex]
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let plain = try Self.ratio(name, Self.traits(style, .normal))
+            let high = try Self.ratio(name, Self.traits(style, .high))
+            #expect(high >= plain, "the on-court \(part): \(high):1 with Increase Contrast, \(plain):1 without")
         }
-        #expect(try fill(.light, .normal) != fill(.light, .high))
-        #expect(try fill(.dark, .normal) != fill(.dark, .high))
-        #expect(try fill(.light, .normal) != fill(.dark, .normal))
+    }
+
+    /// The stat sheet uses the look's tokens: ink text and the amber text tint for the bar, both on the page, and the
+    /// text is one of the pairs the look allows.
+    @Test func theOnCourtColoursAreTheLooksTokens() {
+        #expect(OnCourtCell.textName == WisselColors.Name.ink)
+        #expect(OnCourtCell.barName == WisselColors.Name.signalText)
+        #expect(OnCourtCell.fillName == WisselColors.Name.page)
+        #expect(WisselColors.textPairs.contains { $0.text == OnCourtCell.textName && $0.fill == OnCourtCell.fillName })
+        #expect(WisselColors.textPairs.contains { $0.text == OnCourtCell.barName && $0.fill == OnCourtCell.fillName })
+    }
+
+    /// The bar has its own value for each mode and for Increase Contrast (the spike's darker `#6E4500` in light mode).
+    @Test func theBarsIncreaseContrastVariantsDifferFromThePlainOnes() throws {
+        func bar(_ style: UIUserInterfaceStyle, _ contrast: UIAccessibilityContrast) throws -> [CGFloat] {
+            Self.components(try Self.resolved(OnCourtCell.barName, Self.traits(style, contrast)))
+        }
+        #expect(try bar(.light, .normal) != bar(.light, .high))
+        #expect(try bar(.dark, .normal) != bar(.dark, .high))
+        #expect(try bar(.light, .normal) != bar(.dark, .normal))
     }
 
     @Test func theFormulaGivesTheKnownRatios() {
