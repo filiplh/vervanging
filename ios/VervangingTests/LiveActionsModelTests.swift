@@ -262,6 +262,42 @@ struct LiveActionsModelTests {
         #expect(model.isOut(player), "undo of terug leaves the player uit")
     }
 
+    @Test func onlyAWisselMovesTheWisselCounterNotTheZoneUitTerugOrUndo() throws {
+        // The counter drives the Wissel haptic (#174): no other tap may give it.
+        let clock = Clock()
+        let model = try model(clock: clock)
+        let keep = try dueOff(model)
+        model.chooseZone(keep)
+        let other = try #require(model.nextChange?.on.first { $0.id != model.zone?.bench })
+        model.chooseBench(other)
+        model.setExtra(true)
+        model.setExtra(false)
+        model.chooseZone(nil)
+        #expect(model.wissels == 0, "choosing In the zone, Op de bank or Extra minuten is not a wissel")
+
+        let player = try #require(model.onCourt.first)
+        model.uit(player)
+        clock.now += 1 // past the Uit and Terug double-tap guard (#193)
+        model.terug(player)
+        clock.now += 1
+        model.undo()
+        #expect(model.wissels == 0, "Uit, Terug and Ongedaan maken are not a wissel")
+
+        let six = Clock()
+        let short = try self.model(6, clock: six)
+        short.uit(try #require(short.onCourt.first))
+        six.now += 1
+        short.uit(try #require(short.onCourt.first))
+        #expect(short.message == "Dat kan nu niet: er moeten minstens 5 spelers overblijven.")
+        #expect(short.wissels == 0, "a refused Uit is not a wissel")
+
+        model.chooseZone(try dueOff(model))
+        model.setExtra(true)
+        wissel(model, clock)
+        #expect(model.state.block == 2)
+        #expect(model.wissels == 1, "a wissel with In the zone and Extra minuten counts once")
+    }
+
     @Test func anyActionClearsTheZoneAndCountsForTheScreen() throws {
         let model = try model()
         let count = model.actions
