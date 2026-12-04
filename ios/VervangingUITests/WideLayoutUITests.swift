@@ -705,6 +705,13 @@ final class WideLayoutUITests: XCTestCase {
             }
         }
         assertOneLine(planRows(), line: Self.setupOneLine / 1.5, rowPadding: 0, "\(name): the plan")
+        // The block numbers stay apart, also in the narrow plan column upright, where they once ran into "101112".
+        let blocks = (1...12).map { app.staticTexts["setup.block.\($0)"] }
+        XCTAssertTrue(blocks.allSatisfy(\.exists), "\(name): the twelve block numbers")
+        for (a, b) in zip(blocks, blocks.dropFirst()) {
+            XCTAssertLessThanOrEqual(a.frame.maxX, b.frame.minX + 0.5,
+                                     "\(name): \(a.identifier) runs into \(b.identifier): \(a.frame), \(b.frame)")
+        }
         save("inner-setup-\(name)")
 
         // The rows take their own taps, also where they are less tall: two starters swap. (`isHittable` says no for

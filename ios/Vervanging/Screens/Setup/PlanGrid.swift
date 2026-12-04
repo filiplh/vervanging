@@ -132,15 +132,14 @@ struct PlanGrid: View {
         .padding(.bottom, 6)
     }
 
-    /// The block numbers, in the label type but without its tracking, which would run "10 11 12" together. At the
-    /// accessibility sizes they shrink to fit their column instead of running into each other.
+    /// The block numbers, in the label type but without its tracking, which would run "10 11 12" together. Where a
+    /// column is narrower than its number (the accessibility sizes, or the Duo's inner screen upright, #179) they
+    /// shrink to fit it instead of running into each other; on the phone at the usual sizes every number fits whole.
     private var blockNumbers: some View {
         blockCells { b in
-            let number = Text(verbatim: "\(b + 1)").tracking(0).monospacedDigit().lineLimit(1)
-            Group {
-                if stacked { number.minimumScaleFactor(0.4) } else { number.fixedSize() }
-            }
-            .accessibilityIdentifier("setup.block.\(b + 1)")
+            Text(verbatim: "\(b + 1)").tracking(0).monospacedDigit().lineLimit(1)
+                .minimumScaleFactor(stacked ? 0.4 : 0.6)
+                .accessibilityIdentifier("setup.block.\(b + 1)")
         }
     }
 
@@ -207,12 +206,17 @@ struct PlanGrid: View {
         .accessibilityIdentifier("setup.row.\(row.player.number)")
     }
 
-    /// One block's dot: large and lit when the player plays it, small and dim on the bench.
+    /// One block's dot: large and lit when the player plays it, small and dim on the bench. Never wider than its
+    /// block's column less a point on each side, so neighbouring dots stay apart where the columns are narrow (the Duo's
+    /// inner screen upright, #179); on the phone every column is wider than a dot.
     private func dot(lit: Bool) -> some View {
         let size = min(dotSize, 22)
+        let side = lit ? size : size * 0.5
         return Circle()
             .fill(lit ? WisselColors.signal : WisselColors.boardText.opacity(0.24))
-            .frame(width: lit ? size : size * 0.5, height: lit ? size : size * 0.5)
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: side, maxHeight: side)
+            .padding(.horizontal, 1)
             .frame(height: size)
     }
 
