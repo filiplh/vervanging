@@ -3,8 +3,8 @@ import VervangingCore
 
 /// The match setup on one screen (plan decisions #7, #10, #19, #20): who is present, the basisvijf, the schema, the
 /// history switch, the opponent, the plan grid with swaps, and Start. Copy and behaviour follow the web app's setup
-/// screen (`setupScreen` in `public/js/setup.js`). On the Duo's inner screen the plan sits beside the rest (#105).
-/// Start sits in a bar pinned to the bottom, always in view (#150).
+/// screen (`setupScreen` in `public/js/setup.js`). On the Duo's inner screen the plan sits beside the rest (#105), the
+/// whole plan in view without scrolling (#179). Start sits in a bar pinned to the bottom, always in view (#150).
 struct SetupScreen: View {
     let rosterStore: RosterStore
     let setupStore: SetupStore
@@ -15,10 +15,42 @@ struct SetupScreen: View {
     /// Back to the match that is running, when there is one: setup then leads back to it, and Start asks before it
     /// replaces that match (`hasRunningMatch` in `public/js/setup.js`).
     var runningMatch: (() -> Void)?
+    /// Set on the copy the debug canvas shows (`DebugCanvas`, debug builds only).
+    var inCanvas = false
 
     @State private var model: SetupModel?
 
     var body: some View {
+        #if DEBUG
+        if !inCanvas, DebugCanvas.showsSetup { canvasHost } else { screen }
+        #else
+        screen
+        #endif
+    }
+
+    #if DEBUG
+    /// Debug builds with `VERVANGING_CANVAS` and `VERVANGING_CANVAS_SETUP=1` set: the setup is shown in the debug canvas,
+    /// at the inner screen's size, instead of here (#179), as the live screen is (#143).
+    private var canvasHost: some View {
+        Color.clear
+            .toolbar(.hidden, for: .navigationBar)
+            // Shown again when the simulator turns, so the canvas fits the screen. Keyed on the window's size.
+            .onGeometryChange(for: CGSize.self) { proxy in
+                CGSize(width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
+                       height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom)
+            } action: { _ in
+                DebugCanvas.hide(.setup)
+                DebugCanvas.show(NavigationStack {
+                    SetupScreen(rosterStore: rosterStore, setupStore: setupStore, onShowSpelers: onShowSpelers,
+                                onStart: onStart, runningMatch: runningMatch, inCanvas: true)
+                }, for: .setup)
+                DebugCanvas.shot(.setup)
+            }
+            .onDisappear { DebugCanvas.hide(.setup) }
+    }
+    #endif
+
+    private var screen: some View {
         Group {
             if let model {
                 SetupContent(model: model, onShowSpelers: onShowSpelers, onStart: onStart, runningMatch: runningMatch)
@@ -37,6 +69,10 @@ struct SetupScreen: View {
                 model = SetupModel(roster: roster, store: setupStore, matches: matches)
             }
         }
+        #if DEBUG
+        .onChange(of: model?.start) { if inCanvas { DebugCanvas.shot(.setup) } }
+        .onChange(of: model?.rows.map(\.id)) { if inCanvas { DebugCanvas.shot(.setup) } }
+        #endif
     }
 }
 
@@ -49,6 +85,12 @@ private struct SetupContent: View {
     @State private var askingToReplace = false
     /// The wide layout, for the iPhone Duo's inner screen (#105): chosen from the window's size.
     @State private var layout = WideLayout.Kind.phone
+    /// The wide layout's plan column (#179): the height between its bars, the height of what the column holds above the
+    /// plan's last row besides the rows themselves, and the plan's row pitch, chosen from those two so the whole plan
+    /// fits.
+    @State private var planRoom: CGFloat = 0
+    @State private var planOther: CGFloat = 0
+    @State private var planPitch = PlanGrid.fullPitch
     /// Whether the keyboard is up for Tegenstander.
     @FocusState private var opponentFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -111,8 +153,8 @@ private struct SetupContent: View {
     }
 
     /// The setup in a narrower list on the left, the plan beside it, so the whole plan grid and Start are in view
-    /// without scrolling on the Duo's inner screen (decision #41). Each list keeps its cards inside its own margins, so
-    /// a clear gap sets the two columns apart (#143). ⚠ Column widths and gap chosen by the agent.
+    /// without scrolling on the Duo's inner screen (decision #41). Each column keeps its content inside its own margins,
+    /// so a clear gap sets the two apart (#143). ⚠ Column widths and gap chosen by the agent.
     private var wideLayout: some View {
         GeometryReader { proxy in
             HStack(spacing: 0) {
@@ -122,15 +164,82 @@ private struct SetupContent: View {
                     .contentMargins(.leading, 16, for: .scrollContent)
                     .contentMargins(.trailing, 12, for: .scrollContent)
                     .frame(width: min(332, max(296, proxy.size.width * 0.4)))
-                List { planSection }
-                    .wisselPage()
-                    .scrollDismissesKeyboard(.interactively)
-                    .contentMargins(.leading, 12, for: .scrollContent)
-                    .contentMargins(.trailing, 16, for: .scrollContent)
-                    // Under the plan column only, so the plan stays right above Start (#150).
-                    .safeAreaBar(edge: .bottom) { startBar }
+                planColumn
             }
         }
+    }
+
+    /// The plan column of the wide layout (#179): "Plan", a message, and the dot-matrix plan with its rows as tall as
+    /// the room allows, up to the phone's 44 pt, so all of them fit between the navigation bar and the Start bar; the
+    /// hint on swapping sits under the plan. Only where even the least row pitch does not fit (the accessibility text
+    /// sizes, or more players than the room holds) does the column scroll. ⚠ Arrangement chosen by the agent.
+    private var planColumn: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Plan")
+                        .font(.headline)
+                        .foregroundStyle(WisselColors.muted)
+                        .accessibilityAddTraits(.isHeader)
+                    if let missing = model.missing {
+                        Text(missing)
+                            .foregroundStyle(WisselColors.muted)
+                            .accessibilityIdentifier("setup.note")
+                    }
+                    setupMessage
+                    if let plan = model.plan {
+                        PlanGrid(rows: model.rows, blocks: plan.blocks, blocksPerQuarter: plan.blocksPerQuarter,
+                                 starters: plan.start.count, selected: model.selected, onTap: model.tapRow,
+                                 pitch: planPitch)
+                    }
+                }
+                // Measured with the pitch and the rows this layout drew, so the rows' share comes off exactly; a pitch
+                // set since then does not count twice.
+                .onGeometryChange(for: CGFloat.self) { [pitch = planPitch, rows = planRows] proxy in
+                    proxy.size.height - PlanGrid.rowsHeight(pitch: pitch, rows: rows)
+                } action: { other in
+                    planOther = other
+                    fitPlan()
+                }
+                if model.plan != nil {
+                    swapHint.fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 16)
+            .padding(.vertical, Self.planColumnPadding)
+        }
+        // The room between the bars: the whole visible height less the insets the bars take (the container size
+        // already leaves them out, seen in the simulator on iOS 27.2).
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.visibleRect.height - geometry.contentInsets.top - geometry.contentInsets.bottom
+        } action: { _, room in
+            planRoom = room
+            fitPlan()
+        }
+        .onChange(of: planRows) { fitPlan() }
+        .scrollDismissesKeyboard(.interactively)
+        .background(WisselColors.page)
+        .accessibilityIdentifier("setup.planColumn")
+        // Under the plan column only, so the plan stays right above Start (#150).
+        .safeAreaBar(edge: .bottom) { startBar }
+    }
+
+    /// The space above and below the plan column's content.
+    private static let planColumnPadding: CGFloat = 12
+
+    /// The rows the plan column's grid shows: none while there is no plan.
+    private var planRows: Int { model.plan == nil ? 0 : model.rows.count }
+
+    /// Picks the plan's row pitch for the room the column has, less what it holds besides the rows. That other part
+    /// does not change with the pitch, so the next measurement gives the same pitch and the layout settles at once.
+    private func fitPlan() {
+        guard layout.isWide, !typeSize.isAccessibilitySize, planRoom > 0, planRows > 0 else {
+            if planPitch != PlanGrid.fullPitch { planPitch = PlanGrid.fullPitch }
+            return
+        }
+        let pitch = PlanGrid.pitch(fitting: planRoom - 2 * Self.planColumnPadding - planOther, rows: planRows)
+        if pitch != planPitch { planPitch = pitch }
     }
 
     /// "Terug naar de match", while a match is running (P1-2 in docs/spikes/2026-ui-review.md).
@@ -255,6 +364,7 @@ private struct SetupContent: View {
 
     // MARK: - Plan
 
+    /// The phone's plan: a section of the one list.
     private var planSection: some View {
         Section {
             if let missing = model.missing {
@@ -262,26 +372,9 @@ private struct SetupContent: View {
                     .foregroundStyle(WisselColors.muted)
                     .accessibilityIdentifier("setup.note")
             } else if model.plan != nil {
-                Text("Tik twee spelers aan om hun rijen te ruilen: twee van de basisvijf, of twee die er niet in staan.")
-                    .font(.footnote)
-                    .foregroundStyle(WisselColors.muted)
-                    .accessibilityIdentifier("setup.note")
+                swapHint
             }
-            if !model.message.isEmpty {
-                // A failed save is page red with a warning symbol (#225), so it never relies on colour alone; any
-                // other message is ink on the page.
-                let failed = model.message == SetupModel.saveFailed
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if failed {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .accessibilityHidden(true)
-                    }
-                    Text(model.message)
-                        .accessibilityIdentifier("setup.message")
-                        .accessibilityAddTraits(.updatesFrequently)
-                }
-                .foregroundStyle(failed ? WisselColors.pageRed : WisselColors.ink)
-            }
+            setupMessage
             if let plan = model.plan {
                 // The board is the row itself: it sits on the page with the list's margins, and the grid inside it
                 // keeps the 10 pt it had from the card's edge before (#143).
@@ -295,6 +388,33 @@ private struct SetupContent: View {
             Text("Plan").foregroundStyle(WisselColors.muted)
         }
         .listRowBackground(WisselColors.page)
+    }
+
+    /// How to swap two rows of the plan.
+    private var swapHint: some View {
+        Text("Tik twee spelers aan om hun rijen te ruilen: twee van de basisvijf, of twee die er niet in staan.")
+            .font(.footnote)
+            .foregroundStyle(WisselColors.muted)
+            .accessibilityIdentifier("setup.note")
+    }
+
+    /// The last message, if any. A failed save is page red with a warning symbol (#225), so it never relies on colour
+    /// alone; any other message is ink on the page.
+    @ViewBuilder
+    private var setupMessage: some View {
+        if !model.message.isEmpty {
+            let failed = model.message == SetupModel.saveFailed
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if failed {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .accessibilityHidden(true)
+                }
+                Text(model.message)
+                    .accessibilityIdentifier("setup.message")
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            .foregroundStyle(failed ? WisselColors.pageRed : WisselColors.ink)
+        }
     }
 
     /// Ander plan and Start in a bar pinned to the bottom (glass stays in the bars, plan decision #37), like the Wissel

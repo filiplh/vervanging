@@ -11,8 +11,13 @@ import SwiftUI
 /// #49 keeps amber for time, and reading a played block as time is the agent's call.
 ///
 /// A played block shows as a large lit dot and a block on the bench as a small dim one, so the two differ by size as
-/// well as by light. Each row is a tap target of at least 44 pt: its own frame is 36 pt (the UI tests read that as
+/// well as by light. On the phone each row is a tap target of 44 pt: its own frame is 36 pt (the UI tests read that as
 /// "on one line") and its target reaches 4 pt into the gap above and below it.
+///
+/// On the Duo's inner screen (#179) the setup gives the grid a smaller `pitch` when that is what it takes to show the
+/// whole plan without scrolling: the gaps shrink first, then the rows (``metrics(pitch:)``, ``pitch(fitting:rows:)``).
+/// ⚠ Below 44 pt a row is still a target as wide as the plan, but less tall than the touch-target guideline asks; the
+/// agent's trade for a plan in view at once, seen only in the debug canvas (plan assumption A6).
 ///
 /// At the accessibility text sizes each row puts the name and the minutes on one line above its dots, so neither is cut
 /// away by fixed columns (#200).
@@ -23,6 +28,9 @@ struct PlanGrid: View {
     let starters: Int
     let selected: Int?
     let onTap: (Int) -> Void
+    /// The distance from one row to the next: the row's own height plus the gap under it, which is also the row's tap
+    /// target. 44 pt on the phone.
+    var pitch: CGFloat = PlanGrid.fullPitch
 
     @Environment(\.dynamicTypeSize) private var typeSize
     private let nameWidth: CGFloat = 92
@@ -31,15 +39,44 @@ struct PlanGrid: View {
     /// A lit dot's size, growing with the text; capped so twelve dots still fit side by side.
     @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 13
 
-    /// A row's own height, and the gap between rows; together one 44 pt tap target per row.
-    private static let rowHeight = AttendanceTable.lineHeight
-    private static let rowGap = 2 * AttendanceTable.targetOutset
+    /// A row's own height and the gap between rows at full size: together one 44 pt tap target per row.
+    static let fullPitch = AttendanceTable.lineHeight + 2 * AttendanceTable.targetOutset
+    /// The least pitch the inner screen may give a row: a row of 24 pt still holds the jersey number, the name and a lit
+    /// dot on one line at the default text size, with a 2 pt gap for the line between rows.
+    static let leastPitch: CGFloat = 26
+    private static let leastGap: CGFloat = 2
+
+    /// A row's own height and the gap under it at this pitch: the gap shrinks from 8 pt to 2 pt first, then the row
+    /// from 36 pt; never below ``leastPitch``.
+    static func metrics(pitch: CGFloat) -> (row: CGFloat, gap: CGFloat) {
+        let pitch = min(fullPitch, max(leastPitch, pitch))
+        let gap = min(fullPitch - AttendanceTable.lineHeight, max(leastGap, pitch - AttendanceTable.lineHeight))
+        return (pitch - gap, gap)
+    }
+
+    /// The height `rows` rows take at this pitch: every row, and the gaps between them (none after the last).
+    static func rowsHeight(pitch: CGFloat, rows: Int) -> CGFloat {
+        guard rows > 0 else { return 0 }
+        let (row, gap) = metrics(pitch: pitch)
+        return CGFloat(rows) * row + CGFloat(rows - 1) * gap
+    }
+
+    /// The largest pitch, from ``leastPitch`` to the full 44 pt in half points, at which `rows` rows fit in `height`.
+    /// When even the least pitch does not fit, the least pitch: the plan then scrolls.
+    static func pitch(fitting height: CGFloat, rows: Int) -> CGFloat {
+        var pitch = fullPitch
+        while pitch > leastPitch, rowsHeight(pitch: pitch, rows: rows) > height { pitch -= 0.5 }
+        return pitch
+    }
     /// The board's inner margin, and the corner of the board and of a picked row.
     private static let inset: CGFloat = 10
     private static let corner: CGFloat = 16
 
     /// The name and the minutes on their own line above the dots.
     private var stacked: Bool { typeSize.isAccessibilitySize }
+
+    /// The row's height and gap at this grid's pitch.
+    private var metrics: (row: CGFloat, gap: CGFloat) { Self.metrics(pitch: pitch) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -51,7 +88,7 @@ struct PlanGrid: View {
                     Rectangle()
                         .fill(WisselColors.boardText.opacity(underStarters ? 0.55 : 0.14))
                         .frame(height: underStarters ? 1.5 : 0.5)
-                        .frame(height: Self.rowGap)
+                        .frame(height: stacked ? Self.metrics(pitch: Self.fullPitch).gap : metrics.gap)
                         // The line sits inside the rows' tap targets, so it must not take their taps.
                         .allowsHitTesting(false)
                 }
@@ -147,7 +184,10 @@ struct PlanGrid: View {
             }
             .foregroundStyle(WisselColors.boardText)
             .padding(.horizontal, 6)
-            .frame(minHeight: Self.rowHeight)
+            // At full pitch (the phone) a row grows with its text as before; a smaller pitch holds it to its height. At
+            // the accessibility sizes the stacked row takes the height it needs and the pitch does not apply.
+            .frame(minHeight: stacked ? AttendanceTable.lineHeight : metrics.row,
+                   maxHeight: stacked || pitch >= Self.fullPitch ? nil : metrics.row)
             // A picked row: an outline on the plain board, so its text stays on the board fill (an allowed pair) and the
             // pick shows by shape, not by a shade.
             .background {
@@ -156,7 +196,7 @@ struct PlanGrid: View {
                         .strokeBorder(WisselColors.boardText, lineWidth: 2)
                 }
             }
-            .contentShape(.interaction, TallerTarget(outset: AttendanceTable.targetOutset))
+            .contentShape(.interaction, TallerTarget(outset: stacked ? AttendanceTable.targetOutset : metrics.gap / 2))
             .contentShape(.accessibility, Rectangle())
         }
         .buttonStyle(.plain)
