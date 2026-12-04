@@ -114,6 +114,10 @@ final class LiveModel {
         }
     }
 
+    /// What the time board reads (#239): `subTimeText` while the match runs, and after the end "Einde match", which the
+    /// board then shows in its slot.
+    var boardText: String { state.ended ? String(localized: "Einde match") : subTimeText }
+
     var wisselLabel: String { isLastBlock ? String(localized: "Einde match") : String(localized: "Wissel") }
 
     var onCourt: [Player] { sorted(state.onCourt) }
