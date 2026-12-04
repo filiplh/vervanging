@@ -213,6 +213,82 @@ final class SetupUITests: XCTestCase {
         XCTAssertEqual(app.switches["setup.useHistory"].value as? String, "1")
     }
 
+    // MARK: - The plan's LED strips (#240)
+
+    /// Every lit segment of the plan's LED strips has the same width and height in every block, the first block of
+    /// each quarter (4, 7 and 10) included: before #240 the lit dot there came out smaller than the others. The strips
+    /// are decorative, so the test measures them in each row's screenshot: every run of LED amber, left to right, is one
+    /// played block, in the order of the blocks the row's value reads out.
+    @MainActor
+    func testEveryLitSegmentOfThePlanHasTheSameSize() throws {
+        try plantRoster(12)
+        openSetup()
+        pickBasisvijf(["4", "7", "8", "10", "11"])
+        reveal(app.descendants(matching: .any)["setup.grid"])
+        var sizes: [Int: [CGSize]] = [:]
+        for label in gridRows().map(\.label) {
+            let gridRow = row(label)
+            reveal(gridRow)
+            let played = blocks(gridRow)
+            let shot = gridRow.screenshot()
+            let segments = try amberRuns(shot)
+            if segments.count != played.count {
+                let attachment = XCTAttachment(screenshot: shot)
+                attachment.name = "\(label): \(segments.count) lit segments for blocks \(played)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            XCTAssertEqual(segments.count, played.count, "\(label): one lit segment per block played, \(segments)")
+            for (block, size) in zip(played, segments) { sizes[block, default: []].append(size) }
+        }
+        XCTAssertEqual(Set(sizes.keys), Set(1...12), "a lit segment measured in every block")
+        let all = sizes.values.flatMap { $0 }
+        let summary = sizes.sorted { $0.key < $1.key }
+            .map { "\($0.key): \(Set($0.value.map { "\(Int($0.width))×\(Int($0.height))" }).sorted())" }
+            .joined(separator: ", ")
+        let widths = all.map(\.width), heights = all.map(\.height)
+        // One pixel of slack for the edge a capsule's antialiasing may tip over the amber threshold.
+        XCTAssertLessThanOrEqual(widths.max()! - widths.min()!, 1, "every lit segment is as wide, in pixels: \(summary)")
+        XCTAssertLessThanOrEqual(heights.max()! - heights.min()!, 1, "every lit segment is as tall, in pixels: \(summary)")
+    }
+
+    /// The runs of LED amber in a screenshot, left to right, each as its width and height in pixels. A run is a stretch
+    /// of pixel columns that each hold an amber pixel; the board, its white text and the dim bench segments are not
+    /// amber.
+    @MainActor private func amberRuns(_ shot: XCUIScreenshot) throws -> [CGSize] {
+        let image = try XCTUnwrap(shot.image.cgImage)
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        // LED amber is #FFC21A (#FFD24D with Increase Contrast): red high, green about three quarters of it, little blue.
+        func amber(_ x: Int, _ y: Int) -> Bool {
+            let i = (y * width + x) * 4
+            let r = Int(pixels[i]), g = Int(pixels[i + 1]), b = Int(pixels[i + 2])
+            return r >= 160 && g * 100 >= r * 55 && g * 100 <= r * 90 && b * 100 <= r * 50
+        }
+        var runs: [CGSize] = []
+        var x = 0
+        while x < width {
+            let start = x
+            var top = height, bottom = -1
+            while x < width {
+                let ys = (0..<height).filter { amber(x, $0) }
+                guard let first = ys.first, let last = ys.last else { break }
+                top = min(top, first)
+                bottom = max(bottom, last)
+                x += 1
+            }
+            if x > start { runs.append(CGSize(width: x - start, height: bottom - top + 1)) } else { x += 1 }
+        }
+        return runs
+    }
+
     // MARK: - The table and the plan board (#176)
 
     /// The table carries the column labels Nr, Naam, Aanwezig and Basis over its rows.
