@@ -31,6 +31,25 @@ struct BoardMotion: Equatable {
     }
 }
 
+/// How big the boards are drawn. The phone has room for big numbers over the names. The Duo's inner screen
+/// (#179) has the boards in a column beside the stat sheet: the same boards, with the LED strip and the heading, but with
+/// smaller numbers on fewer rows, so the whole match fits the inner screen turned with In the zone open.
+/// ⚠ The sizes for `.wide` were chosen by the agent and seen only in the debug canvas (plan assumption A6).
+enum BoardSize: Equatable {
+    case phone, wide
+
+    /// The time's size on the time board, in points at the default text size.
+    var time: CGFloat { self == .phone ? 64 : 44 }
+    /// "Einde kwart" and "Laatste blok" on the time board.
+    var word: CGFloat { self == .phone ? 44 : 34 }
+    /// The ▼ / ▲ jersey numbers on the substitution board.
+    var jersey: CGFloat { self == .phone ? 44 : 30 }
+    /// The boards' inner margin.
+    var padding: CGFloat { self == .phone ? 16 : 12 }
+    /// The space between the parts of a board.
+    var spacing: CGFloat { self == .phone ? 12 : 8 }
+}
+
 /// The time board: "Wissel op" over the time in amber, the block as "Blok 2 van 12", and the LED strip. In the last
 /// block of a quarter it shows "Einde kwart" (amber: a time on the clock), in the last block of the match "Laatste blok"
 /// (white: not a time). ⚠ The look of the two words was chosen by the agent; the spike drew only the time.
@@ -46,13 +65,12 @@ struct TimeBoard: View {
     let blocks: Int
     let blocksPerQuarter: Int
     let motion: BoardMotion
-    /// The wide layout's version (#143), so the whole match still fits the inner screen turned: "Wissel op", the time
-    /// and the block on one row, smaller numbers, and no LED strip (it did not fit the turned inner screen with In the
-    /// zone open). ⚠ Arrangement chosen by the agent; the wide layout's own look is #179's.
-    var compact = false
+    /// On the inner screen turned (`.wide`, #179) "Wissel op" sits beside the time instead of over it, and the time is
+    /// smaller, so the board takes about half the height; the LED strip stays.
+    var size = BoardSize.phone
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
+        VStack(alignment: .leading, spacing: size.spacing) {
             // The block beside the time while both fit on one line; under it at the larger text sizes, so neither is
             // cut.
             ViewThatFits(in: .horizontal) {
@@ -66,10 +84,9 @@ struct TimeBoard: View {
                     blockLabel
                 }
             }
-            if !compact { strip }
+            strip
         }
-        .padding(.horizontal, compact ? 10 : 16)
-        .padding(.vertical, compact ? 5 : 16)
+        .padding(size.padding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .boardSurface()
         .accessibilityElement(children: .contain)
@@ -84,12 +101,12 @@ struct TimeBoard: View {
                     .wisselLabel(.subheadline)
                     .foregroundStyle(WisselColors.boardText)
                 let clock = Text(verbatim: formatSeconds(clockSeconds))
-                    .wisselBoardNumber(size: compact ? 24 : 64)
+                    .wisselBoardNumber(size: size.time)
                     .foregroundStyle(WisselColors.signal)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
                     .contentTransition(motion.transition)
-                if compact {
+                if size == .wide {
                     HStack(alignment: .firstTextBaseline, spacing: 8) { label; clock }
                 } else {
                     VStack(alignment: .leading, spacing: 0) { label; clock }
@@ -114,7 +131,7 @@ struct TimeBoard: View {
     /// "Einde kwart" or "Laatste blok" in the board's big type, over as many lines as the text size needs.
     private func word(_ text: Text, colour: Color) -> some View {
         text
-            .wisselBoardNumber(size: compact ? 24 : 44)
+            .wisselBoardNumber(size: size.word)
             .foregroundStyle(colour)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -167,8 +184,9 @@ private struct LEDStrip: View {
 
 /// The substitution board, as the referee holds it up: "Bij de volgende wissel", then ▼ Eruit on the left with the
 /// jersey numbers in red and ▲ Erin on the right in green, each number over its player's name. In and out are told by
-/// the arrow, the word and the side, never by colour alone. In the wide layout (`compact`) each number sits beside its
-/// name and the heading is left out, so the whole match still fits the inner screen.
+/// the arrow, the word and the side, never by colour alone. On the inner screen (`.wide`, #179) each number sits beside
+/// its name, a little smaller, so the board takes about half the height; the heading stays, shrunk to one line where the
+/// column is narrow.
 ///
 /// The rows are kept by their place in the column, not by player, so a number that changes after a Wissel or an undo
 /// rolls to the new one (or, with Reduce Motion, is swapped). Each row is one element for VoiceOver and the UI tests,
@@ -178,19 +196,18 @@ struct SubstitutionBoard: View {
     let off: [Player]
     let on: [Player]
     let motion: BoardMotion
-    var compact = false
+    var size = BoardSize.phone
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
-            // The wide layout leaves the heading out, so the whole match fits the inner screen turned; ▼ Eruit and ▲ Erin
-            // still say what the numbers are, on screen and to VoiceOver. ⚠ Agent's call, for #179 to revisit.
-            if !compact {
-                Text("Bij de volgende wissel")
-                    .wisselLabel(.subheadline)
-                    .foregroundStyle(WisselColors.boardText)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            HStack(alignment: .top, spacing: compact ? 10 : 16) {
+        VStack(alignment: .leading, spacing: size.spacing) {
+            Text("Bij de volgende wissel")
+                .wisselLabel(.subheadline)
+                .foregroundStyle(WisselColors.boardText)
+                // The phone keeps the heading as it was (it may wrap at the largest sizes).
+                .lineLimit(size == .wide ? 1 : nil)
+                .minimumScaleFactor(size == .wide ? 0.7 : 1)
+                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: size == .wide ? 10 : 16) {
                 column(.off)
                 Rectangle()
                     .fill(WisselColors.boardText.opacity(0.2))
@@ -200,7 +217,7 @@ struct SubstitutionBoard: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(compact ? 8 : 16)
+        .padding(size.padding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .boardSurface()
         .accessibilityElement(children: .contain)
@@ -212,7 +229,7 @@ struct SubstitutionBoard: View {
     private func column(_ side: Side) -> some View {
         let players = side == .off ? off : on
         let colour = side == .off ? WisselColors.eruit : WisselColors.erin
-        return VStack(alignment: .leading, spacing: compact ? 2 : 8) {
+        return VStack(alignment: .leading, spacing: size == .wide ? 2 : 8) {
             HStack(spacing: 5) {
                 Image(systemName: side == .off ? "arrowtriangle.down.fill" : "arrowtriangle.up.fill")
                     .imageScale(.small)
@@ -248,14 +265,14 @@ struct SubstitutionBoard: View {
             .lineLimit(1)
             .truncationMode(.tail)
         Group {
-            if compact {
+            if size == .wide {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    number.font(WisselType.number(.title3)).fixedSize()
+                    number.wisselBoardNumber(size: size.jersey).lineLimit(1).fixedSize()
                     name
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    number.wisselBoardNumber(size: 44).lineLimit(1).fixedSize()
+                    number.wisselBoardNumber(size: size.jersey).lineLimit(1).fixedSize()
                     name
                 }
             }

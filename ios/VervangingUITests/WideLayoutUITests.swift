@@ -1,10 +1,9 @@
 import XCTest
 
-/// The wide layout for the iPhone Duo's inner screen (#105, #143, plan decision #41): the setup shows the plan grid in
-/// its own column beside the rest of the setup, and the live screen puts the match side by side in columns (two with the
-/// inner screen upright, three with it turned), so it needs no scrolling. A screen takes it from its window's size (at
-/// least 600 × 500 pt), never from the device model, so the iPhone 17 Pro and the Duo's outer screen keep the phone
-/// layout.
+/// The wide layout for the iPhone Duo's inner screen (#105, #143, #179, plan decision #41): the setup shows the whole
+/// plan in its own column beside the rest of the setup, and the live screen puts the boards beside the stat sheet, so
+/// neither needs scrolling. A screen takes it from its window's size (at least 600 × 500 pt), never from the device
+/// model, so the iPhone 17 Pro and the Duo's outer screen keep the phone layout.
 ///
 /// ⚠ The Duo simulator boots folded, and its inner screen stays black (plan assumption A6): no simctl, Xcode or XCTest
 /// call unfolds it, and its outer screen does not turn to landscape either. So the test that switches layouts lowers the
@@ -13,8 +12,9 @@ import XCTest
 /// size it measures. Tests that need a turn or the real inner screen skip themselves where they cannot run.
 ///
 /// Each test has its own storage folder (`VERVANGING_STORAGE_DIR`) and a fixed first seed (`VERVANGING_SEED`). With
-/// `TEST_RUNNER_VERVANGING_SHOTS` set to a folder on the Mac, the tests save screenshots there. The checks wait for
-/// elements instead of reading them at once.
+/// `TEST_RUNNER_VERVANGING_SHOTS` set to a folder on the Mac, the tests save screenshots there, and with
+/// `TEST_RUNNER_VERVANGING_APPEARANCE=dark` they run in dark mode. The checks wait for elements instead of reading them
+/// at once.
 final class WideLayoutUITests: XCTestCase {
     private var storageDir: URL!
     private var app: XCUIApplication!
@@ -29,6 +29,8 @@ final class WideLayoutUITests: XCTestCase {
     @MainActor override func setUp() async throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = ProcessInfo.processInfo.environment["VERVANGING_APPEARANCE"] == "dark"
+            ? .dark : .light
         storageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("wide-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
@@ -39,6 +41,7 @@ final class WideLayoutUITests: XCTestCase {
 
     @MainActor override func tearDown() async throws {
         XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = .light
         app?.terminate()
         if let storageDir { try? FileManager.default.removeItem(at: storageDir) }
     }
@@ -136,9 +139,9 @@ final class WideLayoutUITests: XCTestCase {
 
     // MARK: - The wide arrangement (#143)
 
-    /// The turned wide live screen puts the coming wissel and the court on the left, the minutes on the right, both from
-    /// the top: the minutes at a glance above the table, and the table in two halves side by side, so 15 players take
-    /// eight rows.
+    /// The turned wide live screen puts the boards and the court on the left, the stat sheet on the right, both from the
+    /// top: the stat sheet in two halves side by side under one heading, so 15 players take eight rows, and the last
+    /// action under it (#179). No minutes at a glance: the whole stat sheet is in view.
     @MainActor
     func testTheTurnedWideLiveScreenPutsTheWisselLeftAndTheMinutesRight() throws {
         try plantRoster(15)
@@ -153,13 +156,22 @@ final class WideLayoutUITests: XCTestCase {
         save("live-wide-turned-15")
 
         let left = span(wisselAndCourt()), right = span(minutesElements())
-        XCTAssertLessThanOrEqual(left.maxX, right.minX, "the coming wissel and the court sit left of the minutes")
-        XCTAssertLessThan(abs(left.minY - right.minY), 30, "both columns start at the top")
+        XCTAssertLessThanOrEqual(left.maxX, right.minX, "the boards and the court sit left of the stat sheet")
+        let heading = app.staticTexts["live.table.heading"]
+        XCTAssertTrue(heading.exists, "the stat sheet has its heading")
+        XCTAssertLessThan(abs(span([app.descendants(matching: .any)["live.timeBoard"]]).minY - heading.frame.minY), 30,
+                          "both columns start at the top")
         let sorted = (numbers + extraNumbers).sorted { Int($0)! < Int($1)! }
         let first = tableRow(sorted[0]).frame, secondHalf = tableRow(sorted[8]).frame
         XCTAssertGreaterThan(secondHalf.minX, first.maxX, "the table's second half sits beside the first")
         XCTAssertLessThan(abs(secondHalf.minY - first.minY), 4, "both halves start level")
-        XCTAssertLessThanOrEqual(span(elements("live.overview.")).maxY, first.minY, "the minutes at a glance sit above")
+        XCTAssertLessThanOrEqual(heading.frame.maxY, first.minY, "the heading sits over the stat sheet")
+        XCTAssertTrue(elements("live.overview.").isEmpty, "no minutes at a glance beside the whole stat sheet")
+        let message = app.staticTexts["live.message"]
+        XCTAssertTrue(message.exists)
+        XCTAssertGreaterThanOrEqual(message.frame.minX, heading.frame.minX - 1,
+                                    "the last action sits in the stat sheet's column")
+        XCTAssertGreaterThanOrEqual(message.frame.minY, span(elements("live.minutes.")).maxY, "under the stat sheet")
     }
 
     // MARK: - The inner screen's sizes, in the debug canvas (#143)
@@ -292,6 +304,13 @@ final class WideLayoutUITests: XCTestCase {
             all.append(element)
         }
         XCTAssertTrue(app.staticTexts["Blok 2 van 12"].isHittable, "\(context): the block is in view")
+        // The boards in the Wisselbord look (#179): the substitution board keeps its heading, and both boards sit left
+        // of the stat sheet.
+        let boardHeading = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label ==[c] %@", "Bij de volgende wissel")).firstMatch
+        XCTAssertTrue(boardHeading.exists, "\(context): the substitution board has its heading")
+        all.append(boardHeading)
+        XCTAssertTrue(elements("live.overview.").isEmpty, "\(context): no minutes at a glance beside the stat sheet")
         for element in all {
             let frame = element.frame
             XCTAssertTrue(bounds.contains(frame), "\(context): \(element.identifier) is inside the screen: \(frame)")
@@ -307,7 +326,8 @@ final class WideLayoutUITests: XCTestCase {
         assertOneLine(elements("live.off.") + elements("live.on.") + elements("live.court.") + elements("live.minutes."),
                       line: heading.frame.height, rowPadding: 4 * scale, context)
         let rightColumn = elements("live.minutes.").map(\.frame.minX).min() ?? .infinity
-        for element in wisselAndCourt() + ids.map({ app.descendants(matching: .any)[$0] }) where element.exists {
+        let boards = [app.descendants(matching: .any)["live.timeBoard"], app.descendants(matching: .any)["live.changeBoard"]]
+        for element in boards + wisselAndCourt() + ids.map({ app.descendants(matching: .any)[$0] }) where element.exists {
             guard !element.identifier.hasPrefix("live.menu.") else { continue }
             XCTAssertLessThanOrEqual(element.frame.maxX, rightColumn + 0.5,
                                      "\(context): \(element.identifier) stays in its column (\(element.frame))")
@@ -414,9 +434,9 @@ final class WideLayoutUITests: XCTestCase {
         app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
         launchOnSetup()
         try turnToLandscape()
-        XCTAssertTrue(waitUntil { self.app.collectionViews.count == 2 }, "the wide setup has its two lists")
-        let lists = app.collectionViews.allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }
-        let setupList = try XCTUnwrap(lists.first), planList = try XCTUnwrap(lists.last)
+        let planList = planColumn()
+        XCTAssertTrue(waitUntil { planList.exists }, "the wide setup has its plan column")
+        let setupList = app.collectionViews.firstMatch
         let start = app.buttons["setup.start"]
         let bar = app.descendants(matching: .any)["setup.actions"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
@@ -473,6 +493,11 @@ final class WideLayoutUITests: XCTestCase {
         return tabBar.frame.minY
     }
 
+    /// The wide setup's plan column (#179): the scroll view that holds the plan.
+    @MainActor private func planColumn() -> XCUIElement {
+        app.scrollViews["setup.planColumn"]
+    }
+
     @MainActor private func planRows() -> [XCUIElement] {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.row.'")).allElementsBoundByIndex
     }
@@ -503,11 +528,11 @@ final class WideLayoutUITests: XCTestCase {
         launchOnSetup()
         if wide {
             try turnToLandscape()
-            XCTAssertTrue(waitUntil { self.app.collectionViews.count == 2 }, "the wide setup has its two lists")
+            XCTAssertTrue(waitUntil { self.planColumn().exists }, "the wide setup has its plan column")
         }
-        // The list Tegenstander sits in: the only one on the phone, the left one on the wide layout.
-        let lists = app.collectionViews.allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }
-        let list = try XCTUnwrap(lists.first)
+        // The list Tegenstander sits in: the only list, on the phone and on the wide layout (where the plan sits beside
+        // it in a column of its own).
+        let list = app.collectionViews.firstMatch
         let field = app.textFields["setup.opponent"]
         let keyboard = app.keyboards.firstMatch
         let done = app.buttons["setup.keyboardDone"]
@@ -586,6 +611,129 @@ final class WideLayoutUITests: XCTestCase {
         let bar = app.navigationBars["Match"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
         XCTAssertLessThan(plan.frame.minY - bar.frame.maxY, 60, "no empty band between the title and the plan")
+    }
+
+    // MARK: - The setup on the inner screen, in the debug canvas (#179)
+
+    /// ⚠ Turned, 12 players: the whole plan sits between the navigation bar and the Start bar, beside the table, with
+    /// no scrolling, and its rows still take their taps. There is room for rows taller than the least (about 30 pt),
+    /// so they are not squeezed further than the room needs.
+    @MainActor
+    func testTheTurnedInnerScreenShowsTheWholePlanFor12Players() throws {
+        try checkInnerSetup(Self.turnedCanvas, players: 12, name: "turned-12", leastRow: 28)
+    }
+
+    @MainActor
+    func testTheTurnedInnerScreenShowsTheWholePlanFor15Players() throws {
+        try checkInnerSetup(Self.turnedCanvas, players: 15, name: "turned-15")
+    }
+
+    /// ⚠ Upright there is room for the phone's 44 pt rows, even with 15 players.
+    @MainActor
+    func testTheUprightInnerScreenShowsTheWholePlanFor12Players() throws {
+        try checkInnerSetup(Self.uprightCanvas, players: 12, name: "upright-12", fullRows: true)
+    }
+
+    @MainActor
+    func testTheUprightInnerScreenShowsTheWholePlanFor15Players() throws {
+        try checkInnerSetup(Self.uprightCanvas, players: 15, name: "upright-15", fullRows: true)
+    }
+
+    /// ⚠ The same with 15 long names: every name on one line, cut with …, and the whole plan still in view.
+    @MainActor
+    func testTheTurnedInnerScreenShowsTheWholePlanFor15LongNames() throws {
+        try checkInnerSetup(Self.turnedCanvas, players: 15, name: "turned-15-long", long: true)
+    }
+
+    /// Lays the setup out at the inner screen's size in the debug canvas (`VERVANGING_CANVAS` with
+    /// `VERVANGING_CANVAS_SETUP=1`), picks a basisvijf, checks that every plan row is in view at once, swaps two rows,
+    /// and starts the match with Start.
+    @MainActor private func checkInnerSetup(_ canvasSpec: String, players: Int, name: String, long: Bool = false,
+                                            fullRows: Bool = false, leastRow: CGFloat = 23.5) throws {
+        if long { try plantLongNameRoster() } else { try plantRoster(players) }
+        app.launchEnvironment["VERVANGING_CANVAS"] = canvasSpec
+        app.launchEnvironment["VERVANGING_CANVAS_SETUP"] = "1"
+        if let shots = ProcessInfo.processInfo.environment["VERVANGING_CANVAS_SHOTS"] {
+            app.launchEnvironment["VERVANGING_CANVAS_SHOTS"] = "\(shots)/setup-\(name)"
+        }
+        launchOnSetup()
+        let canvas = app.windows["debug.canvas.setup"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the setup")
+        let width = Double(canvasSpec.prefix { $0 != "x" })!
+        if canvasSpec == Self.turnedCanvas {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitUntil { abs(canvas.frame.height - 402) < 2 }, "the canvas fills the turned phone's height")
+        }
+        let scale = canvas.frame.width / width
+        let roster = long ? longNumbers : Array((numbers + extraNumbers).prefix(players))
+        for number in roster.sorted(by: { Int($0)! < Int($1)! }).prefix(5) {
+            let basis = app.buttons["setup.basis.\(number)"]
+            XCTAssertTrue(basis.waitForExistence(timeout: 5), "B for #\(number)")
+            XCTAssertTrue(waitUntil { basis.isHittable }, "B for #\(number) is in view")
+            basis.tap()
+        }
+        let grid = app.descendants(matching: .any)["setup.grid"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 5), "the plan is there with a basisvijf")
+        XCTAssertTrue(waitUntil { self.planRows().count == players }, "a row for each of the \(players) players")
+        let bar = app.descendants(matching: .any)["setup.actions"]
+        let start = app.buttons["setup.start"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        // Start in view: `isHittable` says no for the bar's buttons in the scaled canvas window, so its frame is read
+        // here, and at the end a tap on that spot must start the match (PR #235 review).
+        XCTAssertTrue(waitUntil { start.isEnabled }, "Start is on with a basisvijf")
+        XCTAssertTrue(canvas.frame.insetBy(dx: -0.5, dy: -0.5).contains(start.frame), "Start is in view: \(start.frame)")
+        // The plan sits beside the table and starts near the top.
+        XCTAssertGreaterThanOrEqual(grid.frame.minX, app.buttons["setup.basis.\(roster[0])"].frame.maxX,
+                                    "the plan sits beside the table")
+        let navBar = app.navigationBars["Match"]
+        XCTAssertTrue(navBar.exists)
+        // Settled: the rows take the pitch that fits after one more layout pass.
+        XCTAssertTrue(waitUntil { self.planRows().allSatisfy { $0.frame.maxY <= bar.frame.minY + 0.5 } },
+                      "\(name): the plan's last row sits above the Start bar")
+        let bounds = canvas.frame.insetBy(dx: -0.5, dy: -0.5)
+        let rows = planRows().sorted { $0.frame.minY < $1.frame.minY }
+        for row in rows {
+            XCTAssertTrue(bounds.contains(row.frame), "\(name): \(row.identifier) is inside the screen: \(row.frame)")
+            XCTAssertGreaterThanOrEqual(row.frame.minY, navBar.frame.maxY - 0.5, "\(name): \(row.identifier) under the bar")
+            XCTAssertLessThanOrEqual(row.frame.maxY, bar.frame.minY + 0.5, "\(name): \(row.identifier) above Start")
+            // The least row is 24 pt with a 2 pt gap; upright there is room for the phone's 36 pt row and 8 pt gap.
+            XCTAssertGreaterThanOrEqual(row.frame.height / scale, fullRows ? 35.5 : leastRow,
+                                        "\(name): \(row.identifier) is \(row.frame.height / scale) pt tall")
+        }
+        for (a, b) in zip(rows, rows.dropFirst()) {
+            XCTAssertLessThanOrEqual(a.frame.maxY, b.frame.minY + 0.5, "\(name): \(a.identifier) and \(b.identifier) overlap")
+            if fullRows {
+                XCTAssertEqual((b.frame.minY - a.frame.minY) / scale, 44, accuracy: 1, "\(name): 44 pt from row to row")
+            }
+        }
+        assertOneLine(planRows(), line: Self.setupOneLine / 1.5, rowPadding: 0, "\(name): the plan")
+        // The block numbers stay apart, also in the narrow plan column upright, where they once ran into "101112".
+        let blocks = (1...12).map { app.staticTexts["setup.block.\($0)"] }
+        XCTAssertTrue(blocks.allSatisfy(\.exists), "\(name): the twelve block numbers")
+        for (a, b) in zip(blocks, blocks.dropFirst()) {
+            XCTAssertLessThanOrEqual(a.frame.maxX, b.frame.minX + 0.5,
+                                     "\(name): \(a.identifier) runs into \(b.identifier): \(a.frame), \(b.frame)")
+        }
+        save("inner-setup-\(name)")
+
+        // The rows take their own taps, also where they are less tall: two starters swap. (`isHittable` says no for
+        // the rows in the turned canvas window, as for Start, so the taps themselves are the check.)
+        let first = rows[0], second = rows[1]
+        first.tap()
+        XCTAssertTrue(waitUntil { first.isSelected }, "\(name): the first row is picked")
+        second.tap()
+        let message = app.staticTexts["setup.message"]
+        XCTAssertTrue(waitUntil { message.exists && message.label.hasSuffix("geruild.") }, "\(name): the two rows swapped")
+
+        // Start takes its tap where it is drawn: a tap on the middle of its frame (not on the element, which XCUITest
+        // would only reach through `isHittable`) lands on whatever is on top there, so anything covering Start fails
+        // here. The match starts: the setup's canvas closes and the live screen's opens on block 1.
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let live = app.windows["debug.canvas"]
+        XCTAssertTrue(live.waitForExistence(timeout: 10), "\(name): Start opens the live screen in its canvas")
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5), "\(name): the match starts at block 1")
+        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5), "\(name): with Wissel")
+        XCTAssertTrue(waitUntil { !canvas.exists }, "\(name): the setup's canvas closes")
     }
 
     // MARK: - The Duo's inner screen
@@ -668,11 +816,11 @@ final class WideLayoutUITests: XCTestCase {
         return (court.frame, table.frame)
     }
 
-    /// The coming wissel and the court: the time, the change, In the zone, the last action, who is on court and who
-    /// came on for a player uit.
+    /// The coming wissel and the court: the time, the change, In the zone, who is on court and who came on for a player
+    /// uit. (The last action sits under the stat sheet on the inner screen turned, #179.)
     @MainActor private func wisselAndCourt() -> [XCUIElement] {
         ([app.staticTexts["live.subTime"]] + elements("live.off.") + elements("live.on.")
-            + [app.descendants(matching: .any)["live.zone.keep"], app.staticTexts["live.message"]]
+            + [app.descendants(matching: .any)["live.zone.keep"]]
             + elements("live.court.") + elements("live.replaced.")).filter(\.exists)
     }
 
@@ -681,8 +829,10 @@ final class WideLayoutUITests: XCTestCase {
         elements("live.overview.") + elements("live.minutes.") + elements("live.menu.")
     }
 
-    /// Everything the coach needs during a match (#143).
-    @MainActor private func matchElements() -> [XCUIElement] { wisselAndCourt() + minutesElements() }
+    /// Everything the coach needs during a match (#143): also the last action.
+    @MainActor private func matchElements() -> [XCUIElement] {
+        wisselAndCourt() + [app.staticTexts["live.message"]].filter(\.exists) + minutesElements()
+    }
 
     @MainActor private func tableRow(_ number: String) -> XCUIElement {
         app.descendants(matching: .any)["live.minutes.\(number)"]
