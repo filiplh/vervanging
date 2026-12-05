@@ -1,26 +1,29 @@
 import SwiftUI
 
-/// The plan as a dot-matrix board (decision #7, in the Wisselbord look of plan decision #49, #176): one row per player
-/// (the basisvijf first, a line under them), one column of dots per block with the quarters set apart, a lit dot for
-/// each block played and the planned minutes at the end of the row. Tapping a row picks the player for a swap
-/// (`planGrid` in `public/js/setup.js`).
+/// The plan as a board of LED strips (decision #7, in the Wisselbord look of plan decision #49, #176, #240): one row
+/// per player (the basisvijf first, a line under them), each with the same strip of one segment per block as the live
+/// time board (#174), the quarters set apart, a lit segment for each block played and the planned minutes at the end of
+/// the row. Tapping a row picks the player for a swap (`planGrid` in `public/js/setup.js`).
 ///
 /// The board is opaque content on the page, not glass (plan decision #37): near black in light and dark mode, with a
-/// hairline edge so it reads on black. Text on it is ``WisselColors/boardText``; the lit dots are LED amber, as the
+/// hairline edge so it reads on black. Text on it is ``WisselColors/boardText``; the lit segments are LED amber, as the
 /// blocks are the app's measure of time (ADR-001). ⚠ Amber for a played block follows the spike's proof; decision
 /// #49 keeps amber for time, and reading a played block as time is the agent's call.
 ///
-/// A played block shows as a large lit dot and a block on the bench as a small dim one, so the two differ by size as
-/// well as by light. On the phone each row is a tap target of 44 pt: its own frame is 36 pt (the UI tests read that as
-/// "on one line") and its target reaches 4 pt into the gap above and below it.
+/// Every block's segment has the same width (``segmentSlots(width:blocks:perQuarter:scale:)``), with the time board's
+/// gaps: 3 pt between blocks, 8 pt between quarters, so blocks played one after the other read as one stint. A played
+/// block is a lit amber segment the strip's full height, a block on the bench a thin dim one, so the two differ by fill
+/// and thickness as well as by colour. ⚠ The heights and the dim level are the agent's judged values, as on the time
+/// board. On the phone each row is a tap target of 44 pt: its own frame is 36 pt (the UI tests read that as "on one
+/// line") and its target reaches 4 pt into the gap above and below it.
 ///
 /// On the Duo's inner screen (#179) the setup gives the grid a smaller `pitch` when that is what it takes to show the
 /// whole plan without scrolling: the gaps shrink first, then the rows (``metrics(pitch:)``, ``pitch(fitting:rows:)``).
 /// ⚠ Below 44 pt a row is still a target as wide as the plan, but less tall than the touch-target guideline asks; the
 /// agent's trade for a plan in view at once, seen only in the debug canvas (plan assumption A6).
 ///
-/// At the accessibility text sizes each row puts the name and the minutes on one line above its dots, so neither is cut
-/// away by fixed columns (#200).
+/// At the accessibility text sizes each row puts the name and the minutes on one line above its strip, so neither is
+/// cut away by fixed columns (#200).
 struct PlanGrid: View {
     let rows: [PlanRow]
     let blocks: Int
@@ -33,11 +36,19 @@ struct PlanGrid: View {
     var pitch: CGFloat = PlanGrid.fullPitch
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.displayScale) private var displayScale
     private let nameWidth: CGFloat = 92
     /// Room for "16:40" on one line, growing with the text (40 pt at the default size).
     @ScaledMetric(relativeTo: .footnote) private var minWidth: CGFloat = 40
-    /// A lit dot's size, growing with the text; capped so twelve dots still fit side by side.
-    @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 13
+    /// A lit segment's height and a bench segment's, growing with the text (the time board's strip grows the same way);
+    /// capped, so a row at the accessibility sizes keeps a strip, not a wall of bars.
+    @ScaledMetric(relativeTo: .footnote) private var litHeight: CGFloat = 8
+    @ScaledMetric(relativeTo: .footnote) private var benchHeight: CGFloat = 3
+
+    /// The gaps of the live time board's LED strip (`LEDStrip` in `LiveBoards.swift`, #174): between two blocks of a
+    /// quarter, and between two quarters.
+    static let segmentGap: CGFloat = 3
+    static let quarterGap: CGFloat = 8
 
     /// A row's own height and the gap between rows at full size: together one 44 pt tap target per row.
     static let fullPitch = AttendanceTable.lineHeight + 2 * AttendanceTable.targetOutset
@@ -67,6 +78,33 @@ struct PlanGrid: View {
         var pitch = fullPitch
         while pitch > leastPitch, rowsHeight(pitch: pitch, rows: rows) > height { pitch -= 0.5 }
         return pitch
+    }
+
+    /// The room the gaps of a strip take: ``segmentGap`` between two blocks of a quarter, ``quarterGap`` between quarters.
+    static func gapsWidth(blocks: Int, perQuarter: Int) -> CGFloat {
+        guard blocks > 0 else { return 0 }
+        let quarters = (blocks + max(1, perQuarter) - 1) / max(1, perQuarter)
+        return CGFloat(quarters - 1) * quarterGap + CGFloat(blocks - quarters) * segmentGap
+    }
+
+    /// Where each block's segment sits in a strip `width` points wide, left to right: its left edge and its width. Every
+    /// segment is equally wide, a whole number of pixels at the screen's `scale`, with ``segmentGap`` between two blocks
+    /// and ``quarterGap`` between two quarters; the few pixels left over are split before and after the strip, so it
+    /// stays centred. The block numbers over the strips use the same slots, so each number stands over its segments.
+    static func segmentSlots(width: CGFloat, blocks: Int, perQuarter: Int, scale: CGFloat)
+        -> [(x: CGFloat, width: CGFloat)] {
+        guard blocks > 0 else { return [] }
+        let perQuarter = max(1, perQuarter)
+        let scale = max(1, scale)
+        let gaps = gapsWidth(blocks: blocks, perQuarter: perQuarter)
+        let segment = max(0, ((width - gaps) / CGFloat(blocks) * scale).rounded(.down) / scale)
+        let used = CGFloat(blocks) * segment + gaps
+        var x = max(0, ((width - used) / 2 * scale).rounded(.down) / scale)
+        return (0..<blocks).map { b in
+            if b > 0 { x += b % perQuarter == 0 ? quarterGap : segmentGap }
+            defer { x += segment }
+            return (x, segment)
+        }
     }
     /// The board's inner margin, and the corner of the board and of a picked row.
     private static let inset: CGFloat = 10
@@ -132,13 +170,14 @@ struct PlanGrid: View {
         .padding(.bottom, 6)
     }
 
-    /// The block numbers, in the label type but without its tracking, which would run "10 11 12" together. Where a
-    /// column is narrower than its number (the accessibility sizes, or the Duo's inner screen upright, #179) they
-    /// shrink to fit it instead of running into each other; on the phone at the usual sizes every number fits whole.
+    /// The block numbers, in the label type but without its tracking, which would run "10 11 12" together, each centred
+    /// over its block's segments. A number may take its segment's width and the gap to the next one, so two numbers never
+    /// meet; where that is narrower than the number (the accessibility sizes, or the Duo's inner screen upright, #179)
+    /// it shrinks to fit, down to 40 %, instead of running into its neighbour or being cut to "…".
     private var blockNumbers: some View {
-        blockCells { b in
+        blockCells(spill: Self.segmentGap) { b in
             Text(verbatim: "\(b + 1)").tracking(0).monospacedDigit().lineLimit(1)
-                .minimumScaleFactor(stacked ? 0.4 : 0.6)
+                .minimumScaleFactor(0.4)
                 .accessibilityIdentifier("setup.block.\(b + 1)")
         }
     }
@@ -158,7 +197,7 @@ struct PlanGrid: View {
         let minutes = Text(verbatim: formatSeconds(row.seconds))
             .font(WisselType.number(.footnote))
             .lineLimit(1)
-        let dots = blockCells { b in dot(lit: row.plays[b]) }
+        let strip = blockCells { b in segment(lit: row.plays[b]) }
         return Button {
             onTap(row.id)
         } label: {
@@ -170,13 +209,13 @@ struct PlanGrid: View {
                             Spacer(minLength: 0)
                             minutes.fixedSize()
                         }
-                        dots
+                        strip
                     }
                     .padding(.vertical, 4)
                 } else {
                     HStack(spacing: 0) {
                         name.frame(width: nameWidth, alignment: .leading)
-                        dots
+                        strip
                         minutes.frame(width: minWidth, alignment: .trailing)
                     }
                 }
@@ -206,29 +245,23 @@ struct PlanGrid: View {
         .accessibilityIdentifier("setup.row.\(row.player.number)")
     }
 
-    /// One block's dot: large and lit when the player plays it, small and dim on the bench. Never wider than its
-    /// block's column less a point on each side, so neighbouring dots stay apart where the columns are narrow (the Duo's
-    /// inner screen upright, #179); on the phone every column is wider than a dot.
-    private func dot(lit: Bool) -> some View {
-        let size = min(dotSize, 22)
-        let side = lit ? size : size * 0.5
-        return Circle()
-            .fill(lit ? WisselColors.signal : WisselColors.boardText.opacity(0.24))
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: side, maxHeight: side)
-            .padding(.horizontal, 1)
-            .frame(height: size)
+    /// One block's segment, as wide as its slot: lit amber and the strip's full height when the player plays it, thin
+    /// and dim on the bench, centred on the same line.
+    private func segment(lit: Bool) -> some View {
+        let full = min(litHeight, 16)
+        return LEDSegment()
+            .fill(lit ? WisselColors.signal : WisselColors.boardText.opacity(0.3))
+            .frame(height: lit ? full : min(benchHeight, 6))
+            .frame(height: full)
     }
 
-    /// The blocks, with a gap before each new quarter.
-    private func blockCells(@ViewBuilder _ cell: @escaping (Int) -> some View) -> some View {
-        HStack(spacing: 0) {
-            ForEach(0..<blocks, id: \.self) { b in
-                cell(b)
-                    .frame(maxWidth: .infinity)
-                    .padding(.leading, b > 0 && b % blocksPerQuarter == 0 ? 6 : 0)
-            }
+    /// The blocks in their slots (``segmentSlots(width:blocks:perQuarter:scale:)``), the strip as wide as the room it
+    /// gets. A cell is proposed its slot's width plus `spill`, centred on the slot.
+    private func blockCells(spill: CGFloat = 0, @ViewBuilder _ cell: @escaping (Int) -> some View) -> some View {
+        SegmentLayout(blocks: blocks, perQuarter: blocksPerQuarter, scale: displayScale, spill: spill) {
+            ForEach(0..<blocks, id: \.self) { b in cell(b) }
         }
+        .frame(maxWidth: .infinity)
     }
 
     /// What VoiceOver reads for a row, and what the UI tests check: the blocks the player plays and the minutes,
@@ -236,5 +269,56 @@ struct PlanGrid: View {
     static func accessibilityValue(_ row: PlanRow) -> String {
         let played = row.plays.indices.filter { row.plays[$0] }.map { String($0 + 1) }
         return String(localized: "\(played.count) blokken: \(played.joined(separator: ", ")) · \(formatSeconds(row.seconds))")
+    }
+}
+
+/// One segment of a plan strip: a capsule, as on the time board, where the segment is wide (the phone), and a bar with
+/// rounded corners where it is narrow (the Duo's inner screen upright), so a narrow lit segment does not come out round
+/// and read as a dot again. ⚠ The corner rule is the agent's judged choice.
+struct LEDSegment: Shape {
+    func path(in rect: CGRect) -> Path {
+        RoundedRectangle(cornerRadius: Self.cornerRadius(rect.size), style: .continuous).path(in: rect)
+    }
+
+    /// Half the height (a capsule), but never more than a third of the width.
+    static func cornerRadius(_ size: CGSize) -> CGFloat {
+        max(0, min(size.height / 2, size.width / 3))
+    }
+}
+
+/// Lays out one cell per block in the slots of ``PlanGrid/segmentSlots(width:blocks:perQuarter:scale:)``: as wide as it
+/// is offered, as tall as its tallest cell. Each cell is offered its slot's width plus `spill` and centred on its slot,
+/// so every segment comes out the same size, whatever the column (#240).
+private struct SegmentLayout: Layout {
+    let blocks: Int
+    let perQuarter: Int
+    let scale: CGFloat
+    var spill: CGFloat = 0
+
+    /// The width asked for when the parent leaves it open: a slot of 12 pt per block.
+    private var idealWidth: CGFloat {
+        CGFloat(blocks) * 12 + PlanGrid.gapsWidth(blocks: blocks, perQuarter: perQuarter)
+    }
+
+    private func width(_ proposal: ProposedViewSize) -> CGFloat {
+        guard let width = proposal.width, width.isFinite else { return idealWidth }
+        return width
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = width(proposal)
+        let slots = PlanGrid.segmentSlots(width: width, blocks: blocks, perQuarter: perQuarter, scale: scale)
+        let height = zip(subviews, slots).map { subview, slot in
+            subview.sizeThatFits(ProposedViewSize(width: slot.width + spill, height: proposal.height)).height
+        }.max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let slots = PlanGrid.segmentSlots(width: bounds.width, blocks: blocks, perQuarter: perQuarter, scale: scale)
+        for (subview, slot) in zip(subviews, slots) {
+            subview.place(at: CGPoint(x: bounds.minX + slot.x + slot.width / 2, y: bounds.midY), anchor: .center,
+                          proposal: ProposedViewSize(width: slot.width + spill, height: bounds.height))
+        }
     }
 }
