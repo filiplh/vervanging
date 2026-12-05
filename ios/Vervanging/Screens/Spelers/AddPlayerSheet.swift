@@ -14,6 +14,8 @@ struct AddPlayerSheet: View {
     @State private var name = ""
     @State private var number = ""
     @FocusState private var focus: Field?
+    /// Set once the sheet has finished sliding in (``PresentationCompletion``).
+    @State private var presented = false
     @Environment(\.dismiss) private var dismiss
 
     private enum Field { case name, number }
@@ -30,9 +32,10 @@ struct AddPlayerSheet: View {
                         fields
                     }
                 } footer: {
-                    if !model.message.isEmpty {
-                        // Ink on the page with a warning symbol, as in the edit sheet (#177).
-                        WarningText(text: model.message, identifier: "spelers.message")
+                    // Why the entry was refused, else that the last save failed. Ink on the page with a warning
+                    // symbol, as in the edit sheet (#177).
+                    if !footerMessage.isEmpty {
+                        WarningText(text: footerMessage, identifier: "spelers.message")
                     }
                 }
                 .listRowBackground(WisselColors.page)
@@ -73,13 +76,17 @@ struct AddPlayerSheet: View {
         // the coach drags it up or the keyboard needs the room. Sized by the system to each screen.
         .presentationDetents([.medium, .large])
         // The coach tapped + to add, so the name field is ready with the keyboard up. Asked once the sheet has
-        // slid in: a focus given while it is still appearing brings the keyboard up without the toolbar above it
-        // (no Klaar, no Toevoegen on the number pad; seen in the simulator).
-        .task {
-            try? await Task.sleep(for: .milliseconds(600))
-            if focus == nil { focus = .name }
+        // finished sliding in, as UIKit reports it: a focus given while it is still appearing brings the keyboard up
+        // without the toolbar above it (no Klaar, no Toevoegen on the number pad; seen in the simulator). A fixed
+        // delay was the first try; the review of #248 asked for the presentation's own end instead.
+        .background(PresentationCompletion { presented = true })
+        .onChange(of: presented) { _, done in
+            if done && focus == nil && !model.isFull { focus = .name }
         }
     }
+
+    /// The refusal, or else the failed save, for the line under the form.
+    private var footerMessage: String { model.message.isEmpty ? model.saveFailure : model.message }
 
     @ViewBuilder
     private var fields: some View {

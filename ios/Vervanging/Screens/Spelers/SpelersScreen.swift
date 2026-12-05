@@ -50,8 +50,9 @@ struct SpelersScreen: View {
 
     private var list: some View {
         List {
-            // A save that failed outside the add sheet (an edit, a removal) is told here; inside it, the sheet says it.
-            if !model.message.isEmpty && !adding { messageSection }
+            // A failed save stays here until a save works (review of #248), whatever was being changed; while the
+            // add sheet is open, the sheet says it instead.
+            if !model.saveFailure.isEmpty && !adding { messageSection }
             if !model.roster.players.isEmpty {
                 playersSection
                 historySection
@@ -80,7 +81,7 @@ struct SpelersScreen: View {
             Button("Wis geschiedenis", role: .destructive) { model.clearHistory() }
             Button("Annuleren", role: .cancel) {}
         }
-        // The + opens the add sheet (#241). A refusal shown in it does not outlive it.
+        // The + opens the add sheet (#241). A refusal shown in it does not outlive it; a failed save does.
         .sheet(isPresented: Binding(get: { adding }, set: { open in
             if !open { model.message = "" }
             adding = open
@@ -93,7 +94,7 @@ struct SpelersScreen: View {
         }
     }
 
-    /// Opens the add sheet with no message left from before.
+    /// Opens the add sheet with no refusal left from before (a failed save stays, see ``SpelersModel/saveFailure``).
     private func openAddSheet() {
         model.message = ""
         adding = true
@@ -127,7 +128,7 @@ struct SpelersScreen: View {
     private var messageSection: some View {
         Section {
             // Ink on the page with a warning symbol: the page has no red pair in `WisselColors.textPairs`.
-            WarningText(text: model.message, identifier: "spelers.message")
+            WarningText(text: model.saveFailure, identifier: "spelers.message")
         }
         .listRowBackground(WisselColors.page)
         .foregroundStyle(WisselColors.ink)

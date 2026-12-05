@@ -642,12 +642,35 @@ final class SpelersUITests: XCTestCase {
         expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
         closeAddSheet()
         expectShown(row("7"), "the change stays on screen, as on the web, with the message saying it was not stored")
+        // Closing the sheet does not take the only sign away that she was not stored (review of #248).
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
         XCTAssertEqual(try Data(contentsOf: blocked), Data("geen map".utf8), "nothing was written over the file")
+
+        // Opening and closing the sheet again keeps it too: a failed save is not a refusal of the sheet.
+        openAddSheet()
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
+        closeAddSheet()
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
 
         // A relaunch shows that nothing was stored.
         app.terminate()
         launch()
         expectShown(app.staticTexts["spelers.empty"])
+
+        // The warning stays until a save works: fail once more, then let the folder be made and add the next player.
+        add("Lotte", "7")
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
+        closeAddSheet()
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
+        try FileManager.default.removeItem(at: blocked)
+        add("Fien", "12")
+        expectGone(app.staticTexts["spelers.message"], "a save that works clears the warning")
+        closeAddSheet()
+        expectRow("12", containing: "Fien")
+        expectGone(app.staticTexts["spelers.message"], "and it does not come back on the list")
+        let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: blocked.appendingPathComponent("roster.json")))
+        let players = try XCTUnwrap((stored as? [String: Any])?["players"] as? [[String: Any]])
+        XCTAssertEqual(players.compactMap { $0["name"] as? String }.sorted(), ["Fien", "Lotte"], "both are stored now")
     }
 
     // MARK: - The Wisselbord look (#177)
