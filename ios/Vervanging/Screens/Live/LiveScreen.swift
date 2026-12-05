@@ -353,7 +353,8 @@ struct LiveScreen: View {
     /// the last block and after the end, where nobody changes (#239).
     private func nextChange(size: BoardSize = .phone) -> some View {
         let change = model.nextChange
-        return SubstitutionBoard(off: change?.off ?? [], on: change?.on ?? [], motion: motion, size: size)
+        return SubstitutionBoard(off: change?.off ?? [], on: change?.on ?? [], motion: motion, size: size,
+                                 rows: model.boardRows)
     }
 
     // MARK: - The Wissel bar

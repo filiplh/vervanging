@@ -449,7 +449,8 @@ final class LiveUITests: XCTestCase {
         let now = shape()
         XCTFail("\(context): the screen changed shape. Time board \(now.timeBoard) (was \(expected.timeBoard)), "
                 + "substitution board \(now.changeBoard) (was \(expected.changeBoard)), "
-                + "stat sheet top \(now.sheetTop) (was \(expected.sheetTop))")
+                + "stat sheet top \(now.sheetTop) (was \(expected.sheetTop)); rows on the board: "
+                + (elements("live.off.") + elements("live.on.")).map { "\($0.label) \($0.frame)" }.joined(separator: ", "))
     }
 
     /// The time board's first part, read from a picture of it: "WISSEL OP" over the time, or over `words` whole (not

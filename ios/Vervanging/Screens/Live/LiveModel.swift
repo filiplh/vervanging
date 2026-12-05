@@ -162,6 +162,14 @@ final class LiveModel {
         return canTerug ? .terug : nil
     }
 
+    /// How many rows the substitution board keeps room for in each column, so it keeps one height from block to block
+    /// (#239): the most subs at one change in the plan as set up, or in the live plan when In the zone, uit or terug made
+    /// a bigger change since (both as the engine counts them, `Planner.maxSubsFrom`), and at least one. It never goes
+    /// down during the match: the plan as set up does not change.
+    var boardRows: Int {
+        max(1, Planner.maxSubsFrom(state.base), Planner.maxSubsFrom(state.grid))
+    }
+
     /// The players due off at the coming wissel who can stay on (In the zone), by jersey number.
     var zoneCandidates: [Player] { (nextChange?.off ?? []).filter { !isOut($0) } }
 

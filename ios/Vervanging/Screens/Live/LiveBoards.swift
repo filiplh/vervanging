@@ -245,17 +245,17 @@ private struct LEDStrip: View {
 /// "#11 Hanne", with the identifier `live.off.<number>` or `live.on.<number>`; the name stays on one line, cut with …
 /// where the column runs out (#152).
 ///
-/// The board keeps one height through the match (#239): each column holds the room of `rows` rows, by default the most
-/// subs a change may have (`Planner.maxSubs`), also when fewer players change, in the last block (nobody changes, so
-/// both columns say "Niemand") and after the end. Only a change with more subs than that, which the sub rule allows
-/// when players uit must leave, makes it taller. ⚠ Keeping the empty rows' room is the agent's reading of the issue's
-/// "the substitution board's frame is the same in every state".
+/// The board keeps one height through the match (#239): each column holds the room of `rows` rows (the live screen
+/// passes the most subs at one change in the match's plan, ``LiveModel/boardRows``), also when fewer players change, in
+/// the last block (nobody changes, so both columns say "Niemand") and after the end. Only a change with more players
+/// than that makes it taller. ⚠ Keeping the empty rows' room is the agent's reading of the issue's "the substitution
+/// board's frame is the same in every state".
 struct SubstitutionBoard: View {
     let off: [Player]
     let on: [Player]
     let motion: BoardMotion
     var size = BoardSize.phone
-    var rows = Planner.maxSubs
+    var rows = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: size.spacing) {
