@@ -114,6 +114,10 @@ final class LiveModel {
         }
     }
 
+    /// What the time board reads (#239): `subTimeText` while the match runs, and after the end "Einde match", which the
+    /// board then shows in its slot.
+    var boardText: String { state.ended ? String(localized: "Einde match") : subTimeText }
+
     var wisselLabel: String { isLastBlock ? String(localized: "Einde match") : String(localized: "Wissel") }
 
     var onCourt: [Player] { sorted(state.onCourt) }
@@ -156,6 +160,16 @@ final class LiveModel {
         guard isRunning else { return nil }
         if !row.out { return .uit }
         return canTerug ? .terug : nil
+    }
+
+    /// How many rows the substitution board keeps room for in each column, so it keeps one height through the match
+    /// (#239): the most subs at one change in the plan as set up (`Planner.maxSubsFrom`, the engine's count), and at
+    /// least one. It reads only the plan as set up (`base`), which In the zone, uit, terug, undo and a relaunch never
+    /// change, so it is the same for the whole match; a later change with more players is drawn denser in the same room
+    /// (`SubstitutionBoard`). In a 12-player match In the zone at almost any block makes the next change three players
+    /// against the plan's two, so the denser rows are common there.
+    var boardRows: Int {
+        max(1, Planner.maxSubsFrom(state.base))
     }
 
     /// The players due off at the coming wissel who can stay on (In the zone), by jersey number.

@@ -25,6 +25,8 @@ struct LiveScreen: View {
     @State private var wideWidth: CGFloat = 0
     /// The text size: from the first accessibility size on, the Wissel bar stacks its buttons (#199).
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The line under the last action shown whole, after a tap on its cut slot (#239).
+    @State private var showsWholeMessage = false
     /// Reduce Motion: the boards' numbers then swap without rolling (#174).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -69,14 +71,11 @@ struct LiveScreen: View {
                     // Tight spacing, so three Eruit rows still sit above the Wissel bar at scroll 0 on a 15-player match
                     // (#77).
                     VStack(alignment: .leading, spacing: 8) {
-                        if !model.isRunning {
-                            ended
-                        } else {
-                            switch layout {
-                            case .phone: playing
-                            case .portrait: playingWide
-                            case .landscape: playingWideTurned
-                            }
+                        // The same layout after the end, with the boards where they were (#239).
+                        switch layout {
+                        case .phone: playing
+                        case .portrait: playingWide
+                        case .landscape: playingWideTurned
                         }
                     }
                     .padding(.horizontal, 16)
@@ -136,31 +135,59 @@ struct LiveScreen: View {
         return opponent.isEmpty ? Text(verbatim: "") : Text("Tegen \(opponent)")
     }
 
-    // MARK: - While playing
+    // MARK: - While playing, and after the end
 
+    /// The screen keeps its shape through the match (#239): the boards keep one size in every block, in the last block
+    /// and after the end, and while the match runs In the zone and the line under the last action keep their room, so
+    /// the minutes under them stay where they are from block to block. After the end the minutes at a glance and Op het
+    /// veld go, and the stat sheet lists the minutes per player.
     @ViewBuilder
     private var playing: some View {
+        // The line under the last action sits at the top of the page, over the boards, in its fixed slot (#239): there
+        // it is in view at scroll 0 on every phone, so bringing it into view after a tap never scrolls the page and
+        // nothing under it moves. Under In the zone, as on the web, it sat under the Wissel bar on the Duo's short outer
+        // screen, and the first confirmation scrolled the page. It stays in the page, not in the Wissel bar, where a
+        // long confirmation would cover the Eruit and Erin rows (#77). ⚠ Its place over the boards is the agent's
+        // choice.
+        message
         timeBoard()
         // The substitution board sits right under the time board, as in the spike's proofs (#174), and before Op het
         // veld (the web app has it after), so on the Duo's short outer screen the Eruit and Erin rows still sit above the
         // Wissel bar with long names (#77). The minutes at a glance follow under the change. ⚠ Order chosen by the agent.
-        if let change = model.nextChange {
-            nextChange(change)
-            if !model.zoneCandidates.isEmpty { zoneChoice(change) }
+        nextChange()
+        if model.isRunning { zoneSlot }
+        if model.isRunning {
+            MinutesOverview(rows: model.minutes)
+            court
         }
-        // The line under the last action sits in the page, under the change, as on the web: in the Wissel bar a
-        // confirmation naming three long names would make the bar taller and cover the Eruit and Erin rows (#77).
-        message
-        MinutesOverview(rows: model.minutes)
-        court
-        MinutesTable(heading: String(localized: "Minuten tot nu"), rows: model.minutes, model: model)
+        MinutesTable(heading: tableHeading, rows: model.minutes, model: model)
     }
 
-    /// The time board: "Wissel op 6:40" (or "Einde kwart", "Laatste blok"), the block and the LED strip (#174).
+    /// "Minuten tot nu" while the match runs, "Minuten per speler" after the end.
+    private var tableHeading: String {
+        model.isRunning ? String(localized: "Minuten tot nu") : String(localized: "Minuten per speler")
+    }
+
+    /// The time board: "Wissel op 6:40" (or "Einde kwart", "Laatste blok", "Einde match"), the block and the LED strip
+    /// (#174, #239).
     private func timeBoard(_ size: BoardSize = .phone) -> some View {
-        TimeBoard(subTime: model.state.subTime, subTimeText: model.subTimeText, block: model.state.block,
-                  blocks: model.state.blocks, blocksPerQuarter: model.state.blocksPerQuarter, motion: motion,
-                  size: size)
+        TimeBoard(slot: BoardSlot(model.state.subTime, ended: model.state.ended), subTimeText: model.boardText,
+                  block: model.state.block, blocks: model.state.blocks,
+                  blocksPerQuarter: model.state.blocksPerQuarter, motion: motion, size: size)
+    }
+
+    /// In the zone at the coming wissel; in the last block, where nobody changes, the room of the closed choice, empty,
+    /// so what is under it does not move up (#239). ⚠ The empty room is the agent's choice.
+    @ViewBuilder
+    private var zoneSlot: some View {
+        if let change = model.nextChange, !model.zoneCandidates.isEmpty {
+            zoneChoice(change)
+        } else {
+            zoneChoice((off: [], on: []))
+                .hidden()
+                .disabled(true)
+                .accessibilityHidden(true)
+        }
     }
 
     // The wide layout for the Duo's inner screen in the Wisselbord look (decision #41, #49, #179): the boards on the left,
@@ -177,12 +204,14 @@ struct LiveScreen: View {
             VStack(alignment: .leading, spacing: 8) {
                 timeBoard()
                 changeAndCourt(width: wideColumn(0.5, gap: 24))
-                replacementNotes
-                if let change = model.nextChange, !model.zoneCandidates.isEmpty { zoneChoice(change) }
+                if model.isRunning {
+                    replacementNotes
+                    zoneSlot
+                }
                 message
             }
             .frame(width: wideColumn(0.5, gap: 24), alignment: .leading)
-            MinutesTable(heading: String(localized: "Minuten tot nu"), rows: model.minutes, model: model, style: .beside)
+            MinutesTable(heading: tableHeading, rows: model.minutes, model: model, style: .beside)
                 .frame(width: wideColumn(0.5, gap: 24), alignment: .leading)
         }
     }
@@ -196,13 +225,14 @@ struct LiveScreen: View {
             VStack(alignment: .leading, spacing: 8) {
                 timeBoard(.wide)
                 changeAndCourt(width: wideColumn(0.40, gap: 20))
-                replacementNotes
-                if let change = model.nextChange, !model.zoneCandidates.isEmpty { zoneChoice(change) }
+                if model.isRunning {
+                    replacementNotes
+                    zoneSlot
+                }
             }
             .frame(width: wideColumn(0.40, gap: 20), alignment: .leading)
             VStack(alignment: .leading, spacing: 8) {
-                MinutesTable(heading: String(localized: "Minuten tot nu"), rows: model.minutes, model: model,
-                             style: .halves)
+                MinutesTable(heading: tableHeading, rows: model.minutes, model: model, style: .halves)
                 message
             }
             .frame(width: wideColumn(0.60, gap: 20), alignment: .leading)
@@ -214,13 +244,14 @@ struct LiveScreen: View {
         wideWidth > 0 ? max(0, wideWidth - gap) * share : nil
     }
 
-    /// Eruit, Erin and Op het veld in three equal columns, in a column this wide.
+    /// Eruit, Erin and Op het veld in three equal columns, in a column this wide. After the end the board keeps its
+    /// place and Op het veld goes.
     private func changeAndCourt(width: CGFloat?) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            if let change = model.nextChange {
-                nextChange(change, size: .wide).frame(width: width.map { ($0 - 24) / 3 * 2 + 12 })
+            nextChange(size: .wide).frame(width: width.map { ($0 - 24) / 3 * 2 + 12 })
+            if model.isRunning {
+                courtList.frame(width: width.map { ($0 - 24) / 3 }, alignment: .leading)
             }
-            courtList.frame(width: width.map { ($0 - 24) / 3 }, alignment: .leading)
         }
     }
 
@@ -324,17 +355,12 @@ struct LiveScreen: View {
         .id(Self.zoneID)
     }
 
-    /// The substitution board: ▼ Eruit and ▲ Erin with the jersey numbers and names (#174).
-    private func nextChange(_ change: (off: [Player], on: [Player]), size: BoardSize = .phone) -> some View {
-        SubstitutionBoard(off: change.off, on: change.on, motion: motion, size: size)
-    }
-
-    // MARK: - After the end
-
-    @ViewBuilder
-    private var ended: some View {
-        message
-        MinutesTable(heading: String(localized: "Minuten per speler"), rows: model.minutes, model: model)
+    /// The substitution board: ▼ Eruit and ▲ Erin with the jersey numbers and names (#174); "Niemand" on both sides in
+    /// the last block and after the end, where nobody changes (#239).
+    private func nextChange(size: BoardSize = .phone) -> some View {
+        let change = model.nextChange
+        return SubstitutionBoard(off: change?.off ?? [], on: change?.on ?? [], motion: motion, size: size,
+                                 rows: model.boardRows)
     }
 
     // MARK: - The Wissel bar
@@ -342,8 +368,24 @@ struct LiveScreen: View {
     /// The confirmation of the last action, or why it failed. Ink on the page in both cases (`WisselColors.textPairs` has
     /// no red for the page, #175): a refusal or a failed save carries a warning symbol, so it reads as one without a
     /// colour of its own, as on setup (#176).
-    @ViewBuilder
+    ///
+    /// It sits in a slot of exactly two lines, also before the first action and when empty, so nothing around it moves
+    /// when a confirmation comes, goes or is longer (#239), and the scroll after an action always has a place to go to.
+    /// A line longer than the slot is shrunk a little and then cut with …; VoiceOver reads it whole, and a tap on it
+    /// shows it whole. ⚠ Two lines, not the issue's one: "Wissel gedaan: blok 3. Erin: #5 Zoë, #12 Anna." fills one line
+    /// of the iPhone 17 Pro, and a third name or a longer name wraps to two. The cut and the tap are the agent's choice.
     private var message: some View {
+        Text(verbatim: "–\n–")
+            .font(.callout)
+            .hidden()
+            .accessibilityHidden(true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topLeading) { messageLine }
+            .id(Self.messageID)
+    }
+
+    @ViewBuilder
+    private var messageLine: some View {
         if !model.message.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if !model.confirmed {
@@ -351,14 +393,19 @@ struct LiveScreen: View {
                         .accessibilityHidden(true)
                 }
                 Text(model.message)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(model.message))
                     .accessibilityIdentifier("live.message")
                     .accessibilityAddTraits(.updatesFrequently)
             }
             .font(.callout)
             .foregroundStyle(WisselColors.ink)
-            .id(Self.messageID)
+            .contentShape(Rectangle())
+            .onTapGesture { showsWholeMessage = true }
+            .popover(isPresented: $showsWholeMessage) { WholeMessage(text: model.message) }
         }
     }
 
@@ -798,6 +845,28 @@ private struct RowActionMenu: View {
         .frame(minWidth: 180, alignment: .leading)
         .presentationBackground(WisselColors.page)
         .presentationCompactAdaptation(.popover)
+    }
+}
+
+/// The line under the last action, whole (#239): its slot holds two lines and cuts a longer one with …, so a tap on it
+/// opens this. Ink on the opaque page, like the row menu's popover, so the text keeps a pair `WisselColors.textPairs`
+/// allows.
+private struct WholeMessage: View {
+    let text: String
+
+    var body: some View {
+        // A set width and the height the text needs at it: the popover takes its size from this, and with only a
+        // largest width it was laid out a line short, cutting the last line.
+        Text(verbatim: text)
+            .font(.callout)
+            .foregroundStyle(WisselColors.ink)
+            .frame(width: 300, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .presentationBackground(WisselColors.page)
+            .presentationCompactAdaptation(.popover)
+            .accessibilityIdentifier("live.message.whole")
     }
 }
 
