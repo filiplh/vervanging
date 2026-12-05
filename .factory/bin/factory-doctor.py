@@ -744,23 +744,127 @@ def check_models(project_models, defaults, errs, warns):
             warns.append("%s: cannot tell whether this steps up (a model the core ladder does not rank)" % step)
 
 
-def own_workflows(target, limit=5):
-    """The project's own workflow files (.github/workflows, top level, not factory-*), as a shown, comma-joined list
-    capped at `limit` names; "" when there are none or the folder cannot be read."""
+def workflow_files(target):
+    """The workflow files of .github/workflows (top level, regular .yml and .yaml files), as (name, path), sorted; []
+    when there are none or the folder cannot be read. Every part below the repo root must be a real folder or file: a
+    link could lead outside the repo."""
     github = os.path.join(target, ".github")
     folder = os.path.join(github, "workflows")
     try:
-        # Every part below the repo root must be a real folder: a link could lead outside the repo.
         if os.path.islink(github) or os.path.islink(folder) or not os.path.isdir(folder):
-            return ""
-        names = sorted(n for n in os.listdir(folder)
-                       if n.endswith((".yml", ".yaml")) and not n.startswith("factory-")
-                       and os.path.isfile(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n)))
+            return []
+        return [(n, os.path.join(folder, n)) for n in sorted(os.listdir(folder))
+                if n.endswith((".yml", ".yaml"))
+                and os.path.isfile(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))]
     except OSError:
+        return []
+
+
+def read_workflow(path):
+    """A workflow file read with the reader above, as a map; None when it cannot be read or is not a map."""
+    try:
+        doc = load_yaml(path)
+    except (Refused, OSError, UnicodeDecodeError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def workflow_events(doc):
+    """The events in a workflow's `on:` (a name, a list of names or a map), as a set; None when it cannot be told."""
+    on = doc.get("on")
+    if is_str(on):
+        return {on}
+    if isinstance(on, list) and on and all(is_str(x) for x in on):
+        return set(on)
+    if isinstance(on, dict) and on:
+        return {str(k) for k in on}
+    return None
+
+
+# Events that start a workflow only when a person or another workflow asks: such a workflow adds no check to a pull
+# request by itself.
+BY_HAND = {"workflow_dispatch", "workflow_call"}
+# Events that start a run on every pull request or push, and so spend a private repo's minutes by themselves.
+HOSTED_TRIGGERS = ("pull_request", "pull_request_target", "push")
+# GitHub's own runner labels: exactly the GITHUB_HOSTED set of the core's factory-ci.yml template (its select step),
+# which says where they come from; factory-doctor.test.sh checks that the two agree. A label counts as GitHub-hosted
+# only when it is one of these, alone: never by its prefix, and a list or a runner group is always a runner of your
+# own (decision 22 of the factory's plan).
+GITHUB_HOSTED = {
+    "ubuntu-latest", "ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-slim",
+    "ubuntu-26.04-arm", "ubuntu-24.04-arm", "ubuntu-22.04-arm",
+    "windows-latest", "windows-2025", "windows-2025-vs2026", "windows-2022",
+    "windows-11-arm", "windows-11-vs2026-arm",
+    "macos-latest", "macos-26", "macos-15", "macos-26-intel", "macos-15-intel",
+    "macos-latest-xlarge", "macos-26-xlarge", "macos-15-xlarge",
+    "macos-latest-large", "macos-26-large", "macos-15-large",
+    "xcode-27", "xcode-27-xlarge",
+}
+
+
+def hosted_runs(doc):
+    """Why a workflow may spend hosted minutes by itself: "<events> on <how>", or "" when it starts on none of
+    HOSTED_TRIGGERS or none of its jobs can land on a GitHub-hosted runner. `runs-on` as one label of GITHUB_HOSTED is
+    GitHub-hosted; an expression, or a job that calls a reusable workflow, cannot be told and counts as may be."""
+    events = workflow_events(doc)
+    if events is None:
         return ""
+    hit = [e for e in HOSTED_TRIGGERS if e in events]
+    if not hit:
+        return ""
+    jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
+    labels, maybe = [], False
+    for job in jobs.values():
+        if not isinstance(job, dict):
+            continue
+        ro = job.get("runs-on")
+        if is_str(ro) and "${{" in ro:
+            maybe = True
+        elif is_str(ro) and ro in GITHUB_HOSTED:
+            if ro not in labels:
+                labels.append(ro)
+        elif ro is None and "uses" in job:
+            maybe = True
+    if not labels and not maybe:
+        return ""
+    how = ", ".join(labels) if labels else ""
+    if maybe:
+        how += (" and " if how else "") + "a runner it chooses as it runs (it may be GitHub-hosted)"
+    return "%s on %s" % (", ".join(hit), how)
+
+
+def own_workflows(target, limit=5, by_hand=None):
+    """The project's own workflow files (.github/workflows, top level, not factory-*) that a pull request can start, as
+    a shown, comma-joined list capped at `limit` names; "" when there are none or the folder cannot be read. A
+    workflow whose `on:` holds only BY_HAND events adds no check to a pull request: it is left out, and its shown name
+    goes to `by_hand` (a list) when given. One that cannot be read counts."""
+    names = []
+    for n, path in workflow_files(target):
+        if n.startswith("factory-"):
+            continue
+        doc = read_workflow(path)
+        events = workflow_events(doc) if doc is not None else None
+        if events and events <= BY_HAND:
+            if by_hand is not None:
+                by_hand.append(shown(n, quote=False))
+            continue
+        names.append(n)
     more = len(names) - limit
     out = ", ".join(shown(n, quote=False) for n in names[:limit])
     return out + (" and %d more" % more if more > 0 else "")
+
+
+def hosted_ci_facts(target):
+    """The facts the shell's hosted-ci check reads: one `hosted_wf` per workflow that may spend hosted minutes by
+    itself ("<file> (<why>)"), and one `hosted_wf_unread` per workflow file the reader cannot read."""
+    for n, path in workflow_files(target):
+        doc = read_workflow(path)
+        if doc is None:
+            fact("hosted_wf_unread", shown(n, quote=False))
+            continue
+        why = hosted_runs(doc)
+        if why:
+            fact("hosted_wf", "%s (%s)" % (shown(n, quote=False), why))
 
 
 # --- deploy targets: the plain environments and a store recipe's (reference/deploy-contract.md, rule 1 and S1) ----------
@@ -849,7 +953,7 @@ def check_factory_yaml(target, defaults):
     if not isinstance(doc, dict):
         result(name, "fail", "is not a map of keys", "start from the core template (factory-init writes it)")
         return None
-    errs, warns = [], []
+    errs, warns, notes = [], [], []
     found = []
     walk_secrets(doc, "", found)
     for p in found:
@@ -946,9 +1050,11 @@ def check_factory_yaml(target, defaults):
     ci = doc.get("ci", {})
     nightly = []
     if not isinstance(ci, dict):
-        errs.append("ci: a map with pr, nightly, skip_paths, runners, external")
+        errs.append("ci: a map with pr, nightly, skip_paths, runners, external, hosted")
     else:
-        unknown(ci, {"pr", "nightly", "skip_paths", "runners", "external"}, "ci", errs)
+        unknown(ci, {"pr", "nightly", "skip_paths", "runners", "external", "hosted"}, "ci", errs)
+        if "hosted" in ci and ci["hosted"] not in ("pr", "manual"):
+            errs.append("ci.hosted: pr (Factory CI runs on pull requests) or manual (it starts only by hand)")
         lists = {}
         for lk in ("pr", "nightly"):
             v = ci.get(lk, [] if lk == "nightly" else ["verify"])
@@ -1002,7 +1108,11 @@ def check_factory_yaml(target, defaults):
                     if cn != "verify" and cn not in checks:
                         errs.append("%s.covered_by: %s is neither verify nor a key of commands.checks" % (pe, shown(cn)))
             if not ext:
-                own = own_workflows(target)
+                by_hand = []
+                own = own_workflows(target, by_hand=by_hand)
+                for n in by_hand:
+                    notes.append("%s starts only by hand (workflow_dispatch or workflow_call): it adds no check to a "
+                                 "pull request, so it needs no ci.external entry" % n)
                 if own:
                     warns.append(
                         "ci.external is empty, but this repo has its own workflows (%s): their checks are not "
@@ -1130,6 +1240,8 @@ def check_factory_yaml(target, defaults):
             detail(name, w)
     else:
         result(name, "ok", "valid: core %s, %s mode, %d role(s), %d check(s)" % (doc["factory"], mode, len(roles), len(checks)))
+    for n in notes:
+        detail(name, n)
     return doc
 
 
@@ -2189,8 +2301,8 @@ def wanted_labels(labels_path, doc, target):
     return None
 
 
-CHECK_NAMES = ("factory.yaml", "core.lock", "labels", "status-issue", "hooks", "verify", "xcode", "auth", "disk",
-               "machine")
+CHECK_NAMES = ("factory.yaml", "core.lock", "labels", "status-issue", "hosted-ci", "hooks", "verify", "xcode", "auth",
+               "disk", "machine")
 STATUSES = ("ok", "warn", "fail", "n/a")
 
 
@@ -2317,6 +2429,7 @@ def main(argv):
             fact("repo", project["repo"])
         if is_str(doc.get("factory")) and SEMVER.fullmatch(doc["factory"]):
             fact("version", doc["factory"])
+    hosted_ci_facts(target)
     check_verify(target, doc)
     check_xcode(target)
     check_hooks(target)

@@ -83,7 +83,11 @@ A key missing from `factory.yaml` takes its core default.
    - every check in `commands.checks` that is not `heavy`, whose `gate` is not `false`, and whose `when` list selects
      a changed file (ordered globs, last match wins; no `when` means every change);
    - for a required `heavy` check: only the test files the PR adds or edits, if the runner takes file arguments; the
-     full check is the gate's job;
+     full check is the gate's job. That partial run takes the machine's heavy slot, or it runs beside a gate's full
+     run and timing-sensitive tests fail for no reason: with the factory tool, run it as
+     `factory lock heavy -- <command>`. The wait for the slot counts toward your shell call's time limit, so start it
+     as a background command (the long-run rule at the end of your brief), never in the foreground; when the slot may
+     be busy, the runtime's `heavy-gate` recipe queues first and runs second;
    - any test the checklist or the issue names for this kind of change (for example the tests that guard a shared
      surface).
    If a check cannot run (tooling, environment), say so with the output; never report it as passed.
@@ -103,6 +107,9 @@ A key missing from `factory.yaml` takes its core default.
    `send-report` block: the shell tool's own background option, never detached; a `&` inside a background call is
    detached too, because that call ends at once and its end says nothing about the run). You may then end your turn
    with one line naming the run you wait for, because its end wakes you; on waking, read the result, then post.
+   Stop only a run you started: by your shell tool's own stop for its task id, or the PID you recorded when you
+   started it; never `pkill`, `killall` or `kill` by name or pattern, since other projects on the machine run the
+   same commands.
    The marker is checked twice, with the factory tool's own reading of it (the gate's and the release checker's, not a
    copy), because a review whose marker the gate does not take is a review that never counts:
    - **Before posting**, run `.factory/bin/factory markers --draft <file>` on the file you are about to post. Exit 0
@@ -138,14 +145,18 @@ need it: skip it and follow this file as written.
 ## Core protocol
 
 - **Correctness.** Does the change do what each acceptance criterion and the contract say? Edge cases, empty and
-  error states, failure and restart paths, concurrency where it applies.
+  error states, failure and restart paths, concurrency where it applies. A finding that leaves a criterion or a
+  contract assertion unmet is a **P1** (P0 for data loss or a security hole), never a P3, whatever the size of the
+  fix. Something that works on the default branch and stops working in the PR (a regression) is at least a **P2**,
+  and a **P1** on a normal path. P3 is only for what the criteria and the contract do not ask, when nothing breaks.
 - **Tests.** New branches have meaningful tests. Every bug fix has a regression test that would fail without the fix
   (read it and judge; don't edit code to prove it). The implementer's report has the regression-test line under
   Checks (the test's name, the parent commit it ran on, "failed" and one line of output): check that it exists and
-  that the name matches a test in the diff, and run nothing new yourself to confirm it. A bug fix with no such line,
-  or whose line names no test in the diff while no test in the diff covers the fix, is a **P2** (a missing test);
-  when the diff does hold the regression test and only the line is wrong (another test's name, the wrong parent
-  commit), it is a **P3**. Changed snapshots or golden files changed on purpose, with a reason.
+  that the name matches a test in the diff, and run nothing new yourself to confirm it. A bug fix that no test in the
+  diff covers is a **P2** (a missing test). When a test in the diff does cover the fix and only the line is missing or
+  wrong (no line, another test's name, the wrong parent commit), it is a **P3**, unless an acceptance criterion asks
+  for that test or line: then Correctness decides (**P1**). Changed snapshots or golden files changed on purpose,
+  with a reason.
 - **Data and compatibility.** A changed persisted shape (stored data, file format, config schema, public API) has a
   migration or compatibility path and a test that old data still loads. The PR's "Data impact" matches the diff.
   A value used to match stored data after a reload (an id, a key, a timestamp used as a key, a file name) is compared
@@ -184,6 +195,16 @@ need it: skip it and follow this file as written.
   | same | `docs/a..b.md` | accepted | refused by a `..` substring test |
 
   A regex that only finds candidates for a parser or a person to confirm is fine; one that decides is not.
+- **Stored state read back.** Rows, records or files the application wrote earlier and reads back (on a restart, a
+  resume, a migration, or to answer a request) are untrusted input, whatever the writer meant to store: a database
+  with dynamic column types (SQLite keeps any storage class in any column), a hand-edited or half-written file and a
+  restore from an older release all hold values the writer never wrote. Every field of every record is decoded
+  totally along the whole path from the read to the consumer, short typed fields (a timestamp, an ID, a number)
+  included: any type the store can hold, a size bound before parsing, and a refusal or skip that fails closed. One
+  bad record never stops a batch, a restart or a whole answer. The tests seed each wrong type, and an oversized
+  value, into each field and run the real readers, not only the parser. A fix that guards only the function in
+  front of the finding, not the whole path, leaves the finding open. Severity: **P2**; **P1** when one bad record
+  stops a service or a scheduled job.
 - **Observations of a changing value.** A check whose decision depends on how recent an observation is (a usage
   figure, a status, a cached answer) must date it by when its **source produced it**: a timestamp in the source, or
   a bound the observation itself carries, such as a reset time. The time it was read, received or re-read is not a
@@ -203,7 +224,9 @@ need it: skip it and follow this file as written.
   applies **blocks the merge** until a person has approved it, whatever the code quality, except an H7 release hold.
   H7 is merge-blocking only when merging releases the change, by the list's test: the target's production
   environment has `when: merge` in `factory.yaml` › `deploy`, or the merge itself deploys or publishes the change.
-  The list says when a gate counts as resolved. If the list file is missing, say so under "Could not check" and still check the labels and `human_gates`,
+  The list says when a gate counts as resolved. Right before you post, read the PR's and the issue's comments again:
+  a person's approval posted after you started counts like one posted before, by the same test (the "resolved" case
+  below, the label rule included). If the list file is missing, say so under "Could not check" and still check the labels and `human_gates`,
   and treat any new dependency, secret, account or cost, rules-file or decision change, migration or breaking
   change, deploy, store submission or outward action as gated:
   - unresolved and merge-blocking: a **P1** finding titled `human gate: H<n> <name>`, counted in `human=`
@@ -231,7 +254,9 @@ need it: skip it and follow this file as written.
 ## Comment format
 
 The marker line is the comment's first line, or the line right after a first-line `#` heading, and spells the tag
-`factory:review` (a colon, not a hyphen). A posted review is never edited: the release never takes an edited comment as proof, so a
+`factory:review` (a colon, not a hyphen). Its `head=`, and the "Reviewed head" line, give the full 40-character
+`headRefOid` of the head you reviewed, never a short SHA, even when your brief gives one: the gate and the release match it
+against the PR's head, and a short one matches nothing. A posted review is never edited: the release never takes an edited comment as proof, so a
 correction (a malformed marker, a wrong count) is a new comment with the whole review and a correct marker.
 
 ```markdown
@@ -288,9 +313,10 @@ Mode: docs-only (<the brief | the diff>), read through gh, no checkout
 ```
 
 **Priorities.** P0: critical blocker (data loss, security hole, broken main, a bypassed gate). P1: severe defect (a
-criterion not met, a crash or wrong result on a normal path). P2: normal defect (a real bug on an edge path, a missing
-test for a new branch, a misleading evidence claim). P3: minor (worth fixing, does not block). P0–P2 block the merge;
-P3 goes to the backlog. Skip pure style preferences and speculation: every finding names a concrete trigger.
+criterion not met, a crash or wrong result on a normal path, a regression on a normal path). P2: normal defect (a real
+bug on an edge path, a regression on an edge path, a missing test for a new branch, a misleading evidence claim). P3:
+minor (worth fixing, does not block, and no criterion depends on it). P0–P2 block the merge; P3 goes to the backlog.
+Skip pure style preferences and speculation: every finding names a concrete trigger.
 
 **A fault that recurs.** When one fault shows up in several places of a document (the same kind of unconfirmed claim,
 the same stale name), raise it once, as a class: one finding that names the fault and lists every instance with its

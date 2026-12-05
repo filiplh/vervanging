@@ -52,8 +52,11 @@ Rules that hold throughout:
      `name` gives `repo` (GitHub source) or a `url` on `github.com` to read `owner/name` from;
    - `<source>` is a git checkout: its `origin` remote on `github.com`;
    - otherwise ask the person once, with no guessed default.
-3. **The repo.** `git rev-parse --show-toplevel` is the repo root. `gh repo view --json nameWithOwner,defaultBranchRef,viewerPermission`
-   gives `owner/name`, the default branch and your permission; labels and the status issue need `WRITE` or more.
+3. **The repo.** `git rev-parse --show-toplevel` is the repo root. `gh repo view --json nameWithOwner,defaultBranchRef,viewerPermission,visibility`
+   gives `owner/name`, the default branch, your permission and the visibility; labels and the status issue need
+   `WRITE` or more. The visibility (`PUBLIC`, `PRIVATE` or `INTERNAL`) decides when the factory's CI starts
+   (`CI_HOSTED`, question 7b): a private or internal repo's hosted runs spend minutes the account's private repos
+   share, a public repo's standard hosted runners are free.
    - Not a git repo, or no GitHub `origin`: stop and say so.
    - The remote has no commits yet: stop. A PR needs a default branch to merge into; ask the person to push a first
      commit (a README is enough) and run again.
@@ -130,7 +133,9 @@ Do not ask for anything that needs an account, a secret or money; those are huma
 The template holds `factory`, `project`, `mode` and the two commands. When `factory.yaml` was **added** in this run,
 edit it to add what the person answered on top, by replacing the commented example of that key with the real one:
 `roles` (team mode, or solo mode with roles), `commands.serve`, `commands.checks`, `ci` (only keys that differ from
-the defaults; `ci.runners` for a check on a macOS runner), `licences`, `human_gates`, `deploy`, `packs`. Write only keys whose value differs from the core
+the defaults; `ci.runners` for a check on a macOS runner; `ci.hosted: manual` whenever `CI_HOSTED` is `manual`, with
+the comment `# local gates only: Factory CI starts by hand; hosted runs spend the account's shared minutes`, so a
+re-run and every update render the same workflow), `licences`, `human_gates`, `deploy`, `packs`. Write only keys whose value differs from the core
 default (`<target>/.factory/defaults.yaml` and the comments in the file). Keep every other comment.
 
 When `factory.yaml` was **kept**, change nothing in it: a change to it is a human gate. Name the keys the person

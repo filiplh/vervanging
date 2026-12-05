@@ -37,6 +37,7 @@ The browser tool (question 6b) is not a file here: no template takes it. SKILL.m
 
 | File | Holds | Absent |
 | --- | --- | --- |
+| `CI_HOSTED` | `pr` or `manual`, from `factory.yaml` › `ci.hosted`: when `factory-ci.yml` starts. `pr`: on every ready pull request (and by hand). `manual`: only by hand (`workflow_dispatch`); the `pull_request` trigger and its `PR_PATHS.block` filter are left out. On a fresh install, write `manual` for a private repo unless the person opts in to hosted runs on pull requests ([questions.md](questions.md), question 7b); on a re-run or an update, take `ci.hosted` as `factory.yaml` gives it, and leave the file out when the key is absent | `pr`: a repo whose `factory.yaml` has no `ci.hosted` keeps its pull-request trigger |
 | `CI_PR_VERIFY` | `true` when `ci.pr` lists `verify`, else `false` | `true` |
 | `PR_CHECKS` | `ci.pr` without `verify`, as one line of JSON: `[{"name": …, "run": …, "when": [...] or null}]`, each from `commands.checks.<name>` | `[]` |
 | `NIGHTLY_CHECKS` | `ci.nightly` in order, as one line of JSON: `[{"name": …, "run": …}]`; `verify` takes `commands.verify` | no nightly workflow is written |

@@ -101,6 +101,7 @@ ci:
   skip_paths: []
   runners: {}                                 # {<check>: <runner label> or [<label>, …]}
   external: []                                # [{workflow: <name>, jobs: [<job>, …], covered_by: [<check>, …]}]
+  hosted: pr                                  # pr: Factory CI starts on every ready PR; manual: only by hand
 
 # Licences a dependency may have without a human gate (a project that sets `allow` gives the whole list); dev_only
 # licences are allowed for build and dev tools that do not ship.

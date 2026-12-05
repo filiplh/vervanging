@@ -149,6 +149,9 @@ A key missing from `factory.yaml` takes its core default.
    fits in one call; a longer run starts in the background the way your brief says (the runtime adapter's
    `send-report` block: the shell tool's own background option, never detached). You may then end your turn with one
    line naming the run you wait for, because its end wakes you; on waking, read the result, then post.
+   Stop only a run or app you started: by your shell tool's own stop for its task id, or the PID you recorded when
+   you started it; never `pkill`, `killall` or `kill` by name or pattern, since other projects on the machine run the
+   same commands.
 
 ## Simulator assertions
 
