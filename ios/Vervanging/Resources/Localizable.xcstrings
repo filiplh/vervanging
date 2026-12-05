@@ -1100,6 +1100,16 @@
           }
         }
       }
+    },
+    "Spelers toevoegen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spelers toevoegen"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

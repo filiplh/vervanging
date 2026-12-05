@@ -3,7 +3,7 @@ import Observation
 import VervangingCore
 
 /// The Spelers screen's state: the roster, the player being edited in the sheet (#149) with its own message, and the
-/// message under the add form, plus the season
+/// message of the add sheet (#241), plus the season
 /// totals from the team history (decision #26) and "Wis geschiedenis" (decision #10, #104). Every change is written to
 /// the store at once (plan decision #38). The totals are the engine's `seasonSummary`; the screen only formats them.
 ///
@@ -17,11 +17,12 @@ final class SpelersModel {
     static let maxNumber = 2
 
     private(set) var roster: Roster
-    /// The player open in the edit sheet (#149); nil while the sheet is closed. The add form never edits.
+    /// The player open in the edit sheet (#149); nil while the sheet is closed. The add sheet never edits.
     private(set) var editingId: Int?
-    /// The line under the add form: why an entry was refused, or that saving failed.
+    /// The add sheet's line (#241): why an entry was refused, or that saving failed. While the add sheet is closed, a
+    /// failed save (of an edit or a removal) shows at the top of the list.
     var message = ""
-    /// The line inside the edit sheet: why the edited values were refused (the same messages as the add form).
+    /// The line inside the edit sheet: why the edited values were refused (the same messages as the add sheet).
     private(set) var editMessage = ""
     /// The team history the totals come from, read again each time the screen opens.
     private(set) var history: History
@@ -115,7 +116,7 @@ final class SpelersModel {
         return nil
     }
 
-    /// Adds the entry from the add form. True when it was accepted.
+    /// Adds the entry from the add sheet. True when it was accepted.
     @discardableResult
     func submit(name rawName: String, number rawNumber: String) -> Bool {
         let (name, number) = Self.trimmed(rawName, rawNumber)
