@@ -28,7 +28,9 @@ You are the <role> on <project.name> (GitHub repo <project.repo>). This checkout
 4. Owned paths: <from the issue>. Don't edit outside them, except entries in the (append-only) registries listed.
 5. Tests that guard shared surfaces this change touches: <from the rules file or the review checklist, or "none">.
 6. Machine: run verify with FACTORY_TEST_WORKERS=<limits.test_workers>, plus only the tests you add or change.
-   Never run a heavy check in full, a load test or a performance experiment: the gate runs those.
+   Never run a heavy check in full, a load test or a performance experiment: the gate runs those. Run the tests you
+   add or change from a heavy check through the heavy slot (factory lock heavy -- <command>), started as a background
+   command: the wait for the slot counts toward the shell call's time limit.
 7. Lead notes: <merged dependencies and what they provide, calls already made, gotchas, or "none">.
 8. Done = a PR against <default> with "Closes #<N>" and your report. Do not merge, do not change labels, do not start
    other agents.

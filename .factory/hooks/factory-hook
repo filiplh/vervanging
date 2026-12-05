@@ -15,7 +15,8 @@ PreToolUse   Bash, Edit, Write, MultiEdit, NotebookEdit, Read, Grep. Exit 2 bloc
              merge or API write that is not the one command of the call, merges through the API, deploy approvals,
              commands that print a credential or read a credential file, writes to acceptance/ and .factory/hooks/,
              rm of a glob in the shared temp folder, an unbraced $NAME: before a path in a git command (zsh reads
-             it as a modifier), and clearing the emergency stop. Before a push, opening a pull request, marking it
+             it as a modifier), a stop by name or pattern (pkill, killall, kill of a looked-up PID), and clearing
+             the emergency stop. Before a push, opening a pull request, marking it
              ready or a merge, it runs `factory-pause status`: paused (3) or cannot tell (1, twice) blocks. It
              guards against an agent's mistakes, not against an agent that sets out to get around it (README, "What
              the hooks cannot see").
@@ -601,9 +602,23 @@ WRAPPERS = {"command", "exec", "nohup", "nice", "time", "timeout", "sudo", "doas
 FEEDERS = {"xargs", "find", "parallel"}
 WRITERS = {"rm", "rmdir", "unlink", "shred", "truncate", "touch", "mkdir", "chmod", "chown", "chgrp", "mv", "tee",
            "patch", "cp", "ln", "install", "rsync", "scp", "sed", "gsed", "perl", "ruby", "dd", "awk", "gawk"}
+# Stopping processes: pkill and killall pick their targets by name or pattern, and a kill whose PIDs come from a lookup
+# (a command substitution in its arguments, xargs) does too. Every project on a machine runs the same command lines,
+# so such a stop once killed another project's gate run. The hook does not track variables: P=$(pgrep x); kill $P is
+# not caught (README). Behind a wrapper, only the wrapper's own command is read for a stop (wrapped_command), so
+# `timeout 10 grep pkill x` is a grep.
+STOPPERS = {"pkill", "killall", "kill"}
+# Options of wrappers that take a value (the next word, or the rest of a short option cluster).
+WRAPPER_VALUE = {"time": {"-o", "-f", "--output", "--format"}, "exec": {"-a"}, "caffeinate": {"-t", "-w"}, "sudo": {"-u", "-g", "-U", "-C", "-h", "-p", "-r", "-t", "-T", "--user", "--group", "--other-user",
+                          "--close-from", "--host", "--prompt", "--role", "--type", "--command-timeout"},
+                 "doas": {"-u", "-C"}, "timeout": {"-s", "-k", "--signal", "--kill-after"}, "nice": {"-n"},
+                 "ionice": {"-c", "-n", "-p"}, "watch": {"-n", "--interval"}, "stdbuf": {"-i", "-o", "-e"}}
+STOP_OWN = ("stop only what you started: by the task id your shell tool gave the run (its own stop or cancel), or "
+            "with kill <PID>, the PID you recorded when you started it, written out. Other projects on this machine "
+            "run the same commands, so a stop by name or pattern can kill their runs")
 KNOWN = {"git", "gh", "factory-github", "factory", "factory-pause", "printenv", "env", "security", "secret-tool",
          "eval", "set", "export", "declare", "typeset", "cd", "pushd", "popd", "chdir"} | SHELLS | WRAPPERS | FEEDERS | \
-    WRITERS
+    WRITERS | STOPPERS
 RESERVED = {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "function"}
 HEADERS = {"for", "case", "select", "in", "esac"}
 # Words that make a command whose name the guard cannot read worth blocking.
@@ -657,6 +672,7 @@ class Guard:
         # or run in a subshell, a pipeline or one branch of an if, so folders are only ever added. None: a cd the hook
         # cannot follow (cd -, popd, a target that is not plain text), after which every relative write is refused.
         self.cwds = [cwd] if cwd else None
+        self.unknown_depth = 0   # > 0 while reading what a command the hook does not know may run (runs_guarded)
 
     def block(self, reason):
         if reason not in self.blocks:
@@ -837,10 +853,11 @@ class Guard:
                            "credential read; write the command itself" % shown(w0.text))
             # A name the hook cannot read may be a wrapper (env, command, exec) or an assignment env takes for its
             # command (env "${n}REPO=x" gh pr merge 12): what follows is read as behind a wrapper, never plain.
-            for j in range(1, len(argv)):
-                if argv[j].literal() and argv[j].text.rsplit("/", 1)[-1] in KNOWN:
-                    self.argv(argv[j:], cmd, dict(state, plain=False), depth, feeder, env)
-                    break
+            at = wrapped_command(argv, None)
+            if at is not None and argv[at].literal() and argv[at].text.rsplit("/", 1)[-1] in KNOWN:
+                self.argv(argv[at:], cmd, dict(state, plain=False), depth, feeder, env)
+            else:
+                self.scan_wrapped(argv, cmd, state, depth, feeder, env)
             return
         cwd = state["cwd"]
         if base.startswith("git-credential"):
@@ -848,6 +865,14 @@ class Guard:
             return
         if base in ("cd", "pushd", "popd", "chdir"):
             self.chdir(base, argv[1:], state)
+            return
+        if base in STOPPERS and self.unknown_depth:
+            return
+        if base in ("pkill", "killall"):
+            self.block("%s stops processes by name or pattern; %s" % (base, STOP_OWN))
+            return
+        if base == "kill":
+            self.kill(argv[1:], feeder)
             return
         if base == "find":
             self.find(argv[1:], cmd, state, depth, env)
@@ -859,24 +884,39 @@ class Guard:
                     self.argv(argv[j:], cmd, dict(state, plain=False), depth, True, env)
                 return
         if base in WRAPPERS or base in FEEDERS:
-            for j in range(1, len(argv)):
-                b = argv[j].text.rsplit("/", 1)[-1]
+            # The wrapper's own command (wrapped_command: after its options and their values) is read when the hook
+            # knows it: a stopper, a shell, a wrapper in turn, git. The options before it are never read as a command
+            # (sudo -u git pkill x). When that command is one the hook does not know (arch, grep), or none is found,
+            # the call is scanned as before this rule (scan_wrapped), with the stop rules off.
+            at = wrapped_command(argv, base)
+            zone = at if at is not None else len(argv)
+            fed = feeder or base in FEEDERS
+            for j in range(1, zone):
+                if base == "command" and re.fullmatch(r"-[pvV]*[vV][pvV]*", argv[j].text):
+                    return                  # command -v pkill (-pv, -V) only names a command
                 if base == "sudo" and (argv[j].text.startswith("--chdir") or
                                        re.fullmatch(r"-[A-Za-z]*D.*", argv[j].text)):
                     self.block("sudo -D runs its command in another folder, where the hook does not check its writes; "
                                "cd there first, or give absolute paths")
                     return
-                if argv[j].literal() and b in KNOWN:
-                    self.argv(argv[j:], cmd, dict(state, plain=False), depth, feeder or base in FEEDERS, env)
-                    break
+            if at is not None and argv[at].literal() and argv[at].text.rsplit("/", 1)[-1] in KNOWN:
+                self.argv(argv[at:], cmd, dict(state, plain=False), depth, fed, env)
+            else:
+                self.scan_wrapped(argv, cmd, state, depth, fed, env)
             return
         if base not in KNOWN:
             # A command the hook does not know may run its arguments (arch -arm64, direnv exec, op run --, ssh):
             # where they name a tool the hook guards together with a verb that matters, they are read as behind a
             # wrapper, so a merge or API write there is never plain and a push is checked as any push.
+            # Stop rules do not apply there: a command the hook does not know is not read for a stop (README), and
+            # its arguments are most often data (echo sh -c 'pkill x').
             for j in range(1, len(argv)):
                 if runs_guarded(argv, j):
-                    self.argv(argv[j:], cmd, dict(state, plain=False), depth, feeder, env)
+                    self.unknown_depth += 1
+                    try:
+                        self.argv(argv[j:], cmd, dict(state, plain=False), depth, feeder, env)
+                    finally:
+                        self.unknown_depth -= 1
                     break
             return
         handler = {"git": self.git, "gh": self.gh, "factory-github": self.broker, "factory": self.factory,
@@ -892,6 +932,57 @@ class Guard:
         elif handler:
             handler(argv[1:], cmd, state, depth, feeder)
         self.writes(base, argv[1:], self.wcwds(state), feeder)
+
+    def scan_wrapped(self, argv, cmd, state, depth, feeder, env):
+        """Behind a wrapper whose command the hook does not know (or cannot find), the first literal word that names a
+        tool it guards is read as the command, as the wrapper scan always did (command arch -arm64 sh <<EOF, a git
+        push in a shell fed by a pipe), but never a stopper, and with the stop rules off for everything it reaches:
+        such a word is most often data (command echo sh -c 'pkill x'), and a stop behind a command the hook does not
+        know is not caught (README)."""
+        for j in range(1, len(argv)):
+            b = argv[j].text.rsplit("/", 1)[-1]
+            if argv[j].literal() and b in KNOWN - STOPPERS:
+                self.unknown_depth += 1
+                try:
+                    self.argv(argv[j:], cmd, dict(state, plain=False), depth, feeder, env)
+                finally:
+                    self.unknown_depth -= 1
+                break
+
+    def kill(self, args, fed):
+        """kill: its targets must be PIDs or jobs written out (kill 123, kill -TERM 123, kill %1) or a variable that
+        holds a recorded PID (kill $PID, kill $!). Refused: a target from a command substitution ($(pgrep -f x),
+        backticks) and a kill run by xargs, find -exec or parallel, whose PIDs come from another command's output.
+        A list (-l) and a probe with signal 0 stop nothing, so they pass."""
+        targets, i, signal_ = [], 0, None
+        while i < len(args):
+            t = args[i].text
+            if not targets and t == "--":
+                targets = args[i + 1:]
+                break
+            if not targets and (t in ("-l", "-L", "--list", "--table") or t.startswith("--list=")):
+                return
+            if not targets and t in ("-s", "-n", "--signal") and i + 1 < len(args):
+                signal_ = args[i + 1].text
+                i += 2
+                continue
+            if not targets and re.fullmatch(r"-[A-Za-z][A-Za-z0-9+-]*|-[0-9]+", t) and signal_ is None:
+                signal_ = t[1:]
+                i += 1
+                continue
+            targets.append(args[i])
+            i += 1
+        if signal_ is not None and signal_.upper() in ("0", "SIG0"):
+            return
+        if fed:
+            self.block("kill run by xargs, find -exec or parallel takes its PIDs from another command's output, "
+                       "which may match other projects' processes; " + STOP_OWN)
+            return
+        for w in targets:
+            if re.search(r"\$\((?!\()|`", w.text):
+                self.block("kill of a PID from a command substitution (%s): a lookup by name or pattern can match "
+                           "other projects' processes; %s" % (shown(w.text), STOP_OWN))
+                return
 
     def chdir(self, base, args, state):
         """cd, pushd, popd: the folders the target may name are added to self.cwds (a cd can fail or run in a
@@ -1944,6 +2035,32 @@ def temp_glob(w):
     """An rm destination with an unquoted glob whose path starts at the shared temp folder: $TMPDIR, ${TMPDIR...}
     (with any default) or /tmp."""
     return w.glob and TEMP_ROOT.match(w.text) is not None
+
+
+def wrapped_command(argv, base):
+    """The index in argv of the command the wrapper argv[0] (named base; None when its name is not plain text) runs:
+    the first word that is not one of its options (a short cluster whose letter takes a value takes the rest of the
+    word or the next one: sudo -iu root, timeout -s KILL), an option's value (WRAPPER_VALUE), a NAME=value, or a
+    number or duration (timeout 10, nice 5). None when there is none."""
+    values, i = WRAPPER_VALUE.get(base, set()), 1
+    while i < len(argv):
+        t = argv[i].text
+        if t == "--":
+            return i + 1 if i + 1 < len(argv) else None
+        if t.startswith("--"):
+            i += 2 if t in values else 1
+        elif t.startswith("-") and len(t) > 1:
+            step = 1
+            for k, c in enumerate(t[1:], 2):
+                if "-" + c in values:
+                    step = 1 if k < len(t) else 2
+                    break
+            i += step
+        elif NAME_ASSIGN.match(t) or re.fullmatch(r"[0-9.]+[smhd]?", t):
+            i += 1
+        else:
+            return i
+    return None
 
 
 def assignment(w):

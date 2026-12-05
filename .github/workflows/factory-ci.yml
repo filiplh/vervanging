@@ -1,8 +1,17 @@
 # Factory CI: the checks on a pull request. Written by factory-init from factory.yaml (`commands`, `ci.pr`,
-# `ci.skip_paths`) and rewritten by factory-update; don't edit it by hand, change factory.yaml instead.
+# `ci.skip_paths`, `ci.hosted`) and rewritten by factory-update; don't edit it by hand, change factory.yaml instead.
+#
+# When it starts (`ci.hosted`, docs/factory-yaml.md › ci):
+# - `pr` (the default; GitHub-hosted runners are free for a public repo): on every ready pull request, as below.
+# - `manual` (what factory-init writes for a private repo): only when a person starts it, with
+#   `gh workflow run factory-ci.yml --ref <branch>`. No pull request, push or schedule starts a hosted run, so nothing
+#   spends the account's shared minutes by itself; the merge gate runs the checks locally and takes that evidence.
+# - Either way a manual run checks the tip of the ref it is given and runs every check in `ci.pr`, `when` ignored
+#   (there is no pull request to compare with). Its jobs show on that commit, so a pull request whose head it is sees
+#   them, and the merge gate judges them as it judges any run: a job that ran and failed is never overridden.
 #
 # Sized for a shared minute budget (machine settings › ci.minutes_per_month, in Linux minutes; GitHub Free: 2,000 Linux
-# minutes a month for all private repos of the account, about 65 a day):
+# minutes a month for all private repos of the account together, about 65 a day):
 # - A ready PR runs `verify`, then each other check in `ci.pr` whose `when` globs match a file the PR changes (ordered,
 #   last match wins; no `when` means every change). The checks start only after verify passed, so a red verify costs
 #   nothing more. Each job is named after its check, so `factory gate` can match it.
@@ -31,6 +40,8 @@ on:
   pull_request:
     # `ready_for_review`: a draft marked ready gets its real run.
     types: [opened, synchronize, reopened, ready_for_review]
+  # Started by hand: every check in ci.pr on the tip of the given ref.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -41,7 +52,8 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  # A pull request's runs by its number; a manual run by its ref.
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -53,7 +65,8 @@ jobs:
   verify:
     # Named `verify` when ci.pr lists it; otherwise this job only picks the checks.
     name: ${{ 'true' == 'true' && 'verify' || 'select checks' }}
-    if: github.event.pull_request.draft == false
+    # A draft's run skips; a manual run has no pull request, so no draft.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -74,11 +87,19 @@ jobs:
           # ci.runners for the checks in ci.pr, as `RUNNERS: '{"<check>": "<runner label>" or [labels], ...}'`; absent,
           # every check runs on ubuntu-latest.
           PRIVATE: ${{ github.event.repository.private }}
-          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          # A manual run checks a ref of this repo itself, never a fork's.
+          FORK: ${{ github.event_name != 'workflow_dispatch' && github.event.pull_request.head.repo.full_name != github.repository }}
+          EVENT: ${{ github.event_name }}
         run: |
-          # -z: NUL-separated raw paths, never C-quoted, so non-ASCII names and names with newlines match as they are.
-          # --no-renames: a rename lists both the old and the new path, so moving a file out of a `when` area counts.
-          git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.bin"
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # A manual run: no pull request to compare with, so every check runs (the selector below).
+            : > "$RUNNER_TEMP/changed.bin"
+          else
+            # -z: NUL-separated raw paths, never C-quoted, so non-ASCII names and names with newlines match as they
+            # are. --no-renames: a rename lists both the old and the new path, so moving a file out of a `when` area
+            # counts.
+            git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.bin"
+          fi
           python3 - "$RUNNER_TEMP/changed.bin" <<'PY'
           import json, os, re, sys
 
@@ -111,6 +132,7 @@ jobs:
           # Images; docs.github.com › GitHub-hosted runners and Larger runners; read 23 Nov 2026). A name is never
           # judged by its prefix: a runner of your own may carry any label, `macos-local` included. A label GitHub
           # adds later counts as a runner of your own until a core update lists it, which only ever skips a check.
+          # factory-doctor.py keeps the same set for its hosted-ci check; its tests fail when the two differ.
           GITHUB_HOSTED = {
               "ubuntu-latest", "ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-slim",
               "ubuntu-26.04-arm", "ubuntu-24.04-arm", "ubuntu-22.04-arm",
@@ -134,6 +156,8 @@ jobs:
           # A runner of your own runs only a private repo's own pull request: exactly "true" and "false". Any other
           # value, an empty one included, counts as not allowed.
           own_allowed = os.environ.get("PRIVATE") == "true" and os.environ.get("FORK") == "false"
+          # A manual run (workflow_dispatch) runs every check, `when` ignored: exactly that event name, nothing else.
+          manual = os.environ.get("EVENT") == "workflow_dispatch"
 
           try:
               runners = json.loads(os.environ.get("RUNNERS") or "{}")
@@ -146,7 +170,10 @@ jobs:
           needed = []
           for check in json.loads(os.environ["CHECKS"]):
               when = check.get("when")
-              hit = next((f for f in changed if when is None or selected(f, when)), None)
+              if manual:
+                  hit = "a manual run"
+              else:
+                  hit = next((f for f in changed if when is None or selected(f, when)), None)
               if hit is not None:
                   runs_on, hosted = runner(check["name"], runners)
                   if not hosted and not own_allowed:
@@ -155,7 +182,8 @@ jobs:
                             "public repo or a fork's PR; the merge gate needs local evidence for it")
                       continue
                   needed.append({"name": check["name"], "run": check["run"], "runs_on": runs_on})
-                  print(f"{check['name']}: needed ({'every change' if when is None else repr(hit)}) on {runs_on}")
+                  why = hit if manual else ('every change' if when is None else repr(hit))
+                  print(f"{check['name']}: needed ({why}) on {runs_on}")
               else:
                   print(f"{check['name']}: not needed, no changed file matches its `when`")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:

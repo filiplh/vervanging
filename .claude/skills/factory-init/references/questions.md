@@ -16,12 +16,29 @@ On a re-run, `factory.yaml`, `AGENTS.md` and `.factory/roles/` answer most of th
 | 6 | **A command that serves the app** on `$PORT`, so hunters and the validator can test it black-box? | the repo is a library or a tool with nothing to serve (say so in the findings), or it has [no stack yet](#a-repo-with-no-stack-yet) | the detected preview or start command with the port flag; "none for now" when unsure |
 | 6b | **The browser tool the validator drives the app's screens with?** | the project has no screens a browser shows: no web stack was detected ([detect.md](detect.md) › Browser tool) and the person did not describe a web app | see [below](#the-browser-tool-question-6b) |
 | 6c | **The ui pack, and its screen lines?** | the project has no screens: no web stack and no app shown in a simulator was detected, and the person described none | see [below](#the-ui-pack-and-its-screen-lines-question-6c) |
-| 7 | **Checks beyond verify, and what runs nightly?** | no slow suite was detected | each detected slow suite as a check with its `when` paths, nightly (`ci.nightly`), not on every PR, because CI minutes are shared by all private repos of the account. A native app's simulator tests ([detect.md](detect.md) › Swift and Xcode): a heavy check with its `when`, never nightly; offer `ci.pr` with a macOS runner in `ci.runners`, saying that a macOS minute counts as ten of `ci.minutes_per_month` in a private repo (standard runners are free in a public one; larger runners are billed in every repo at their own rate), and the Xcode version for `.xcode-version` |
+| 7 | **Checks beyond verify, and what runs nightly?** | no slow suite was detected | each detected slow suite as a check with its `when` paths. In a public repo, nightly (`ci.nightly`), not on every PR. In a private or internal one, `ci.nightly` stays empty: the merge gate runs the check locally whenever a PR touches its paths, and a nightly is an opt-in that spends minutes all private repos of the account share (say how many: the suite's minutes × 30 a month, of `ci.minutes_per_month`). A native app's simulator tests ([detect.md](detect.md) › Swift and Xcode): a heavy check with its `when`, never nightly; offer `ci.pr` with a macOS runner in `ci.runners`, saying that a macOS minute counts as ten of `ci.minutes_per_month` in a private repo (standard runners are free in a public one; larger runners are billed in every repo at their own rate), and the Xcode version for `.xcode-version` |
+| 7b | **Hosted CI runs on every pull request?** (`CI_HOSTED`, `ci.hosted`) | the repo is public (step 1.3): leave `CI_HOSTED` out, `pr` | see [below](#hosted-ci-runs-in-a-private-repo-question-7b) |
 | 8 | **Roles and their owned paths?** | solo mode, unless the person wants roles | team mode: the roles proposed from the code ([detect.md](detect.md) › Roles); solo mode: none |
 | 9 | **Hosts and cache folders the sandbox should allow?** | no sandbox template in the source has a sandbox section (see below), or the repo has no stack yet | the hosts and caches of the detected stack ([detect.md](detect.md)); nothing else |
 | 10 | **Where do the plan, the decisions and spike write-ups live?** | they were found, or the repo is new (then "none yet") | the found paths; "none yet" |
 | 11 | **Paths whose changes need no CI run** (`ci.skip_paths`)? | always skip it unless docs-only changes are frequent | none: a test or build that reads a doc would miss its change; propose `docs/**` and `**/*.md` only when nothing in the build reads them |
 | 12 | **A deploy target now?** | the person has not mentioned deploying | none for now; a target is added later through the deploy contract, and its first deploy is a human gate anyway |
+
+## Hosted CI runs in a private repo (question 7b)
+
+Recommend **no: local gates only** (`CI_HOSTED` `manual`, written as `ci.hosted: manual`). Why, in one line: the merge
+gate already runs every required check locally and posts the evidence, and the account's included minutes (GitHub
+Free: 2,000 Linux minutes a month) are shared by **all** its private repos, so hosted runs on every PR are a second
+check that empties that budget for every project. `Factory CI` can still be started by hand on a branch
+(`gh workflow run factory-ci.yml --ref <branch>`).
+
+The alternative, **yes** (`pr`), runs `verify` and the matching checks on GitHub on every ready push of every PR.
+Give its cost before the person picks it: about `<ready pushes a day> × <verify minutes, rounded up>` Linux minutes a
+day for verify alone, plus each selected check (a macOS minute counts as ten), against about 65 a day for the whole
+account on GitHub Free (the core's templates README › The CI workflows and the minute budget has a worked example).
+
+A repo whose CI the factory only proposes (brownfield B2, `propose`) gets the same answer in the proposed workflow.
+Say the choice and its reason in the install PR (pr-body.md › CI).
 
 **Question 9 depends on the source, not on a version number.** The installer writes the sandbox lists only into a
 template with a **sandbox section**: one that holds the list's placeholder (`__FACTORY_SANDBOX_DOMAINS__` for the

@@ -42,7 +42,10 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
    stop and report. Never touch another agent's worktree.
 2. **Test worker cap.** Read `limits.test_workers` from `~/.factory/machine.yaml` (core default 2 when the file or the
    key is missing; never create or edit that file) and `export FACTORY_TEST_WORKERS=<value>` in every shell that runs
-   a project command. The project's commands pass it on to their test runners.
+   a project command. The project's commands pass it on to their test runners. When your brief names a lower value,
+   export that one instead. `factory verify` uses the value from its environment when it is a whole number from 1 up
+   to the cap, and the cap when the variable is unset. For any other value (not digits, 0, or above the cap) it falls
+   back to the cap and prints one line saying so.
 3. **Setup.** If `commands.setup` is set, run it once from the worktree root (`sh -c "<setup>"`). It is safe to run
    twice. If it fails, stop and report its real output.
    - **Allowed, and expected:** `commands.setup` in your **own** worktree. It installs the project's locked
@@ -109,11 +112,15 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   - every bug fix gets a regression test that fails before the fix and passes after it, and the report records the
     failing run: put the test alone on the fix's parent commit in a throwaway worktree (in your scratch folder,
     removed by its exact path afterwards), run it, and note its name, that commit, "failed" and one line of its
-    output ([references/report.md](references/report.md) › Checks);
+    output ([references/report.md](references/report.md) › Checks); work that is not a bug fix writes
+    "regression: not a bug fix" there instead;
   - a change to a persisted shape (stored data, a file format, a config schema) gets a migration or compatibility
     path and a test that old data still loads, unless the issue says otherwise.
   - a guard that reads structured input (YAML, source, arguments, paths) follows the reviewer's
-    [structured-input rule](../../agents/factory-reviewer.md#core-protocol).
+    [structured-input rule](../../agents/factory-reviewer.md#core-protocol);
+  - code that reads back state the application stored earlier (rows, records, state files) decodes every field
+    totally along the whole read path and fails closed per record, as the reviewer's stored-state rule says (same
+    link), with tests that seed each wrong type and an oversized value into each field.
 - **Spikes.** Throwaway code stays out of production paths; the findings (question, what you tried, numbers,
   recommendation) go where `AGENTS.md` says spike write-ups live, or in the PR body if it names no place. A spike's PR
   merges the write-up, not production code.
@@ -133,6 +140,10 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   - **A colon after a variable:** brace the name, `"${B}:path"`, never `$B:path`. zsh reads the letter after the
     colon as a modifier of the value, and an unbraced `git show $B:<path>` once silently extracted the wrong file
     during a release check. The hook refuses it in `git` commands.
+  - **Stop only what you started:** by the task id your shell tool gave the run (its own stop or cancel), or with
+    `kill <PID>`, the PID you recorded when you started it. Never `pkill`, `killall`, or `kill` of a PID looked up by
+    name or pattern (`pgrep`, `pidof`, `$(...)`): other projects on the machine run the same command lines, and one
+    such stop once killed another project's gate run an hour in. The hook refuses these forms.
   - **Edit scripts go in a file** that you then run, not in a here-document. A here-document ends at the first line
     equal to its terminator, even inside the text it carries, and the lines after it run as shell commands: test
     text holding `EOF` once ended an edit script early, and the rest overwrote a real file in the user's home
@@ -144,20 +155,26 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
 ## 5. Check
 
 1. **Verify.** Run `commands.verify` from the worktree root with `FACTORY_TEST_WORKERS` set:
-   `FACTORY_TEST_WORKERS=<cap> sh -c "<verify>"`. Verify is never skipped. When the project has the factory tool
+   `FACTORY_TEST_WORKERS=<workers> sh -c "<verify>"`, where `<workers>` is the value exported in step 1.2: the cap, or
+   the lower value your brief named. Verify is never skipped. When the project has the factory tool
    (`.factory/bin/factory`), `factory verify` (no PR number) runs setup, verify and every check your branch's diff
-   selects on a clean tree of your last commit, with the cap, and posts nothing: commit first, since uncommitted work
+   selects on a clean tree of your last commit, with that value, and posts nothing: commit first, since uncommitted work
    is not in it. It runs a `heavy` check in full, so when your diff selects one, run `factory verify --no-heavy`
    instead, which leaves it to the gate (step 2), and run the tests your change adds or edits by hand.
 2. **Required checks.** For each entry in `commands.checks` whose `gate` is not `false` and whose `when` list selects a
    file your branch changes (`git diff --name-only origin/main...HEAD`; ordered globs, last match wins, no `when`
    means every change):
-   - not `heavy`: run it, with the worker cap.
+   - not `heavy`: run it, with the value exported in step 1.2.
    - `heavy`: **do not run the whole check.** Run only the tests your change adds or edits, if the project's runner
      takes file arguments (`AGENTS.md` or your role file says how), and say in your report that the full check is
-     needed and was left to the gate, which runs it under the machine's heavy lock. With the factory tool,
+     needed and was left to the gate, which holds the machine's heavy lock for its whole run. With the factory tool,
      `factory verify --no-heavy` runs step 1 and every check here that is not `heavy`, and names each heavy one it
      left to the gate (the Stop hook runs the same); it posts nothing and is never evidence.
+   - Your partial run of a `heavy` check takes the machine's heavy slot too, or it runs beside a gate's full run and
+     timing-sensitive tests fail for no reason: with the factory tool, run it as `factory lock heavy -- <command>`
+     (`factory verify` takes the slot on its own for a heavy check it runs). The wait for the slot counts toward your
+     shell call's time limit, so start that run as a background command (the long-run rule at the end of your brief),
+     never in the foreground; when the slot may be busy, the runtime's `heavy-gate` recipe queues first and runs second.
    - Never run load or performance experiments, and never the full end-to-end suite, on your own initiative.
 3. **Honest evidence.** Never call the work done or review-ready while verify or a required check you ran failed, or
    while one that you should have run did not run. Fix what your change caused. If something outside your change
