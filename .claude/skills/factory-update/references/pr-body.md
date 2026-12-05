@@ -43,6 +43,15 @@ refuse PRs for their checks, that the fix is to list their jobs in `ci.external`
 project's own PR and a human gate. Write "None." only when the check ran and showed no such warning. When
 `factory.yaml` did not parse, the question was not answered: write "Not checked: factory.yaml cannot be read.">
 
+## Hosted CI
+<The doctor's `hosted-ci` line (SKILL.md step 6), with the workflows it names. When it warns for a private or internal
+repo, add: the factory's default for a private repo is local gates only, because the account's included Actions
+minutes are shared by all its private repos and the merge gate already runs every required check locally; this
+update kept the repo's triggers as they were; to switch `Factory CI` to manual runs, its lead sets `ci.hosted:
+manual` in `factory.yaml` (a human gate, H4) and the next update or a re-run renders it; a workflow of the project's
+own is changed in the project's own PR. Write "None." when the line is `ok`, and "Not checked: <its reason>" when it
+is `n/a` or says not checked.>
+
 ## Needs the owner's OK
 <Each of these that applies, one line each: the human-gate list changes; a process change (the summary's H4 line);
 a new factory.yaml key whose default changes how this repo works; a new dependency or action (H2). "Nothing beyond

@@ -286,7 +286,7 @@ Judge each required check with this table (the schema's, in the same order):
 | a job ran and is green | always |
 | a job ran and failed (a step, a test or a timeout) | **never** on this head. Re-run it in CI (a flaky failure is re-run, not waived) or fix and push. Local evidence never overrides it. |
 | cancelled by a newer push to the same PR | not red; the newer head's run decides |
-| not run by design: the check is not in `ci.pr`, or every changed file is in `ci.skip_paths`; for a `ci.external` job, its workflow did not start on this head (its own triggers) or skipped the job (its own `if:`) | local evidence for the current head; for a `ci.external` job, the commands its steps run, read from the workflow file at the head |
+| not run by design: the check is not in `ci.pr`, `ci.hosted` is `manual` so no run started on the PR, or every changed file is in `ci.skip_paths`; for a `ci.external` job, its workflow did not start on this head (its own triggers) or skipped the job (its own `if:`) | local evidence for the current head; for a `ci.external` job, the commands its steps run, read from the workflow file at the head. A PR that takes a listed job (or its workflow) out leaves no steps to read, while the default branch's `ci.external` still lists the job: `factory gate` cannot pass it, also when the PR removes the entry, which it must do in the same PR so the list matches the workflows once it merges. Such a PR changes the list, and is gated by hand |
 | refused or never started: billing, a spending limit, minutes used up | local evidence for the current head; for a `ci.external` job, the commands its steps run, or the checks its entry's `covered_by` names |
 | the PR is a draft | not yet: `factory verify` refuses to post evidence on a draft, and evidence by hand waits until it is ready |
 
@@ -387,8 +387,10 @@ template above, holding every entry this head needs, its entry included, in fact
 exact `run` command. Only the latest evidence record for the head counts, so that one comment carries every entry.
 
 **Running the checks yourself:** always as a background command, since setup, verify and every selected check run in
-full. `factory verify <P> --why "<reason>"` does all of this, heavy checks under a heavy slot, and posts the evidence;
-by hand, in a temporary worktree outside the root checkout, never in the root checkout:
+full. `factory verify <P> --why "<reason>"` does all of this and posts the evidence. When a check it runs is heavy, it
+takes one heavy slot before setup and holds it until the run ends, so no other heavy run takes the machine between
+steps and the light steps run under it too; under `factory lock heavy` it uses that slot instead of queueing again.
+By hand, in a temporary worktree outside the root checkout, never in the root checkout:
 
 ```sh
 wt=<scratch dir>/gate-<P>
@@ -396,7 +398,8 @@ git fetch origin && git worktree add --detach "$wt" <headRefOid>
 cd "$wt" && export FACTORY_TEST_WORKERS=<limits.test_workers>
 sh -c "<commands.setup>"                     # if set
 sh -c "<commands.verify>"
-sh -c "<commands.checks.<name>.run>"         # each required check; heavy ones under: factory lock heavy -- sh -c "…"
+sh -c "<commands.checks.<name>.run>"         # each required check
+# a heavy one among them: run the whole list, setup first, under one: factory lock heavy -- sh -c "…"
 bash -e -c "<run>"                           # each step of a ci.external job needing evidence (shell below)
 cd - && git worktree remove "$wt"
 ```

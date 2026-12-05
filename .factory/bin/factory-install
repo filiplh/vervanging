@@ -2310,6 +2310,9 @@ apply_run() {
   _ci=$(ci_answers) || exit 1
   CI_PR_EMPTY=$(printf '%s\n' "$_ci" | sed -n 's/^pr_empty //p')
   CI_NIGHTLY=$(printf '%s\n' "$_ci" | sed -n 's/^nightly //p')
+  # ci.hosted: pr (the default) puts the pull_request trigger in factory-ci.yml; manual leaves only workflow_dispatch.
+  CI_HOSTED=$(val CI_HOSTED 2> /dev/null || echo pr)
+  case $CI_HOSTED in pr | manual) ;; *) die "values: CI_HOSTED is pr or manual, not $CI_HOSTED" ;; esac
   RULES_MERGE=$(val RULES_MERGE 2> /dev/null || echo propose)
   case $RULES_MERGE in add | propose) ;; *) die "values: RULES_MERGE is add or propose, not $RULES_MERGE" ;; esac
   CI_WORKFLOWS=$(val CI_WORKFLOWS 2> /dev/null || true)
@@ -2402,11 +2405,14 @@ apply_run() {
   _setup=$(val SETUP 2> /dev/null || true)
   mkvals "$V" '' "SETUP=$_setup" "TEST_WORKERS=$(val TEST_WORKERS 2> /dev/null || echo 2)" \
     "CI_PR_VERIFY=$(val CI_PR_VERIFY 2> /dev/null || echo true)" "PR_CHECKS=$(val PR_CHECKS 2> /dev/null || echo '[]')"
+  # ci.hosted manual: the pull_request trigger's lines are dropped, and with them its paths filter (an empty block).
+  if [ "$CI_HOSTED" = manual ]; then mkvals "$WORK/v-ci" "$V" IF_HOSTED_PR.drop=1 PR_PATHS.block=
+  else mkvals "$WORK/v-ci" "$V" IF_HOSTED_PR=; fi
   # An empty ci.pr (no verify, no checks) needs no workflow: even its job that only selects checks costs minutes.
   if [ "$CI_PR_EMPTY" = 1 ]; then
     report skipped .github/workflows/factory-ci.yml "ci.pr is empty, so no workflow runs on a pull request"
   else
-    render "$T/workflows/factory-ci.yml" "$WORK/factory-ci.yml" "$V" || die "could not render factory-ci.yml"
+    render "$T/workflows/factory-ci.yml" "$WORK/factory-ci.yml" "$WORK/v-ci" || die "could not render factory-ci.yml"
     ci_file "$WORK/factory-ci.yml" .github/workflows/factory-ci.yml
   fi
   if [ "$CI_NIGHTLY" = 1 ]; then

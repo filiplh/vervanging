@@ -24,6 +24,10 @@
 #   labels         every label of the core's template exists on the repo (read-only gh label list)
 #   status-issue   exactly one open factory:status issue, and whether the factory is paused (factory-pause status;
 #                  with agent-token mode on it reads through the broker, and is n/a from an agent shell or staged)
+#   hosted-ci      in a private repo, no workflow runs on a GitHub-hosted runner by itself on pull_request,
+#                  pull_request_target or push (a warning, never a fail: it spends the account's shared minutes; the
+#                  core's templates README › The CI workflows and the minute budget). gh repo view is asked for the
+#                  repo's visibility only when such a workflow exists; a public repo's hosted runners are free
 #   hooks          the hooks the core installs exist and are wired in .claude/settings.json, each by an entry whose
 #                  command is exactly an accepted form (the factory-doctor skill lists them); n/a while the core
 #                  installs none. The settings files that exist must parse either way
@@ -36,8 +40,8 @@
 #
 # Needs: a POSIX shell, awk, sed, df, sha256sum or shasum; python3 (standard library only) for the factory.yaml,
 # verify, hooks, machine and label-list parts and for the output; gh for the GitHub checks. It calls only
-# `gh auth status` (output discarded), `gh label list` and, through factory-pause, `gh issue list` (or the broker's
-# issue-list). It never reads, asks for or prints a credential.
+# `gh auth status` (output discarded), `gh label list`, `gh repo view --json visibility` and, through factory-pause,
+# `gh issue list` (or the broker's issue-list). It never reads, asks for or prints a credential.
 #
 # What reaches the terminal. The whole check runs in a subshell whose stdout and stderr go to /dev/null, so no
 # command's own output or error message (mktemp, cd, git, gh, df, python3, factory-pause, the broker, anything) ever
@@ -343,8 +347,43 @@ main() {
     esac
   fi
 
+  # --- hosted-ci: hosted runs a private repo starts by itself ------------------------------------------------------------
+  # factory-doctor.py lists each workflow that may run on a GitHub-hosted runner on pull_request, pull_request_target
+  # or push (hosted_wf), and each it cannot read (hosted_wf_unread). Only then is GitHub asked whether the repo is
+  # private: the account's included minutes are shared by all its private repos, and hosted runners are free for a
+  # public one. A warning at most: opting in to hosted runs is the lead's choice.
+  step "checking which workflows spend hosted minutes"
+  awk -F '\t' '$1 == "F" && $2 == "hosted_wf" { print $3 }' "$W/py" > "$W/hosted"
+  awk -F '\t' '$1 == "F" && $2 == "hosted_wf_unread" { print $3 }' "$W/py" > "$W/unread"
+  HOSTED_FIX="start it only by hand (workflow_dispatch); for Factory CI set ci.hosted: manual in factory.yaml (H4) and re-render it with factory-update; or keep it as an opt-in that spends the account's shared minutes (the factory core's templates README › The CI workflows and the minute budget)"
+  hosted_list() { awk 'NR <= 3 { printf "%s%s", s, $0; s = "; " } END { if (NR > 3) printf "; and %d more", NR - 3 }' "$1"; }
+  if [ ! -s "$W/hosted" ] && [ ! -s "$W/unread" ]; then
+    result hosted-ci ok "no workflow runs on a GitHub-hosted runner by itself on a pull request or a push"
+  elif gh_ready hosted-ci; then
+    _vis=''
+    if gh repo view "$REPO" --json visibility --jq .visibility > "$W/vis" 2> "$W/vis.err" < /dev/null; then
+      _vis=$(tr -d '[:space:]' < "$W/vis" | tr '[:upper:]' '[:lower:]')
+    fi
+    case $_vis in
+      public)
+        result hosted-ci ok "$REPO is public: its workflows on GitHub-hosted runners cost no minutes" ;;
+      private | internal)
+        if [ -s "$W/hosted" ]; then
+          result hosted-ci warn "$REPO is $_vis, and $(grep -c '' "$W/hosted") workflow(s) spend the account's shared minutes by themselves: $(hosted_list "$W/hosted")" "$HOSTED_FIX"
+          while IFS= read -r _l; do detail hosted-ci "runs by itself on a GitHub-hosted runner: $_l"; done < "$W/hosted"
+        else
+          result hosted-ci warn "$REPO is $_vis, and $(grep -c '' "$W/unread") workflow file(s) could not be read to tell their triggers: $(hosted_list "$W/unread")" \
+            "read their on: and runs-on: by hand; one that runs on a GitHub-hosted runner on pull_request or push spends the account's shared minutes (the factory core's templates README › The CI workflows and the minute budget)"
+        fi
+        while IFS= read -r _l; do detail hosted-ci "could not be read, triggers not checked: $_l"; done < "$W/unread" ;;
+      *)
+        result hosted-ci warn "not checked: could not read whether $REPO is private ($(first_line "$W/vis.err"))" \
+          "check that gh can read $REPO (gh auth status; the repo name in factory.yaml)" ;;
+    esac
+  fi
+
   # --- output -----------------------------------------------------------------------------------------------------------
-  ORDER="factory.yaml core.lock labels status-issue hooks verify xcode auth disk machine"
+  ORDER="factory.yaml core.lock labels status-issue hosted-ci hooks verify xcode auth disk machine"
   for _c in $ORDER; do
     awk -F '\t' -v c="$_c" '$1 == "R" && $2 == c { f = 1 } END { exit !f }' "$REC" \
       || result "$_c" fail "the check did not run (an internal error)" "report this to the factory repo, with the output above"

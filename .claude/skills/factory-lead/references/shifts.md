@@ -36,8 +36,8 @@ new lead reads it from the latest status comment.
    caps and the project's share, and the usual model and effort. Every item but a re-review runs `may-start` without
    `--urgent`: it is not urgent, so the reserve holds it back and it stays queued. A re-review keeps the review rule
    of the usage reserve (a review never waits for the reserve) and runs with `--urgent`; the queue only chose when it
-   starts. Heavy runs one at a time (`factory lock heavy -- <command>`);
-   hunters take builder slots as always. A buildable ready issue still wins a freed slot.
+   starts. Heavy runs one at a time (`factory lock heavy -- <command>`; a heavy gate whose slot may be busy follows
+   the runtime's `heavy-gate` recipe); hunters take builder slots as always. A buildable ready issue still wins a freed slot.
 3. **Gates wait.** A human gate found at night waits for the morning: the issue gets its label and comment as usual,
    but the user is not called; it goes into the morning status. Nothing that needs the user merges. Merges that need
    no one go through the merge gate as by day.

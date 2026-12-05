@@ -111,6 +111,13 @@ role files, the lock's `upstream:` as `UPSTREAM`, and `~/.factory/machine.yaml` 
 Ask the person only for an answer the files do not give (a key the new core requires, for example), with a
 recommended value. The helper sets `RULES_MERGE` and, when the lock records a factory workflow, `CI_WORKFLOWS`.
 
+`CI_HOSTED` comes from `factory.yaml` › `ci.hosted` alone, never from the repo's visibility: with the key absent,
+leave the file out, so a project whose `factory-ci.yml` runs on pull requests keeps that trigger after the update.
+Only its lead switches it, with `ci.hosted: manual` in `factory.yaml` (H4); the update never edits `factory.yaml`
+for it. A private or internal repo (`gh repo view --json visibility`) without `ci.hosted: manual` whose
+`factory-ci.yml` runs on pull requests gets the doctor's `hosted-ci` warning: say it in the PR's "Hosted CI" section
+(references/pr-body.md).
+
 ## 4. Run the update
 
 1. `git fetch origin`, then
@@ -165,6 +172,8 @@ a person names that label.
      proposal fixes (a settings merge that wires a hook, say) is the expected state until a person applies that
      proposal: the criterion is ticked, and its line names each such check and the proposal that fixes it. Any other
      failure leaves the criterion unticked (see "A criterion left open" in [references/pr-body.md](references/pr-body.md)).
+   - The doctor's `hosted-ci` line may warn that this private repo runs workflows on GitHub-hosted runners by
+     themselves. Not a failure either: put it in the PR's "Hosted CI" section (references/pr-body.md).
    - The doctor's `factory.yaml` line may carry a warning that the repo has its own workflows and `ci.external` is
      empty. That is not a failure, and the update never edits `factory.yaml` for it. Put it in the PR's "Own
      workflows" section (references/pr-body.md) and name it in step 7.
@@ -193,6 +202,6 @@ a person names that label.
 ## 7. Tell the person
 
 In a few lines: the PR link, the version change, what waits for them (kept edits, proposals, labels that differ, new
-keys, the own-workflows warning with its `ci.external` fix, a human-gate or process change that needs the owner's OK), and the upstream drafts waiting for H9, if any.
+keys, the own-workflows warning with its `ci.external` fix, the hosted-CI warning with its `ci.hosted: manual` fix, a human-gate or process change that needs the owner's OK), and the upstream drafts waiting for H9, if any.
 
 Name the update's issue next to the PR link.

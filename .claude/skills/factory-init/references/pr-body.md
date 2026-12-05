@@ -53,7 +53,12 @@ Closes #<N> <the bootstrap issue, when there is one; otherwise leave this line o
   `skipped .claude/settings.json`: "Not written: this core version has no sandbox templates. The hosts and caches the
   stack needs, for later: <the detected lists>.">
 - **CI:** `.github/workflows/factory-*.yml` installed / proposed below, next to your own workflows / not written,
-  because `ci.pr` is empty.
+  because `ci.pr` is empty. <A private or internal repo with `ci.hosted: manual`: "Local gates only: `Factory CI`
+  starts only by hand (`gh workflow run factory-ci.yml --ref <branch>`), never on a pull request, a push or a
+  schedule. The merge gate runs the checks locally and posts the evidence; hosted runs would spend the minutes all
+  private repos of the account share. To opt in, set `ci.hosted: pr` (and list checks in `ci.nightly` for a nightly)
+  in a `factory.yaml` change (H4)." A private repo whose person opted in: "Hosted runs on every ready pull request,
+  as you chose: about <N> minutes a day of the account's shared <M>.">
 - `.agents/skills` → `.claude/skills`, so Codex finds the same skills.
 
 ## Kept, merged and proposed
@@ -110,7 +115,8 @@ row; the PR merges only when every row has one.
 - `factory-install apply --dry-run` after the install: <"every line unchanged" or the lines>
 - `factory-install check`: <its output>
 - Verify: <ran `<command>` locally: result with counts / not run, because …>
-- CI: the new `Factory CI` workflow runs on this PR once it is marked ready, if Actions is available for the account.
+- CI: the new `Factory CI` workflow runs on this PR once it is marked ready, if Actions is available for the account
+  (with `ci.hosted: pr`). With `ci.hosted: manual` no hosted run starts: the checks above are the local evidence.
 - Review: the standard tier's first review, on <spec> (no issue and no tier, so factory-init fixes it): <started as
   "Review PR #<P>" / waits, because no runtime could start it>.
 ```

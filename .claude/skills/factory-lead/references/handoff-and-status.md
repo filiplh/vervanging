@@ -90,6 +90,7 @@ Lead since <UTC time> (its Lead handoff record)<: **handoff due** (over 2 days; 
 ### In flight
 - #<N> <title>: <in progress (role, spec) | in review (PR #P, next step)>
 - Compound due: #<N>, #<M> (<trigger per issue>)
+- Slots: builders <used>/<cap>, reviewers <used>/<cap>, heavy <used>/<cap>
 
 ### Ready next
 - #<N> <title> (milestone, tier)
@@ -140,6 +141,10 @@ guessed.
 recorded. It shows only when that list is not empty; with "none" it is left out. An issue leaves it only when its
 compound record is posted. When `factory metrics` says "cannot tell", the line says that with its reason, since an
 unknown list is not an empty one. With `factory status`, add it as `--note "in-flight: Compound due: …"`.
+
+"Slots" is a line under In flight, after the issue lines: each pool's running children against its cap, counted as
+[slots.md](slots.md) says. The board cannot see running children, so with `factory status` add it as
+`--note "in-flight: Slots: builders <used>/<cap>, reviewers <used>/<cap>, heavy <used>/<cap>"`.
 
 Upstream drafts are `factory-compound`'s general lessons for the factory repo; filing one is gate H9, so they wait
 here, as a single line for all of them (not one per lesson), until the user says which to file
