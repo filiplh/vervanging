@@ -173,11 +173,11 @@ struct PlanGrid: View {
     /// The block numbers, in the label type but without its tracking, which would run "10 11 12" together, each centred
     /// over its block's segments. A number may take its segment's width and the gap to the next one, so two numbers never
     /// meet; where that is narrower than the number (the accessibility sizes, or the Duo's inner screen upright, #179)
-    /// it shrinks to fit instead of running into its neighbour.
+    /// it shrinks to fit, down to 40 %, instead of running into its neighbour or being cut to "…".
     private var blockNumbers: some View {
         blockCells(spill: Self.segmentGap) { b in
             Text(verbatim: "\(b + 1)").tracking(0).monospacedDigit().lineLimit(1)
-                .minimumScaleFactor(stacked ? 0.4 : 0.6)
+                .minimumScaleFactor(0.4)
                 .accessibilityIdentifier("setup.block.\(b + 1)")
         }
     }
