@@ -246,10 +246,10 @@ private struct LEDStrip: View {
 /// where the column runs out (#152).
 ///
 /// The board keeps one height through the match (#239): each column holds the room of `rows` rows (the live screen
-/// passes the most subs at one change in the match's plan, ``LiveModel/boardRows``), also when fewer players change, in
-/// the last block (nobody changes, so both columns say "Niemand") and after the end. Only a change with more players
-/// than that makes it taller. ⚠ Keeping the empty rows' room is the agent's reading of the issue's "the substitution
-/// board's frame is the same in every state".
+/// passes ``LiveModel/boardRows``, fixed for the match), also when fewer players change, in the last block (nobody
+/// changes, so both columns say "Niemand") and after the end. A change with more players than that, after In the zone,
+/// uit or terug, is drawn denser in the same room (`densities`), so the board never grows or shrinks. ⚠ Keeping the
+/// empty rows' room is the agent's reading of the issue's "the substitution board's frame is the same in every state".
 struct SubstitutionBoard: View {
     let off: [Player]
     let on: [Player]
@@ -288,9 +288,33 @@ struct SubstitutionBoard: View {
     /// The space between a column's heading and its rows, and between the rows.
     private var rowSpacing: CGFloat { size == .wide ? 2 : 8 }
 
+    /// How densely a column draws its rows: the number over the name or beside it, the number's size as a share of the
+    /// board's jersey size, and the space between the rows.
+    struct RowDensity: Equatable {
+        var stacked: Bool
+        var jerseyScale: CGFloat
+        var spacing: CGFloat
+    }
+
+    /// The board's own density first; the denser ones are for a change with more players than the room kept for it
+    /// (#239), tried in this order until the rows fit the room. ⚠ The steps were chosen by the agent.
+    var densities: [RowDensity] {
+        if size == .wide {
+            return [RowDensity(stacked: false, jerseyScale: 1, spacing: rowSpacing),
+                    RowDensity(stacked: false, jerseyScale: 0.75, spacing: 0),
+                    RowDensity(stacked: false, jerseyScale: 0.55, spacing: 0)]
+        }
+        return [RowDensity(stacked: true, jerseyScale: 1, spacing: rowSpacing),
+                RowDensity(stacked: false, jerseyScale: 1, spacing: 2),
+                RowDensity(stacked: false, jerseyScale: 0.7, spacing: 2),
+                RowDensity(stacked: false, jerseyScale: 0.5, spacing: 0)]
+    }
+
     private func column(_ side: Side) -> some View {
         let players = side == .off ? off : on
         let colour = side == .off ? WisselColors.eruit : WisselColors.erin
+        let id = side == .off ? "live.off" : "live.on"
+        let dense = Array(densities.dropFirst())
         return VStack(alignment: .leading, spacing: rowSpacing) {
             HStack(spacing: 5) {
                 Image(systemName: side == .off ? "arrowtriangle.down.fill" : "arrowtriangle.up.fill")
@@ -302,59 +326,68 @@ struct SubstitutionBoard: View {
             .foregroundStyle(colour)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            // The rows over the room of `rows` rows that are never shown, so the column keeps its height (#239).
-            ZStack(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: rowSpacing) {
-                    ForEach(0..<rows, id: \.self) { _ in face(number: "00", name: "Niemand", colour: colour) }
-                }
+            // The room of `rows` rows at the board's own density, never shown, with what the column holds drawn over
+            // it: the column keeps that height whatever it holds (#239). A change with more players than that is
+            // drawn denser in the same room, the number beside the name and then smaller, instead of making the board
+            // taller.
+            rowList(Array(repeating: nil, count: rows), colour: colour, id: id, density: densities[0])
                 .hidden()
                 .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: rowSpacing) {
+                .overlay(alignment: .topLeading) {
                     if players.isEmpty {
                         Text("Niemand")
                             .font(WisselType.name(.body))
                             .foregroundStyle(WisselColors.boardText)
+                    } else if players.count <= rows {
+                        rowList(players, colour: colour, id: id, density: densities[0])
                     } else {
-                        ForEach(Array(players.enumerated()), id: \.offset) { _, player in
-                            row(player, colour: colour, id: side == .off ? "live.off" : "live.on")
+                        ViewThatFits(in: .vertical) {
+                            rowList(players, colour: colour, id: id, density: dense[0])
+                            rowList(players, colour: colour, id: id, density: dense[1])
+                            rowList(players, colour: colour, id: id, density: dense[dense.count - 1])
                         }
                     }
                 }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(motion.animation, value: players.map(\.id))
     }
 
-    private func row(_ player: Player, colour: Color, id: String) -> some View {
-        face(number: player.number, name: player.name, colour: colour)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: LiveModel.label(player)))
-            .accessibilityIdentifier("\(id).\(player.number)")
+    /// The rows at one density; a nil player is a row that is never shown, only measured.
+    private func rowList(_ players: [Player?], colour: Color, id: String, density: RowDensity) -> some View {
+        VStack(alignment: .leading, spacing: density.spacing) {
+            ForEach(Array(players.enumerated()), id: \.offset) { _, player in
+                if let player {
+                    face(number: player.number, name: player.name, colour: colour, density: density)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: LiveModel.label(player)))
+                        .accessibilityIdentifier("\(id).\(player.number)")
+                } else {
+                    face(number: "00", name: "Niemand", colour: colour, density: density)
+                }
+            }
+        }
     }
 
-    /// A row as it is drawn: the jersey number over the name, or beside it on the inner screen turned.
+    /// A row as it is drawn: the jersey number over the name, or beside it (on the inner screen turned, or denser).
     @ViewBuilder
-    private func face(number: String, name: String, colour: Color) -> some View {
+    private func face(number: String, name: String, colour: Color, density: RowDensity) -> some View {
         let number = Text(verbatim: number)
             .foregroundStyle(colour)
             .contentTransition(motion.transition)
+            .wisselBoardNumber(size: size.jersey * density.jerseyScale)
+            .lineLimit(1)
+            .fixedSize()
         let name = Text(verbatim: name)
             .font(WisselType.name(.body))
             .foregroundStyle(WisselColors.boardText)
             .lineLimit(1)
             .truncationMode(.tail)
         Group {
-            if size == .wide {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    number.wisselBoardNumber(size: size.jersey).lineLimit(1).fixedSize()
-                    name
-                }
+            if density.stacked {
+                VStack(alignment: .leading, spacing: 0) { number; name }
             } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    number.wisselBoardNumber(size: size.jersey).lineLimit(1).fixedSize()
-                    name
-                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) { number; name }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

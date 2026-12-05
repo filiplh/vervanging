@@ -25,6 +25,8 @@ struct LiveScreen: View {
     @State private var wideWidth: CGFloat = 0
     /// The text size: from the first accessibility size on, the Wissel bar stacks its buttons (#199).
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The line under the last action shown whole, after a tap on its cut slot (#239).
+    @State private var showsWholeMessage = false
     /// Reduce Motion: the boards' numbers then swap without rolling (#174).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -141,15 +143,19 @@ struct LiveScreen: View {
     /// veld go, and the stat sheet lists the minutes per player.
     @ViewBuilder
     private var playing: some View {
+        // The line under the last action sits at the top of the page, over the boards, in its fixed slot (#239): there
+        // it is in view at scroll 0 on every phone, so bringing it into view after a tap never scrolls the page and
+        // nothing under it moves. Under In the zone, as on the web, it sat under the Wissel bar on the Duo's short outer
+        // screen, and the first confirmation scrolled the page. It stays in the page, not in the Wissel bar, where a
+        // long confirmation would cover the Eruit and Erin rows (#77). ⚠ Its place over the boards is the agent's
+        // choice.
+        message
         timeBoard()
         // The substitution board sits right under the time board, as in the spike's proofs (#174), and before Op het
         // veld (the web app has it after), so on the Duo's short outer screen the Eruit and Erin rows still sit above the
         // Wissel bar with long names (#77). The minutes at a glance follow under the change. ⚠ Order chosen by the agent.
         nextChange()
         if model.isRunning { zoneSlot }
-        // The line under the last action sits in the page, under the change, as on the web: in the Wissel bar a
-        // confirmation naming three long names would make the bar taller and cover the Eruit and Erin rows (#77).
-        message
         if model.isRunning {
             MinutesOverview(rows: model.minutes)
             court
@@ -363,21 +369,19 @@ struct LiveScreen: View {
     /// no red for the page, #175): a refusal or a failed save carries a warning symbol, so it reads as one without a
     /// colour of its own, as on setup (#176).
     ///
-    /// It keeps the room of two lines, also before the first action and when empty, so the minutes under it do not move
-    /// down when the first confirmation comes in (#239), and the scroll after an action always has a place to go to (an
-    /// empty line after the end once scrolled the boards off the screen); a longer line still takes the room it needs.
-    /// ⚠ Two lines, not the issue's one: "Wissel gedaan: blok 3. Erin: #5 Zoë, #12 Anna." fills one line of the iPhone
-    /// 17 Pro, and a third name or a longer name wraps to two.
+    /// It sits in a slot of exactly two lines, also before the first action and when empty, so nothing around it moves
+    /// when a confirmation comes, goes or is longer (#239), and the scroll after an action always has a place to go to.
+    /// A line longer than the slot is shrunk a little and then cut with …; VoiceOver reads it whole, and a tap on it
+    /// shows it whole. ⚠ Two lines, not the issue's one: "Wissel gedaan: blok 3. Erin: #5 Zoë, #12 Anna." fills one line
+    /// of the iPhone 17 Pro, and a third name or a longer name wraps to two. The cut and the tap are the agent's choice.
     private var message: some View {
-        ZStack(alignment: .topLeading) {
-            Text(verbatim: "–\n–")
-                .font(.callout)
-                .hidden()
-                .accessibilityHidden(true)
-            messageLine
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .id(Self.messageID)
+        Text(verbatim: "–\n–")
+            .font(.callout)
+            .hidden()
+            .accessibilityHidden(true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .topLeading) { messageLine }
+            .id(Self.messageID)
     }
 
     @ViewBuilder
@@ -389,13 +393,19 @@ struct LiveScreen: View {
                         .accessibilityHidden(true)
                 }
                 Text(model.message)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(model.message))
                     .accessibilityIdentifier("live.message")
                     .accessibilityAddTraits(.updatesFrequently)
             }
             .font(.callout)
             .foregroundStyle(WisselColors.ink)
+            .contentShape(Rectangle())
+            .onTapGesture { showsWholeMessage = true }
+            .popover(isPresented: $showsWholeMessage) { WholeMessage(text: model.message) }
         }
     }
 
@@ -835,6 +845,26 @@ private struct RowActionMenu: View {
         .frame(minWidth: 180, alignment: .leading)
         .presentationBackground(WisselColors.page)
         .presentationCompactAdaptation(.popover)
+    }
+}
+
+/// The line under the last action, whole (#239): its slot holds two lines and cuts a longer one with …, so a tap on it
+/// opens this. Ink on the opaque page, like the row menu's popover, so the text keeps a pair `WisselColors.textPairs`
+/// allows.
+private struct WholeMessage: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.callout)
+            .foregroundStyle(WisselColors.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(minWidth: 220, maxWidth: 360, alignment: .leading)
+            .presentationBackground(WisselColors.page)
+            .presentationCompactAdaptation(.popover)
+            .accessibilityIdentifier("live.message.whole")
     }
 }
 

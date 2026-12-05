@@ -162,12 +162,14 @@ final class LiveModel {
         return canTerug ? .terug : nil
     }
 
-    /// How many rows the substitution board keeps room for in each column, so it keeps one height from block to block
-    /// (#239): the most subs at one change in the plan as set up, or in the live plan when In the zone, uit or terug made
-    /// a bigger change since (both as the engine counts them, `Planner.maxSubsFrom`), and at least one. It never goes
-    /// down during the match: the plan as set up does not change.
+    /// How many rows the substitution board keeps room for in each column, so it keeps one height through the match
+    /// (#239): the most subs at one change in the plan as set up (`Planner.maxSubsFrom`, the engine's count), and at
+    /// least one. It reads only the plan as set up (`base`), which In the zone, uit, terug, undo and a relaunch never
+    /// change, so it is the same for the whole match; a later change with more players is drawn denser in the same room
+    /// (`SubstitutionBoard`). In a 12-player match In the zone at almost any block makes the next change three players
+    /// against the plan's two, so the denser rows are common there.
     var boardRows: Int {
-        max(1, Planner.maxSubsFrom(state.base), Planner.maxSubsFrom(state.grid))
+        max(1, Planner.maxSubsFrom(state.base))
     }
 
     /// The players due off at the coming wissel who can stay on (In the zone), by jersey number.

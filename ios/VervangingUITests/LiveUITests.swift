@@ -139,15 +139,32 @@ final class LiveUITests: XCTestCase {
         try plantRoster(15, names: long)
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXL"]
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        // The screen keeps its shape with long names too (#239): the confirmations naming them (three lines and more
+        // at this size) stay in their two-line slot, so neither the boards nor the stat sheet move.
+        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
+        let first = shape()
         // Wissel at least once, until three players go off at the next change: the confirmation line is then on screen.
         var block = 1
         repeat {
             block += 1
             XCTAssertLessThan(block, 12, "no change of three players in this plan")
             tapWissel(expecting: "Blok \(block) van 12")
+            assertShape(first, onScreen: true, sheet: true, "block \(block) with long names")
         } while labels("live.off.").count < 3
         XCTAssertTrue(message()?.hasPrefix("Wissel gedaan: blok \(block).") == true, message() ?? "no message")
         save("phone-live-long-names")
+
+        // The slot cuts the long confirmation; a tap shows it whole.
+        let confirmation = try XCTUnwrap(message())
+        XCTAssertGreaterThan(confirmation.count, 60, "a confirmation longer than the slot: \(confirmation)")
+        app.staticTexts["live.message"].tap()
+        let shownWhole = app.staticTexts["live.message.whole"]
+        XCTAssertTrue(shownWhole.waitForExistence(timeout: 5), "a tap shows the whole line")
+        XCTAssertEqual(shownWhole.label, confirmation)
+        save("phone-live-long-names-whole-line")
+        timeBoard().tap()
+        XCTAssertTrue(waitUntil { !shownWhole.exists }, "a tap elsewhere closes it")
+        assertShape(first, onScreen: true, sheet: true, "after reading the whole line")
 
         let bar = app.descendants(matching: .any)["live.actions"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
@@ -340,15 +357,53 @@ final class LiveUITests: XCTestCase {
     }
 
     /// The same at Accessibility L (the size #180 sets as the target), where the words must fit the slot without being
-    /// cut. The page is taller than the screen there, and the first confirmation scrolls it into view (PR #130), so the
-    /// shape is checked as the boards' sizes and the distances between them and the stat sheet, not as places on the
-    /// screen.
+    /// cut. The page is taller than the screen there; the line under the last action sits at its top, so the first
+    /// confirmation scrolls nothing and the boards keep their places on the screen too.
     @MainActor
     func testAtAccessibilityLTheBoardsKeepTheirShapeAndTheWordsFitTheSlot() throws {
         try plantRoster(12)
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
-        try assertOneShapeThroughTheMatch("phone-ax-l", onScreen: false, readWords: true)
+        try assertOneShapeThroughTheMatch("phone-ax-l", onScreen: true, readWords: true)
+    }
+
+    /// In the zone makes the next change bigger than the plan's biggest (three players against two in this match), and
+    /// the substitution board draws the three rows denser in the room it kept: it keeps its size, the rows stay on it,
+    /// and the stat sheet stays where it was; an undo back to the smaller change changes nothing either (#239). Choosing
+    /// In the zone opens its choice and may scroll the page to it, so the shape is checked as the boards' sizes and the
+    /// distances between them and the stat sheet.
+    @MainActor
+    func testABiggerChangeAfterInTheZoneFitsTheBoardWithoutMovingAnything() throws {
+        try plantRoster(12)
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
+        let first = shape()
+        XCTAssertEqual(elements("live.off.").count, 2, "the plan's changes have two players")
+
+        let keep = try XCTUnwrap(elements("live.off.").first?.label)
+        let menu = app.buttons["live.zone.keep"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
+            .firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(keep) in the menu")
+        item.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["live.zone.note"].waitForExistence(timeout: 5), "In the zone chosen")
+        tapWissel(expecting: "Blok 2 van 12")
+
+        XCTAssertEqual(elements("live.off.").count, 3, "In the zone made the coming change three players")
+        XCTAssertEqual(elements("live.on.").count, 3)
+        assertShape(first, onScreen: false, sheet: true, "block 2, three players at the coming change")
+        let board = changeBoard().frame
+        for row in elements("live.off.") + elements("live.on.") {
+            XCTAssertTrue(board.contains(row.frame), "\(row.label) sits on the board: \(row.frame) in \(board)")
+        }
+        save("phone-dense-board")
+
+        tapReveal(app.buttons["live.undo"])
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitUntil { self.elements("live.off.").count == 2 }, "back to the change of two")
+        assertShape(first, onScreen: false, sheet: true, "after the undo")
     }
 
     /// The Duo's inner screen turned (#179), in the debug canvas: the boards at their wide size keep their frames too.
