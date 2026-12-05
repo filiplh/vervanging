@@ -161,8 +161,14 @@ final class LiveUITests: XCTestCase {
         let shownWhole = app.staticTexts["live.message.whole"]
         XCTAssertTrue(shownWhole.waitForExistence(timeout: 5), "a tap shows the whole line")
         XCTAssertEqual(shownWhole.label, confirmation)
+        // The picture shows it whole too: a popover laid out too short once cut its last line. Letters only, with
+        // i and l taken as one letter (Vision reads the l of "AmLl" as an I).
+        let letters = { (text: String) in text.lowercased().filter(\.isLetter).replacingOccurrences(of: "i", with: "l") }
+        let read = try readText(shownWhole)
+        XCTAssertEqual(letters(read), letters(confirmation), "the popover shows \"\(read)\"")
         save("phone-live-long-names-whole-line")
-        timeBoard().tap()
+        // A tap well under the popover, which covers the time board: on the substitution board, which takes no taps.
+        changeBoard().coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
         XCTAssertTrue(waitUntil { !shownWhole.exists }, "a tap elsewhere closes it")
         assertShape(first, onScreen: true, sheet: true, "after reading the whole line")
 

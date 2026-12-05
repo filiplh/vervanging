@@ -855,13 +855,15 @@ private struct WholeMessage: View {
     let text: String
 
     var body: some View {
+        // A set width and the height the text needs at it: the popover takes its size from this, and with only a
+        // largest width it was laid out a line short, cutting the last line.
         Text(verbatim: text)
             .font(.callout)
             .foregroundStyle(WisselColors.ink)
+            .frame(width: 300, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .frame(minWidth: 220, maxWidth: 360, alignment: .leading)
             .presentationBackground(WisselColors.page)
             .presentationCompactAdaptation(.popover)
             .accessibilityIdentifier("live.message.whole")
