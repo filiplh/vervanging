@@ -997,39 +997,105 @@ final class WideLayoutUITests: XCTestCase {
     }
 
     /// Whether the element can be tapped where it is: hittable and, unless it is one of the Start bar's own buttons,
-    /// clear of that bar (#150). `isHittable` alone counts a row under the bar as reachable, and a tap there lands on
-    /// Start.
+    /// clear of that bar (#150), below the navigation bar and above the tab bar. `isHittable` alone counts a row under
+    /// a bar as reachable, and a tap there lands on the bar (#237).
     @MainActor private func isReachable(_ element: XCUIElement) -> Bool {
         guard element.exists, element.isHittable else { return false }
         // Only controls get tapped; a tall element such as the plan grid only needs to be on screen.
         guard [.button, .switch, .textField].contains(element.elementType) else { return true }
         if ["setup.start", "setup.anotherPlan"].contains(element.identifier) { return true }
         let bar = app.descendants(matching: .any)["setup.actions"]
-        return !bar.exists || !element.frame.intersects(bar.frame)
+        if bar.exists, element.frame.intersects(bar.frame) { return false }
+        let navigationBar = app.navigationBars.firstMatch
+        if navigationBar.exists, element.frame.minY < navigationBar.frame.maxY { return false }
+        return element.frame.maxY <= clearBottom(for: element)
     }
 
-    /// Scrolls until the element is on screen and hittable: down first, then back up.
+    /// Scrolls until the element is on screen and reachable: down first, then back up. Swipes only until the element
+    /// exists; from there a measured drag puts it in the clear, as a swipe can carry it past the space between the bars
+    /// (#223, #232).
     @MainActor private func reveal(_ element: XCUIElement) {
         for i in 0..<12 {
-            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists, isReachable(element) { return }
+            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists,
+               isReachable(element) || nudgeIntoTheClear(element) { return }
             app.swipeUp(velocity: .slow)
         }
         for _ in 0..<16 {
-            if isReachable(element) { return }
+            if element.exists, isReachable(element) || nudgeIntoTheClear(element) { return }
             app.swipeDown(velocity: .slow)
         }
         XCTAssertTrue(isReachable(element), "could not scroll to \(element)")
     }
 
-    /// Scrolls one list (the wide setup has two) until the element is on screen and hittable.
+    /// Scrolls one list (the wide setup has two) until the element is on screen and reachable, the same way.
     @MainActor private func reveal(_ element: XCUIElement, in list: XCUIElement) {
         for i in 0..<12 {
-            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists, isReachable(element) { return }
+            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists,
+               isReachable(element) || nudgeIntoTheClear(element, in: list) { return }
             list.swipeUp(velocity: .slow)
         }
         XCTAssertTrue(isReachable(element), "could not scroll to \(element)")
     }
 
+    /// Drags the column the element sits in (`list`, or else the one under it) by just the distance that puts an
+    /// element that exists into the clear, 24 pt from the navigation bar and from the bar at the bottom (the Start bar,
+    /// the Wissel bar, the tab bar where it floats over the element's column), then says whether it can be tapped
+    /// there. As SetupUITests' `nudgeIntoTheClear` (#229): the drag is slow and holds before it lets go, so the column
+    /// does not glide on (a swipe flings it a distance that varies with how the events arrive, #223). It starts in the
+    /// column's margin, beside the rows: a drag that starts on a row can count as a tap on it.
+    @MainActor private func nudgeIntoTheClear(_ element: XCUIElement, in list: XCUIElement? = nil) -> Bool {
+        let screen = window().frame
+        for _ in 0..<4 {
+            guard element.exists else { return false }
+            let frame = element.frame
+            let navigationBar = app.navigationBars.firstMatch
+            let top = (navigationBar.exists ? navigationBar.frame.maxY : screen.minY) + 24
+            let bottom = clearSpaceBottom(for: element) - 24
+            let shift: CGFloat
+            if frame.minY < top {
+                shift = top - frame.minY + 16
+            } else if frame.maxY > bottom, frame.height < bottom - top {
+                shift = bottom - frame.maxY - 16
+            } else {
+                return isReachable(element)
+            }
+            // At most a third of the window per drag, so the drag stays inside the column; the loop takes the rest.
+            let limit = screen.height / 3
+            let step = min(max(shift, -limit), limit)
+            let start = window().coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: dragX(for: element, in: list), dy: screen.midY - step / 2))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
+                        thenHoldForDuration: 0.3)
+        }
+        return isReachable(element)
+    }
+
+    /// The top of the highest bar that floats over the element's column at the bottom: the Start bar (unless the
+    /// element is Start or Ander plan), the Wissel bar (unless it is one of its own controls), the tab bar; or the
+    /// window's bottom.
+    @MainActor private func clearSpaceBottom(for element: XCUIElement) -> CGFloat {
+        let frame = element.frame
+        var bottom = clearBottom(for: element)
+        let bars: [(bar: XCUIElement, own: Set<String>)] = [
+            (app.descendants(matching: .any)["setup.actions"], ["setup.start", "setup.anotherPlan"]),
+            (app.descendants(matching: .any)["live.actions"], ["live.undo", "live.wissel", "live.newMatch"]),
+        ]
+        for (bar, own) in bars where !own.contains(element.identifier) && bar.exists {
+            let barFrame = bar.frame
+            if barFrame.minX < frame.maxX, barFrame.maxX > frame.minX { bottom = min(bottom, barFrame.minY) }
+        }
+        return bottom
+    }
+
+    /// Where a drag starts: 8 pt into the column the element sits in (`list`, the wide setup's plan column, or the
+    /// setup list), in its margin beside the rows; elsewhere just left of the element.
+    @MainActor private func dragX(for element: XCUIElement, in list: XCUIElement?) -> CGFloat {
+        if let list, list.exists { return list.frame.minX + 8 }
+        let plan = planColumn(), setupList = app.collectionViews.firstMatch
+        if plan.exists, element.frame.midX >= plan.frame.minX { return plan.frame.minX + 8 }
+        if setupList.exists, element.frame.midX < setupList.frame.maxX { return setupList.frame.minX + 8 }
+        return max(8, element.frame.minX - 8)
+    }
     @MainActor private func tapReveal(_ element: XCUIElement) {
         reveal(element)
         element.tap()

@@ -116,13 +116,14 @@ final class LiveUITests: XCTestCase {
         lastWissel = Date()
         XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Blok 3 van 12"].waitForExistence(timeout: 2), "the second tap is ignored (#49)")
-        XCTAssertTrue(message()?.hasPrefix("Wissel gedaan: blok 2. Erin: ") == true, message() ?? "no message")
+        let wanted = "Wissel gedaan: blok 2. Erin: "
+        XCTAssertTrue(message(startingWith: wanted)?.hasPrefix(wanted) == true, message() ?? "no message")
         let courtInTwo = labels("live.court.")
 
         tapWissel(expecting: "Blok 3 van 12")
         app.buttons["live.undo"].tap()
         XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5), "back one block, not two")
-        XCTAssertEqual(message(), "Ongedaan gemaakt.")
+        XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
         XCTAssertEqual(labels("live.court."), courtInTwo)
         XCTAssertTrue(waitFor(app.buttons["live.undo"], enabled: false), "one step only")
         XCTAssertFalse(app.staticTexts["Blok 1 van 12"].exists)
@@ -151,7 +152,8 @@ final class LiveUITests: XCTestCase {
             tapWissel(expecting: "Blok \(block) van 12")
             assertShape(first, onScreen: true, sheet: true, "block \(block) with long names")
         } while labels("live.off.").count < 3
-        XCTAssertTrue(message()?.hasPrefix("Wissel gedaan: blok \(block).") == true, message() ?? "no message")
+        let wanted = "Wissel gedaan: blok \(block)."
+        XCTAssertTrue(message(startingWith: wanted)?.hasPrefix(wanted) == true, message() ?? "no message")
         save("phone-live-long-names")
 
         // The slot cuts the long confirmation; a tap shows it whole.
@@ -483,7 +485,8 @@ final class LiveUITests: XCTestCase {
             XCTAssertEqual(subTime(), expected, "block \(block)")
             assertShape(first, onScreen: onScreen, sheet: true, "block \(block), \(expected)")
             if block == 2 {
-                XCTAssertTrue(message()?.hasPrefix("Wissel gedaan: blok 2.") == true, message() ?? "no message")
+                let wanted = "Wissel gedaan: blok 2."
+                XCTAssertTrue(message(startingWith: wanted)?.hasPrefix(wanted) == true, message() ?? "no message")
             }
             if block == 3 {
                 if readWords { try assertSlot(reads: "Einde kwart", "block 3") }
@@ -627,6 +630,23 @@ final class LiveUITests: XCTestCase {
         return text.waitForExistence(timeout: 5) ? text.label : nil
     }
 
+    /// The line under the change once it reads `expected`, or what it reads after 5 s (nil when there is none). A tap
+    /// changes the line a moment later, so reading it once can still give the previous line (#237, #232).
+    @MainActor private func message(becoming expected: String) -> String? {
+        message(matching: NSPredicate(format: "label == %@", expected))
+    }
+
+    /// The line under the change once it starts with `prefix`, or what it reads after 5 s (nil when there is none).
+    @MainActor private func message(startingWith prefix: String) -> String? {
+        message(matching: NSPredicate(format: "label BEGINSWITH %@", prefix))
+    }
+
+    @MainActor private func message(matching predicate: NSPredicate) -> String? {
+        let text = app.staticTexts["live.message"]
+        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: text)], timeout: 5)
+        return text.exists ? text.label : nil
+    }
+
     /// A cell of the minutes at a glance, scrolled into reach: since #174 the cells sit under the substitution board,
     /// and they are a lazy grid, whose cells are only there while in view.
     @MainActor private func overviewCell(_ number: String) -> XCUIElement {
@@ -669,7 +689,8 @@ final class LiveUITests: XCTestCase {
 
     /// Whether the element can be tapped where it is: on screen and, on the live screen, wholly above the Wissel bar (a
     /// tap on a row under the bar would land on Wissel; `isHittable` alone counts such a row as reachable). Only the
-    /// bar's own controls, found by identifier, are accepted inside the bar; they only need to be hittable.
+    /// bar's own controls, found by identifier, are accepted inside the bar; they only need to be hittable. Any other
+    /// control also lies below the navigation bar and above the tab bar: a tap under a bar lands on the bar (#237).
     @MainActor private func isReachable(_ element: XCUIElement) -> Bool {
         guard element.exists, element.isHittable else { return false }
         // The Start bar on setup floats over rows too (#150): a tap there would land on Start. Only its own buttons lie
@@ -677,23 +698,87 @@ final class LiveUITests: XCTestCase {
         let startBar = app.descendants(matching: .any)["setup.actions"]
         if startBar.exists, !["setup.start", "setup.anotherPlan"].contains(element.identifier),
            element.frame.intersects(startBar.frame) { return false }
-        let bar = app.descendants(matching: .any)["live.actions"]
-        guard bar.exists else { return true }
         if barControls.contains(element.identifier) { return true }
-        return element.frame.maxY <= bar.frame.minY + 1
+        let bar = app.descendants(matching: .any)["live.actions"]
+        if bar.exists, element.frame.maxY > bar.frame.minY + 1 { return false }
+        guard [.button, .switch, .textField].contains(element.elementType) else { return true }
+        let navigationBar = app.navigationBars.firstMatch
+        if navigationBar.exists, element.frame.minY < navigationBar.frame.maxY { return false }
+        return element.frame.maxY <= clearBottom(for: element) + 1
     }
 
-    /// Scrolls until the element is reachable: down first, then back up.
+    /// Scrolls until the element is reachable: down first, then back up. Swipes only until the element exists; from
+    /// there a measured drag puts it in the clear, as a swipe can carry it past the space between the bars (#223,
+    /// #232).
     @MainActor private func reveal(_ element: XCUIElement) {
         for i in 0..<12 {
-            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists, isReachable(element) { return }
+            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists,
+               isReachable(element) || nudgeIntoTheClear(element) { return }
             app.swipeUp(velocity: .slow)
         }
         for _ in 0..<16 {
-            if isReachable(element) { return }
+            if element.exists, isReachable(element) || nudgeIntoTheClear(element) { return }
             app.swipeDown(velocity: .slow)
         }
         XCTAssertTrue(isReachable(element), "could not scroll to \(element)")
+    }
+
+    /// Drags the page by just the distance that puts an element that exists into the clear, 24 pt from the navigation
+    /// bar and from the bar at the bottom (the Wissel bar on the live screen, the Start bar on setup, the tab bar where
+    /// it floats over the element), then says whether it can be tapped there. The drag is slow and holds before it lets
+    /// go, so the page does not glide on: a swipe flings the page a distance that varies with how the events arrive,
+    /// and can carry a control past the clear space (#223). As SetupUITests' `nudgeIntoTheClear` (#229).
+    @MainActor private func nudgeIntoTheClear(_ element: XCUIElement) -> Bool {
+        let screen = app.frame
+        for _ in 0..<4 {
+            guard element.exists else { return false }
+            let frame = element.frame
+            let navigationBar = app.navigationBars.firstMatch
+            let top = (navigationBar.exists ? navigationBar.frame.maxY : screen.minY) + 24
+            let bottom = clearBottom(for: element) - 24
+            let shift: CGFloat
+            if frame.minY < top {
+                shift = top - frame.minY + 16
+            } else if frame.maxY > bottom, frame.height < bottom - top {
+                shift = bottom - frame.maxY - 16
+            } else {
+                return isReachable(element)
+            }
+            // At most a third of the screen per drag, so the drag stays on the page; the loop takes the rest.
+            let limit = screen.height / 3
+            let step = min(max(shift, -limit), limit)
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: dragX(for: element), dy: screen.midY - step / 2))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
+                        thenHoldForDuration: 0.3)
+        }
+        return isReachable(element)
+    }
+
+    /// The top of the highest bar that floats over the element's column at the bottom of the screen, or the screen's
+    /// bottom: the Wissel bar (unless the element is one of its own controls), the Start bar (unless it is Start or
+    /// Ander plan), the tab bar.
+    @MainActor private func clearBottom(for element: XCUIElement) -> CGFloat {
+        let frame = element.frame
+        var bottom = app.frame.maxY
+        let bars: [(bar: XCUIElement, own: Set<String>)] = [
+            (app.descendants(matching: .any)["live.actions"], barControls),
+            (app.descendants(matching: .any)["setup.actions"], ["setup.start", "setup.anotherPlan"]),
+            (app.tabBars.firstMatch, []),
+        ]
+        for (bar, own) in bars where !own.contains(element.identifier) && bar.exists {
+            let barFrame = bar.frame
+            if barFrame.minX < frame.maxX, barFrame.maxX > frame.minX { bottom = min(bottom, barFrame.minY) }
+        }
+        return bottom
+    }
+
+    /// Where a drag starts: in the live page's side margin (its 16 pt padding), or on setup in the list's margin beside
+    /// the rows, so the drag does not start on a control and count as a tap on it.
+    @MainActor private func dragX(for element: XCUIElement) -> CGFloat {
+        let page = app.scrollViews.firstMatch
+        if app.descendants(matching: .any)["live.actions"].exists, page.exists { return page.frame.minX + 8 }
+        return max(8, element.frame.minX - 8)
     }
 
     @MainActor private func tapReveal(_ element: XCUIElement) {
