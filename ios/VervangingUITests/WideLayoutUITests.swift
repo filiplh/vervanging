@@ -550,10 +550,9 @@ final class WideLayoutUITests: XCTestCase {
         for _ in 0..<30 {
             let frame = element.frame
             if element.exists, frame.minY >= top, frame.maxY <= limit { return }
-            let middle = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             let up = !element.exists || frame.maxY > limit
-            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: up ? -100 : 100)),
-                         withVelocity: .slow, thenHoldForDuration: 0.2)
+            // From a checked empty point of the list's margin, not its middle, where a row's control lies (#232).
+            guard drag(by: up ? -100 : 100, toReveal: element, in: list) else { break }
         }
         save("clear-view-failed")
         XCTFail("could not bring \(element) into clear view: \(element.frame), top \(top), limit \(limit)")
@@ -1011,91 +1010,144 @@ final class WideLayoutUITests: XCTestCase {
         return element.frame.maxY <= clearBottom(for: element)
     }
 
-    /// Scrolls until the element is on screen and reachable: down first, then back up. Swipes only until the element
-    /// exists; from there a measured drag puts it in the clear, as a swipe can carry it past the space between the bars
-    /// (#223, #232).
+    /// Scrolls until the element can be tapped where it is. Swipes only while the element does not exist yet, to find
+    /// it; once it exists, only `nudgeIntoTheClear`'s slow, held drags move it, as a swipe can fling it past the clear
+    /// space between the bars (#223, #232). Fails with the element's frame and the clear space when it still cannot be
+    /// reached.
     @MainActor private func reveal(_ element: XCUIElement) {
-        for i in 0..<12 {
-            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists,
-               isReachable(element) || nudgeIntoTheClear(element) { return }
-            app.swipeUp(velocity: .slow)
+        if !element.waitForExistence(timeout: 2) {
+            // Down first, then back up.
+            for _ in 0..<12 where !element.exists { app.swipeUp(velocity: .slow) }
+            for _ in 0..<16 where !element.exists { app.swipeDown(velocity: .slow) }
         }
-        for _ in 0..<16 {
-            if element.exists, isReachable(element) || nudgeIntoTheClear(element) { return }
-            app.swipeDown(velocity: .slow)
-        }
-        XCTAssertTrue(isReachable(element), "could not scroll to \(element)")
+        if element.exists, !isReachable(element) { nudgeIntoTheClear(element) }
+        XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
     }
 
-    /// Scrolls one list (the wide setup has two) until the element is on screen and reachable, the same way.
+    /// Scrolls one list (the wide setup has two) until the element can be tapped where it is, the same way.
     @MainActor private func reveal(_ element: XCUIElement, in list: XCUIElement) {
-        for i in 0..<12 {
-            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists,
-               isReachable(element) || nudgeIntoTheClear(element, in: list) { return }
-            list.swipeUp(velocity: .slow)
+        if !element.waitForExistence(timeout: 2) {
+            for _ in 0..<12 where !element.exists { list.swipeUp(velocity: .slow) }
         }
-        XCTAssertTrue(isReachable(element), "could not scroll to \(element)")
+        if element.exists, !isReachable(element) { nudgeIntoTheClear(element, in: list) }
+        XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
     }
 
-    /// Drags the column the element sits in (`list`, or else the one under it) by just the distance that puts an
-    /// element that exists into the clear, 24 pt from the navigation bar and from the bar at the bottom (the Start bar,
-    /// the Wissel bar, the tab bar where it floats over the element's column), then says whether it can be tapped
-    /// there. As SetupUITests' `nudgeIntoTheClear` (#229): the drag is slow and holds before it lets go, so the column
-    /// does not glide on (a swipe flings it a distance that varies with how the events arrive, #223). It starts in the
-    /// column's margin, beside the rows: a drag that starts on a row can count as a tap on it.
-    @MainActor private func nudgeIntoTheClear(_ element: XCUIElement, in list: XCUIElement? = nil) -> Bool {
-        let screen = window().frame
-        for _ in 0..<4 {
-            guard element.exists else { return false }
+    /// Where the element is, against the clear space, for a failure message.
+    @MainActor private func placeDescription(_ element: XCUIElement) -> String {
+        guard element.exists else { return "it does not exist" }
+        let space = clearSpace(for: element)
+        return "frame \(element.frame), clear space y \(space.top)...\(space.bottom), hittable \(element.isHittable)"
+    }
+
+    /// Drags the page in slow, held steps until an element that exists lies in the clear, 24 pt inside the clear space
+    /// (there the scroll edges no longer blur it, and a tap lands on it); one taller than that gets its top there. At
+    /// most 16 drags; it stops early when a drag no longer moves the element (the page is at its end) or none can
+    /// start.
+    /// As SetupUITests' `nudgeIntoTheClear` (#229): a swipe flings the page a distance that varies with how the events
+    /// arrive, and can carry a control past the clear space (#223).
+    @MainActor private func nudgeIntoTheClear(_ element: XCUIElement, in container: XCUIElement? = nil) {
+        for _ in 0..<16 {
+            guard element.exists else { return }
             let frame = element.frame
-            let navigationBar = app.navigationBars.firstMatch
-            let top = (navigationBar.exists ? navigationBar.frame.maxY : screen.minY) + 24
-            let bottom = clearSpaceBottom(for: element) - 24
-            let shift: CGFloat
-            if frame.minY < top {
-                shift = top - frame.minY + 16
-            } else if frame.maxY > bottom, frame.height < bottom - top {
-                shift = bottom - frame.maxY - 16
-            } else {
-                return isReachable(element)
+            let space = clearSpace(for: element)
+            let top = space.top + 24, bottom = space.bottom - 24
+            let room = max(0, (bottom - top - frame.height) / 2)
+            var shift: CGFloat = 0
+            if frame.height > bottom - top {
+                if frame.minY < top || frame.minY > bottom { shift = top + 8 - frame.minY }
+            } else if frame.minY < top {
+                shift = top - frame.minY + min(16, room)
+            } else if frame.maxY > bottom {
+                shift = bottom - frame.maxY - min(16, room)
             }
-            // At most a third of the window per drag, so the drag stays inside the column; the loop takes the rest.
-            let limit = screen.height / 3
-            let step = min(max(shift, -limit), limit)
-            let start = window().coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: dragX(for: element, in: list), dy: screen.midY - step / 2))
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
-                        thenHoldForDuration: 0.3)
+            guard abs(shift) >= 1, drag(by: shift, toReveal: element, in: container) else { return }
+            guard element.exists, abs(element.frame.minY - frame.minY) >= 1 else { return }
         }
-        return isReachable(element)
     }
 
-    /// The top of the highest bar that floats over the element's column at the bottom: the Start bar (unless the
-    /// element is Start or Ander plan), the Wissel bar (unless it is one of its own controls), the tab bar; or the
-    /// window's bottom.
-    @MainActor private func clearSpaceBottom(for element: XCUIElement) -> CGFloat {
-        let frame = element.frame
-        var bottom = clearBottom(for: element)
+    /// Drags the scroll container (`container`, or else the one the element sits in) by `distance`, up when negative:
+    /// at most a third of the screen and no more than fits between the bars, slowly, and holding before it lets go, so
+    /// it does not glide on. The drag starts in the container's own margin, on a point that no button, text field or
+    /// switch covers, so it cannot count as a tap (at the accessibility sizes a setup row's Aanwezig button runs the
+    /// row's whole width, #232). Fails, saying why, when there is no such point.
+    @discardableResult
+    @MainActor private func drag(by distance: CGFloat, toReveal element: XCUIElement,
+                                 in container: XCUIElement? = nil) -> Bool {
+        let snapshot: XCUIElementSnapshot
+        do { snapshot = try app.snapshot() } catch {
+            XCTFail("no snapshot of the screen to drag from, for \(element): \(error)")
+            return false
+        }
+        var containers: [CGRect] = [], controls: [CGRect] = []
+        collectFrames(snapshot, containers: &containers, controls: &controls)
+        let screen = app.frame
+        let x = element.exists ? element.frame.midX : screen.midX
+        let box = container.map { $0.frame }
+            ?? containers.filter { $0.minX <= x && x <= $0.maxX }.max { $0.width * $0.height < $1.width * $1.height }
+        let space = clearSpace(for: element)
+        guard let box else {
+            XCTFail("no scroll container under \(element): \(placeDescription(element))")
+            return false
+        }
+        let area = CGRect(x: max(box.minX, screen.minX), y: max(box.minY, space.top),
+                          width: min(box.maxX, screen.maxX) - max(box.minX, screen.minX),
+                          height: min(box.maxY, space.bottom) - max(box.minY, space.top))
+        let limit = min(screen.height / 3, area.height - 32)
+        guard area.width > 8, limit > 8 else {
+            XCTFail("no room to drag \(box) in, for \(element): \(placeDescription(element))")
+            return false
+        }
+        let step = min(max(distance, -limit), limit)
+        // The drag runs from `y` to `y + step`, both 16 pt inside the area; it starts where it has the most room.
+        let low = area.minY + 16 + max(0, -step), high = area.maxY - 16 - max(0, step)
+        let heights = Array(stride(from: low, through: high, by: 8))
+        for edge in [area.minX + 4, area.maxX - 4] {
+            for y in step > 0 ? heights : heights.reversed() {
+                let point = CGPoint(x: edge, y: y)
+                guard !controls.contains(where: { $0.contains(point) }) else { continue }
+                let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y))
+                start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: step)),
+                            withVelocity: .slow, thenHoldForDuration: 0.3)
+                return true
+            }
+        }
+        XCTFail("no point free of controls at the edges of \(area) to drag from, for \(element)")
+        return false
+    }
+
+    /// The frames of the scroll containers and of the controls a touch could start on, from one snapshot of the screen.
+    @MainActor private func collectFrames(_ snapshot: XCUIElementSnapshot, containers: inout [CGRect],
+                                          controls: inout [CGRect]) {
+        let controlTypes: [XCUIElement.ElementType] = [.button, .textField, .secureTextField, .switch, .toggle, .link,
+                                                       .menuButton, .popUpButton, .segmentedControl, .slider, .stepper]
+        if [.scrollView, .collectionView, .table].contains(snapshot.elementType) { containers.append(snapshot.frame) }
+        if controlTypes.contains(snapshot.elementType) { controls.append(snapshot.frame) }
+        for child in snapshot.children { collectFrames(child, containers: &containers, controls: &controls) }
+    }
+
+    /// The clear space for the element: from the navigation bar's bottom to the top of the highest bar that floats over
+    /// the element's column at the bottom: the Start bar (unless the element is Start or Ander plan), the Wissel bar
+    /// (unless it is one of its own controls), the tab bar; or the window's bottom.
+    @MainActor private func clearSpace(for element: XCUIElement) -> (top: CGFloat, bottom: CGFloat) {
+        let screen = window().frame
+        let exists = element.exists
+        let frame = exists ? element.frame : screen, identifier = exists ? element.identifier : ""
+        let navigationBar = app.navigationBars.firstMatch
+        let top = navigationBar.exists ? navigationBar.frame.maxY : screen.minY
+        var bottom = exists ? clearBottom(for: element) : screen.maxY
         let bars: [(bar: XCUIElement, own: Set<String>)] = [
             (app.descendants(matching: .any)["setup.actions"], ["setup.start", "setup.anotherPlan"]),
             (app.descendants(matching: .any)["live.actions"], ["live.undo", "live.wissel", "live.newMatch"]),
+            (app.tabBars.firstMatch, []),
         ]
-        for (bar, own) in bars where !own.contains(element.identifier) && bar.exists {
+        for (bar, own) in bars where !own.contains(identifier) && bar.exists {
             let barFrame = bar.frame
             if barFrame.minX < frame.maxX, barFrame.maxX > frame.minX { bottom = min(bottom, barFrame.minY) }
         }
-        return bottom
+        return (top, bottom)
     }
 
-    /// Where a drag starts: 8 pt into the column the element sits in (`list`, the wide setup's plan column, or the
-    /// setup list), in its margin beside the rows; elsewhere just left of the element.
-    @MainActor private func dragX(for element: XCUIElement, in list: XCUIElement?) -> CGFloat {
-        if let list, list.exists { return list.frame.minX + 8 }
-        let plan = planColumn(), setupList = app.collectionViews.firstMatch
-        if plan.exists, element.frame.midX >= plan.frame.minX { return plan.frame.minX + 8 }
-        if setupList.exists, element.frame.midX < setupList.frame.maxX { return setupList.frame.minX + 8 }
-        return max(8, element.frame.minX - 8)
-    }
     @MainActor private func tapReveal(_ element: XCUIElement) {
         reveal(element)
         element.tap()
