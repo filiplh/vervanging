@@ -479,7 +479,10 @@ final class LiveActionsUITests: XCTestCase {
                 // In the clear but still not reachable, as when something floats over it there: to the middle.
                 shift = (top + bottom) / 2 - frame.midY
             }
-            guard abs(shift) >= 1, drag(by: shift, toReveal: element, in: container) else { return }
+            // After a drag that did not move it, the next one starts from the container's other margin.
+            guard abs(shift) >= 1, drag(by: shift, toReveal: element, in: container, fromTrailing: misses == 1) else {
+                return
+            }
             settle(element)
             guard element.exists else { return }
             // A drag that did not move it: the page is at its end, or was still moving (the keyboard leaving, a bar
@@ -512,7 +515,7 @@ final class LiveActionsUITests: XCTestCase {
     /// row's whole width, #232). Fails, saying why, when there is no such point.
     @discardableResult
     @MainActor private func drag(by distance: CGFloat, toReveal element: XCUIElement,
-                                 in container: XCUIElement? = nil) -> Bool {
+                                 in container: XCUIElement? = nil, fromTrailing: Bool = false) -> Bool {
         let snapshot: XCUIElementSnapshot
         do { snapshot = try app.snapshot() } catch {
             XCTFail("no snapshot of the screen to drag from, for \(element): \(error)")
@@ -541,13 +544,14 @@ final class LiveActionsUITests: XCTestCase {
         // The drag runs from `y` to `y + step`, both 16 pt inside the area; it starts where it has the most room.
         let low = area.minY + 16 + max(0, -step), high = area.maxY - 16 - max(0, step)
         let heights = Array(stride(from: low, through: high, by: 8))
-        // In the container's margin beside its content (rows, text, controls), never closer than 4 pt to its edge: in
-        // landscape the content starts after the safe area, and a drag from the container's very edge there, beside the
-        // Dynamic Island, did not scroll the list (#232).
+        // In the container's margin beside its content (rows, text, controls), never closer than 4 pt to its edge; the
+        // leading margin first, the trailing one when `fromTrailing` (in landscape a drag from the leading margin, near
+        // the screen's side, did not scroll the wide setup list, #232).
         let inside = content.filter { $0.minX >= area.minX && $0.maxX <= area.maxX && $0.maxY > area.minY
             && $0.minY < area.maxY }
         let left = inside.map(\.minX).min() ?? area.minX + 12, right = inside.map(\.maxX).max() ?? area.maxX - 12
-        for edge in [max(area.minX + 4, left - 8), min(area.maxX - 4, right + 8)] {
+        let edges = [max(area.minX + 4, left - 8), min(area.maxX - 4, right + 8)]
+        for edge in fromTrailing ? edges.reversed() : edges {
             for y in step > 0 ? heights : heights.reversed() {
                 let point = CGPoint(x: edge, y: y)
                 guard !controls.contains(where: { $0.contains(point) }) else { continue }
