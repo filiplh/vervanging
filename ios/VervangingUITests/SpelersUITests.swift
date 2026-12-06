@@ -1,7 +1,8 @@
 import XCTest
 
-/// The Spelers screen (#100): add, edit (in a sheet, #149) and remove players, the web app's refusals and the 15-player limit, and the
-/// roster file that is written after every change and read again on launch.
+/// The Spelers screen (#100): add (in a sheet the toolbar + opens, #241), edit (in a sheet, #149) and remove players, the
+/// web app's refusals and the 15-player limit, and the roster file that is written after every change and read again on
+/// launch.
 ///
 /// Every test gives the app its own empty storage folder through `VERVANGING_STORAGE_DIR` (read by debug builds only),
 /// so the tests start from a known roster and can read and plant the JSON file the app uses.
@@ -34,11 +35,12 @@ final class SpelersUITests: XCTestCase {
         expectShown(app.staticTexts["0 van 15"])
 
         add("Lotte", "7")
+        expectValue(field("spelers.name"), "Voornaam", "the form is cleared after adding")
+        closeAddSheet()
 
         expectRow("7", containing: "Lotte")
         expectGone(app.staticTexts["spelers.empty"])
         expectShown(app.staticTexts["1 van 15"])
-        expectValue(field("spelers.name"), "Voornaam", "the form is cleared after adding")
 
         // Written at once, with a version field.
         let stored = try storedRoster()
@@ -53,6 +55,67 @@ final class SpelersUITests: XCTestCase {
         launch()
         expectRow("7", containing: "Lotte")
         expectShown(app.staticTexts["1 van 15"])
+    }
+
+    @MainActor
+    func testThreePlayersInARowWithoutClosingTheSheetThenKlaarClosesIt() throws {
+        launch()
+        expectGone(addSheet, "Spelers starts with the list, no add form")
+        expectGone(field("spelers.name"), "no add form on the list")
+        tap(addButton)
+        expectShown(addSheet, "the + opens the add sheet")
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) }, "the name field is ready")
+
+        for (name, number) in [("Lotte", "7"), ("Fien", "12"), ("Mila", "4")] {
+            replace(field("spelers.name"), with: name)
+            replace(field("spelers.number"), with: number)
+            tap(submitButton)
+            expectValue(field("spelers.name"), "Voornaam", "the name is cleared after adding \(name)")
+            expectValue(field("spelers.number"), "Rugnummer", "the number is cleared after adding \(name)")
+            XCTAssertTrue(
+                waitUntil { self.hasFocus(self.field("spelers.name")) }, "the focus is back on Voornaam after \(name)"
+            )
+            expectShown(addSheet, "the sheet stays open after adding \(name)")
+        }
+
+        tap(app.buttons["spelers.addSheet.done"])
+        expectGone(addSheet, "Klaar closes the add sheet")
+        expectGone(keyboard, "and the keyboard with it")
+        for (name, number) in [("Lotte", "7"), ("Fien", "12"), ("Mila", "4")] { expectRow(number, containing: name) }
+        expectShown(app.staticTexts["3 van 15"])
+        let players = try XCTUnwrap(try storedRoster()["players"] as? [[String: Any]])
+        XCTAssertEqual(players.count, 3, "each Toevoegen was saved at once")
+    }
+
+    @MainActor
+    func testAnEmptyRosterShowsTheEmptyStateWhoseButtonOpensTheSheet() throws {
+        launch()
+        let empty = app.staticTexts["spelers.empty"], open = app.buttons["spelers.emptyAdd"]
+        expectShown(empty)
+        XCTAssertEqual(empty.label, "Nog geen spelers. Voeg je spelers toe met voornaam en rugnummer.")
+        expectShown(open)
+        XCTAssertEqual(open.label, "Toevoegen")
+        XCTAssertGreaterThanOrEqual(open.frame.height, 44, "a 44 pt tap target")
+        // The sheet never opens by itself.
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        XCTAssertFalse(addSheet.exists, "the add sheet does not open by itself on an empty roster")
+        save("spelers-empty")
+
+        tap(open)
+        expectShown(addSheet, "the empty state's button opens the add sheet")
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) }, "the name field is ready")
+        save("spelers-add-sheet")
+        replace(field("spelers.name"), with: "Lotte")
+        replace(field("spelers.number"), with: "7")
+        tap(submitButton)
+        expectValue(field("spelers.name"), "Voornaam")
+        closeAddSheet()
+
+        expectRow("7", containing: "Lotte")
+        expectGone(empty, "the empty state leaves with the first player")
+        expectGone(open)
+        expectShown(app.staticTexts["spelers.season"], "the table starts at the top")
+        save("spelers-list")
     }
 
     @MainActor
@@ -90,7 +153,7 @@ final class SpelersUITests: XCTestCase {
         expectShown(cancelButton)
         expectValue(field("spelers.sheet.name"), "Lotte")
         expectValue(field("spelers.sheet.number"), "7")
-        expectValue(field("spelers.name"), "Voornaam", "the add form is not used for editing")
+        expectGone(field("spelers.name"), "the add sheet is not used for editing")
 
         replace(field("spelers.sheet.name"), with: "Fien")
         replace(field("spelers.sheet.number"), with: "8")
@@ -187,7 +250,7 @@ final class SpelersUITests: XCTestCase {
         let list = app.collectionViews.firstMatch
         for _ in 0..<8 where !inView(app.buttons["spelers.edit.25"]) { list.swipeUp() }
         XCTAssertTrue(inView(app.buttons["spelers.edit.25"]), "scrolled down to the last row")
-        XCTAssertFalse(inView(app.staticTexts["spelers.full"]), "the top of the list is scrolled away")
+        XCTAssertFalse(inView(app.buttons["spelers.edit.11"]), "the top of the list is scrolled away")
         // Let the scroll settle: the row's place no longer changes between two reads.
         var settled = CGFloat.nan
         _ = waitUntil {
@@ -215,7 +278,7 @@ final class SpelersUITests: XCTestCase {
         expectRow("99", containing: "Lotte")
         XCTAssertEqual(row("99").frame.minY, before, accuracy: 1, "the list is where it was after Bewaren")
         XCTAssertTrue(app.buttons["spelers.edit.99"].isHittable, "the edited row is in view without scrolling")
-        XCTAssertFalse(inView(app.staticTexts["spelers.full"]), "the list did not jump back to the top")
+        XCTAssertFalse(inView(app.buttons["spelers.edit.11"]), "the list did not jump back to the top")
     }
 
     @MainActor
@@ -271,48 +334,61 @@ final class SpelersUITests: XCTestCase {
     // MARK: - Hiding the keyboard (#145)
 
     @MainActor
-    func testKlaarAboveTheKeyboardHidesItFromTheNameAndTheNumberField() throws {
+    func testKlaarAboveTheKeyboardClosesTheAddSheetFromTheNameAndTheNumberField() throws {
         launch()
         let done = app.buttons["spelers.keyboardDone"]
 
-        tap(field("spelers.name"))
-        expectShown(keyboard)
+        tap(addButton)
+        expectShown(keyboard, "the sheet opens with the keyboard up for Voornaam")
         expectShown(done)
+        XCTAssertEqual(done.label, "Klaar")
         expectGone(app.buttons["spelers.keyboardSubmit"], "adding from the keyboard is offered on the number field")
         tap(done)
-        expectGone(keyboard, "Klaar hides the keyboard from the name field")
+        expectGone(keyboard, "Klaar takes the keyboard down from the name field")
+        expectGone(addSheet, "with the sheet: Klaar means done adding")
 
+        tap(addButton)
         tap(field("spelers.number"))
         expectShown(keyboard)
         expectShown(app.buttons["spelers.keyboardSubmit"])
         tap(done)
-        expectGone(keyboard, "Klaar hides the number pad, which has no return key")
+        expectGone(keyboard, "Klaar takes the number pad down, which has no return key")
+        expectGone(addSheet)
         expectShown(app.staticTexts["spelers.empty"], "nothing was added")
     }
 
+    /// Replaces #145's "dragging the list down hides the keyboard": the list has no text field any more, so no
+    /// keyboard can be up over it. The keyboard is the add sheet's, and it goes down with the sheet, however the
+    /// sheet is closed.
     @MainActor
-    func testScrollingTheListDownHidesTheKeyboard() throws {
+    func testTheKeyboardBelongsToTheAddSheetAndGoesDownWithIt() throws {
         try plant(players: (1...8).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
         launch()
-        tap(field("spelers.name"))
-        expectShown(keyboard)
+        expectShown(row("11"))
+        XCTAssertFalse(keyboard.exists, "the list opens with no keyboard")
+        XCTAssertEqual(app.textFields.count, 0, "the list has no text field to bring a keyboard up")
 
-        // A drag down through the list towards the keyboard (interactive dismissal).
-        let list = app.collectionViews.firstMatch
-        let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
-        let to = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0))
-        from.press(forDuration: 0.05, thenDragTo: to)
-        expectGone(keyboard, "dragging the list down hides the keyboard")
+        tap(addButton)
+        expectShown(keyboard, "the add sheet brings the keyboard up")
+        tap(app.buttons["spelers.addSheet.done"])
+        expectGone(addSheet)
+        expectGone(keyboard, "Klaar in the bar takes it down with the sheet")
+
+        tap(addButton)
+        expectShown(keyboard)
+        swipeDown(addSheet)
+        expectGone(addSheet, "swiping the sheet down closes it")
+        expectGone(keyboard, "and takes the keyboard down with it")
     }
 
     @MainActor
     func testAddingFromTheKeyboardKeepsQuickEntry() throws {
         launch()
+        openAddSheet()
         replace(field("spelers.name"), with: "Lotte")
         replace(field("spelers.number"), with: "7")
         tap(app.buttons["spelers.keyboardSubmit"])
 
-        expectRow("7", containing: "Lotte")
         expectValue(field("spelers.name"), "Voornaam", "the form is cleared after adding")
         XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) }, "the name field is ready for the next player")
         expectShown(keyboard, "the keyboard stays up for the next player")
@@ -324,6 +400,8 @@ final class SpelersUITests: XCTestCase {
         expectShown(add)
         XCTAssertEqual(add.label, "Toevoegen")
         tap(add)
+        expectValue(field("spelers.name"), "Voornaam", "the form is cleared after the second player")
+        closeAddSheet()
         expectRow("8", containing: "Fien")
         expectRow("7", containing: "Lotte")
     }
@@ -332,9 +410,10 @@ final class SpelersUITests: XCTestCase {
     func testToevoegenStillFocusesTheNameForTheNextPlayer() throws {
         launch()
         add("Lotte", "7")
-        expectRow("7", containing: "Lotte")
         XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) }, "quick entry: the name field is focused again")
         expectShown(keyboard)
+        closeAddSheet()
+        expectRow("7", containing: "Lotte")
     }
 
     // MARK: - Refusals, as the web app refuses them
@@ -356,20 +435,31 @@ final class SpelersUITests: XCTestCase {
         expectMessage("Rugnummer 7 is al van Lotte.")
         expectValue(field("spelers.name"), "Fien", "a refused entry stays in the form")
 
+        // The same number written another way (#214): 07 is 7 on the shirt.
+        replace(field("spelers.number"), with: "07")
+        tap(submitButton)
+        expectMessage("Rugnummer 07 is al van Lotte.")
+
         // No number.
         replace(field("spelers.number"), with: "")
         tap(submitButton)
         expectMessage("Vul een rugnummer van 0 tot 99 in.")
 
+        closeAddSheet()
         expectShown(app.staticTexts["1 van 15"])
+        expectGone(row("8"))
         let players = try XCTUnwrap(try storedRoster()["players"] as? [[String: Any]])
         XCTAssertEqual(players.count, 1, "nothing refused was saved")
+        expectGone(app.staticTexts["spelers.message"], "a refusal does not outlive the sheet")
 
         // A good entry clears the message.
+        add("Fien", "7")
+        expectMessage("Rugnummer 7 is al van Lotte.")
         replace(field("spelers.number"), with: "8")
         tap(submitButton)
-        expectShown(row("8"))
         expectGone(app.staticTexts["spelers.message"])
+        closeAddSheet()
+        expectShown(row("8"))
     }
 
     @MainActor
@@ -377,8 +467,7 @@ final class SpelersUITests: XCTestCase {
         // Autocorrect (and with it spellcheck) is off for the name, as in the web app (#61). With autocorrect on,
         // the space after "Teh" would let the keyboard replace it.
         launch()
-        add("Teh Lien", "3")
-        expectRow("3", containing: "Teh Lien")
+        addPlayer("Teh Lien", "3")
         let players = try XCTUnwrap(try storedRoster()["players"] as? [[String: Any]])
         XCTAssertEqual(players.first?["name"] as? String, "Teh Lien")
     }
@@ -392,22 +481,26 @@ final class SpelersUITests: XCTestCase {
         expectShown(app.staticTexts["14 van 15"])
 
         add("Lotte", "7")
-        expectShown(row("7"))
-        expectShown(app.staticTexts["15 van 15"])
 
-        // Full: the form gives way to the web app's message, so a 16th cannot be entered.
+        // Full: in the sheet, the form gives way to the web app's message, so a 16th cannot be entered.
         let full = app.staticTexts["spelers.full"]
         expectShown(full)
         XCTAssertEqual(
             full.label, "Maximaal 15 spelers. Verwijder eerst een speler om er een toe te voegen."
         )
         expectGone(field("spelers.name"))
-        expectGone(app.buttons["Toevoegen"])
+        expectGone(submitButton)
+        save("spelers-add-sheet-full")
+        closeAddSheet()
+        expectShown(row("7"))
+        expectShown(app.staticTexts["15 van 15"])
+        expectGone(app.buttons["Toevoegen"], "the + leaves while the roster is full")
 
         // Still full after a restart.
         app.terminate()
         launch()
-        expectShown(app.staticTexts["spelers.full"])
+        expectShown(app.staticTexts["15 van 15"])
+        expectGone(addButton)
         expectGone(field("spelers.name"))
 
         // Editing a player is still possible on a full roster, and the form stays away behind the sheet.
@@ -417,14 +510,17 @@ final class SpelersUITests: XCTestCase {
         tap(saveButton)
         expectGone(sheet)
         expectRow("7", containing: "Lotje")
-        expectShown(app.staticTexts["spelers.full"])
+        expectShown(app.staticTexts["15 van 15"])
+        expectGone(addButton)
         expectGone(field("spelers.name"))
 
         // Removing one makes room again.
         tapInRow(app.buttons["spelers.remove.7"])
         tap(app.alerts["#7 Lotje verwijderen?"].buttons["Verwijder"])
-        expectShown(field("spelers.name"))
+        expectShown(addButton)
         expectShown(app.staticTexts["14 van 15"])
+        openAddSheet()
+        expectShown(field("spelers.name"), "the sheet has its form back")
     }
 
     // MARK: - A missing or unreadable file
@@ -445,8 +541,7 @@ final class SpelersUITests: XCTestCase {
         expectShown(app.staticTexts["spelers.empty"])
         expectShown(app.staticTexts["0 van 15"])
 
-        add("Lotte", "7")
-        expectShown(row("7"))
+        addPlayer("Lotte", "7")
         XCTAssertEqual(try storedRoster()["version"] as? Int, 1)
     }
 
@@ -495,8 +590,7 @@ final class SpelersUITests: XCTestCase {
         expectGone(row("7"), "an id above the limit is damaged and dropped")
         expectGone(row("9"), "an id below the negative limit is damaged and dropped")
 
-        add("Mila", "4")
-        expectShown(row("4"))
+        addPlayer("Mila", "4")
         let stored = try storedRoster()
         let players = try XCTUnwrap(stored["players"] as? [[String: Any]])
         let mila = try XCTUnwrap(players.first { $0["name"] as? String == "Mila" })
@@ -515,8 +609,7 @@ final class SpelersUITests: XCTestCase {
         try JSONSerialization.data(withJSONObject: ["version": 1, "nextId": Int.max, "players": []])
             .write(to: rosterFile)
         launch()
-        add("Lotte", "7")
-        expectShown(row("7"))
+        addPlayer("Lotte", "7")
         var stored = try storedRoster()
         XCTAssertEqual((stored["players"] as? [[String: Any]])?.first?["id"] as? Int, 1)
         XCTAssertEqual(stored["nextId"] as? Int, 2)
@@ -547,35 +640,71 @@ final class SpelersUITests: XCTestCase {
 
         add("Lotte", "7")
         expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
+        closeAddSheet()
         expectShown(row("7"), "the change stays on screen, as on the web, with the message saying it was not stored")
+        // Closing the sheet does not take the only sign away that she was not stored (review of #248).
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
         XCTAssertEqual(try Data(contentsOf: blocked), Data("geen map".utf8), "nothing was written over the file")
+
+        // Opening and closing the sheet again keeps it too: a failed save is not a refusal of the sheet.
+        openAddSheet()
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
+        closeAddSheet()
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
 
         // A relaunch shows that nothing was stored.
         app.terminate()
         launch()
         expectShown(app.staticTexts["spelers.empty"])
+
+        // The warning stays until a save works: fail once more, then let the folder be made and add the next player.
+        add("Lotte", "7")
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
+        closeAddSheet()
+        expectMessage("Opslaan lukte niet: de telefoon weigert opslag.")
+        try FileManager.default.removeItem(at: blocked)
+        add("Fien", "12")
+        expectGone(app.staticTexts["spelers.message"], "a save that works clears the warning")
+        closeAddSheet()
+        expectRow("12", containing: "Fien")
+        expectGone(app.staticTexts["spelers.message"], "and it does not come back on the list")
+        let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: blocked.appendingPathComponent("roster.json")))
+        let players = try XCTUnwrap((stored as? [String: Any])?["players"] as? [[String: Any]])
+        XCTAssertEqual(players.compactMap { $0["name"] as? String }.sorted(), ["Fien", "Lotte"], "both are stored now")
     }
 
     // MARK: - The Wisselbord look (#177)
 
     @MainActor
-    func testToolbarPlusTakesTheCoachToTheFormWithTheNameReady() throws {
+    func testToolbarPlusOpensTheAddSheetWithTheNameReadyAndLeavesTheListWhereItWas() throws {
         // 14 players: a list taller than the screen, and still room for one more.
         try plant(players: (1...14).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
         launch()
         let list = app.collectionViews.firstMatch
         for _ in 0..<8 where !inView(app.buttons["spelers.edit.24"]) { list.swipeUp() }
         XCTAssertTrue(inView(app.buttons["spelers.edit.24"]), "scrolled down to the last row")
-        XCTAssertFalse(inView(field("spelers.name")), "the form is scrolled away")
+        var settled = CGFloat.nan
+        _ = waitUntil {
+            let now = self.row("24").frame.minY
+            defer { settled = now }
+            return now == settled
+        }
+        let before = row("24").frame.minY
 
         tap(addButton)
-        XCTAssertTrue(waitUntil { self.inView(self.field("spelers.name")) }, "the + scrolls back to the form")
+        expectShown(addSheet, "the + opens the add sheet from far down the list")
         XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) }, "the name field is ready")
+        tap(app.buttons["spelers.addSheet.done"])
+        expectGone(addSheet)
+        XCTAssertEqual(row("24").frame.minY, before, accuracy: 1, "the list is where it was under the sheet")
 
-        // The fifteenth fills the roster: the form is gone and so is the +.
+        // The fifteenth fills the roster: the + leaves.
         add("Lotte", "7")
         expectShown(app.staticTexts["spelers.full"])
-        expectGone(addButton, "the + leaves with the form while the roster is full")
+        closeAddSheet()
+        expectGone(addButton, "the + leaves while the roster is full")
+        // Number 7 is the first row now, back at the top.
+        for _ in 0..<8 where !inView(app.buttons["spelers.remove.7"]) { list.swipeDown() }
         tapInRow(app.buttons["spelers.remove.7"])
         tap(app.alerts["#7 Lotte verwijderen?"].buttons["Verwijder"])
         expectShown(addButton, "the + is back once there is room again")
@@ -625,6 +754,43 @@ final class SpelersUITests: XCTestCase {
         expectShown(app.alerts["#88 \(name) verwijderen?"])
     }
 
+    @MainActor
+    func testAtAccessibilityLTheEmptyStateAndTheAddSheetAreUsable() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        launch()
+        let empty = app.staticTexts["spelers.empty"], open = app.buttons["spelers.emptyAdd"]
+        expectShown(empty)
+        XCTAssertTrue(open.waitForExistence(timeout: Self.timeout) && open.isHittable, "the button is on screen")
+        XCTAssertLessThanOrEqual(empty.frame.maxX, app.frame.maxX, "the sentence is not pushed off the screen")
+        XCTAssertGreaterThanOrEqual(empty.frame.minX, app.frame.minX)
+        save("spelers-empty-axl")
+
+        tap(open)
+        expectShown(addSheet)
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) }, "the name field is ready")
+        save("spelers-add-sheet-axl")
+        replace(field("spelers.name"), with: "Marie-Charlotte Anne")
+        replace(field("spelers.number"), with: "88")
+        // The number pad is up: its Toevoegen adds, as the form's button does.
+        let add = app.buttons["spelers.keyboardSubmit"]
+        XCTAssertTrue(add.waitForExistence(timeout: Self.timeout) && add.isHittable, "Toevoegen is in reach")
+        tap(add)
+        expectValue(field("spelers.name"), "Voornaam")
+        // A refusal is readable in the sheet.
+        replace(field("spelers.name"), with: "Fien")
+        replace(field("spelers.number"), with: "88")
+        tap(add)
+        expectMessage("Rugnummer 88 is al van Marie-Charlotte Anne.")
+        let message = app.staticTexts["spelers.message"]
+        XCTAssertLessThanOrEqual(message.frame.maxX, app.frame.maxX, "the message fits the width")
+        save("spelers-add-sheet-message-axl")
+        let done = app.buttons["spelers.addSheet.done"]
+        XCTAssertTrue(done.isHittable, "Klaar is in reach")
+        tap(done)
+        expectGone(addSheet)
+        expectRow("88", containing: "Marie-Charlotte Anne")
+    }
+
     // MARK: - Helpers
 
     /// The toolbar + (#177).
@@ -647,18 +813,38 @@ final class SpelersUITests: XCTestCase {
         app.descendants(matching: .any)["spelers.player.\(number)"].firstMatch
     }
 
-    /// Adds a player and waits until she is listed and the form is empty again, so the next step starts from the
-    /// settled screen.
+    /// Adds a player through the add sheet (#241), waits until the form is empty again, closes the sheet with Klaar and
+    /// waits until she is listed, so the next step starts from the settled list.
     @MainActor private func addPlayer(_ name: String, _ number: String) {
         add(name, number)
-        expectRow(number, containing: name)
         expectValue(field("spelers.name"), "Voornaam", "the form is cleared after adding")
+        closeAddSheet()
+        expectRow(number, containing: name)
     }
 
+    /// Opens the add sheet with the toolbar + when it is not open yet, fills in the player and taps Toevoegen. The
+    /// sheet stays open, as after a Toevoegen.
     @MainActor private func add(_ name: String, _ number: String) {
+        openAddSheet()
         replace(field("spelers.name"), with: name)
         replace(field("spelers.number"), with: number)
         tap(submitButton)
+    }
+
+    /// The add sheet (#241), found by its title.
+    @MainActor private var addSheet: XCUIElement { app.navigationBars["Spelers toevoegen"] }
+
+    /// Opens the add sheet with the toolbar +, unless it is open already.
+    @MainActor private func openAddSheet(file: StaticString = #filePath, line: UInt = #line) {
+        guard !addSheet.exists else { return }
+        tap(addButton, file: file, line: line)
+        expectShown(addSheet, "the + opens the add sheet", file: file, line: line)
+    }
+
+    /// Closes the add sheet with Klaar in its bar, and waits until it is gone.
+    @MainActor private func closeAddSheet(file: StaticString = #filePath, line: UInt = #line) {
+        tap(app.buttons["spelers.addSheet.done"], file: file, line: line)
+        expectGone(addSheet, "Klaar closes the add sheet", file: file, line: line)
     }
 
     /// The form's Toevoegen / Bewaren button. Tapped by its identifier: while the number field is focused, the
@@ -682,10 +868,13 @@ final class SpelersUITests: XCTestCase {
         }
     }
 
-    /// Drags the sheet down by its title bar, as a coach closes it with a swipe.
-    @MainActor private func swipeSheetDown() {
-        XCTAssertTrue(sheet.waitForExistence(timeout: Self.timeout))
-        let from = sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    /// Drags the edit sheet down by its title bar, as a coach closes it with a swipe.
+    @MainActor private func swipeSheetDown() { swipeDown(sheet) }
+
+    /// Drags a sheet down by its title bar (`bar`), as a coach closes it with a swipe.
+    @MainActor private func swipeDown(_ bar: XCUIElement) {
+        XCTAssertTrue(bar.waitForExistence(timeout: Self.timeout))
+        let from = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let to = from.withOffset(CGVector(dx: 0, dy: app.frame.height))
         from.press(forDuration: 0.05, thenDragTo: to)
     }
@@ -698,15 +887,10 @@ final class SpelersUITests: XCTestCase {
         (element.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
     }
 
-    /// Taps a button in a player's row. After Toevoegen the keyboard stays up (quick entry), and on a shorter screen
-    /// such as the iPhone 17 Pro the keyboard toolbar covers the first rows, so a tap would land on the toolbar. Hide
-    /// the keyboard with Klaar first, as a coach would (#145).
+    /// Taps a button in a player's row. After Toevoegen the add sheet stays open (quick entry, #241) and covers the
+    /// rows, so close it with Klaar first, as a coach would.
     @MainActor private func tapInRow(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        let done = app.buttons["spelers.keyboardDone"]
-        if done.exists {
-            done.tap()
-            expectGone(keyboard, "Klaar hides the keyboard before a row is tapped", file: file, line: line)
-        }
+        if addSheet.exists { closeAddSheet(file: file, line: line) }
         tap(element, file: file, line: line)
     }
 
@@ -758,7 +942,7 @@ final class SpelersUITests: XCTestCase {
         XCTAssertEqual(element.value as? String, expected, message, file: file, line: line)
     }
 
-    /// Waits for the validation message (under the add form, or `id`) to read `expected`, then asserts it.
+    /// Waits for the validation message (in the add sheet, or `id`) to read `expected`, then asserts it.
     @MainActor private func expectMessage(
         _ expected: String, in id: String = "spelers.message", file: StaticString = #filePath, line: UInt = #line
     ) {
@@ -787,6 +971,20 @@ final class SpelersUITests: XCTestCase {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
         }
         if !text.isEmpty { field.typeText(text) }
+    }
+
+    /// Keeps a screenshot with the test result, and writes it to `VERVANGING_SHOTS` when that folder is set (for the
+    /// PR's screenshots), as the other UI test files do.
+    @MainActor private func save(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        guard let folder = ProcessInfo.processInfo.environment["VERVANGING_SHOTS"], !folder.isEmpty else { return }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try? shot.pngRepresentation.write(to: url.appendingPathComponent("\(name).png"))
     }
 
     @MainActor private func storedRoster() throws -> [String: Any] {

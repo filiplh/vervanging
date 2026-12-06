@@ -27,7 +27,7 @@ struct EditPlayerSheet: View {
             Form {
                 Section {
                     TextField("Voornaam", text: $name, prompt: Text("Voornaam").foregroundStyle(WisselColors.muted))
-                        // The same field settings as the add form (#61, #145).
+                        // The same field settings as the add sheet (#61, #145).
                         .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.words)
                         .textContentType(SpelersScreen.noAutoFill)
@@ -50,7 +50,7 @@ struct EditPlayerSheet: View {
                         .accessibilityIdentifier("spelers.sheet.number")
                 } footer: {
                     if !model.editMessage.isEmpty {
-                        // Ink on the page with a warning symbol, as under the add form (#177).
+                        // Ink on the page with a warning symbol, as in the add sheet (#177).
                         WarningText(text: model.editMessage, identifier: "spelers.sheet.message")
                     }
                 }

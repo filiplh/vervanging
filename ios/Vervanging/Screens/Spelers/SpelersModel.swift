@@ -2,8 +2,8 @@ import Foundation
 import Observation
 import VervangingCore
 
-/// The Spelers screen's state: the roster, the player being edited in the sheet (#149) with its own message, and the
-/// message under the add form, plus the season
+/// The Spelers screen's state: the roster, the player being edited in the sheet (#149) with its own message, the
+/// add sheet's refusal (#241) and the last failed save, plus the season
 /// totals from the team history (decision #26) and "Wis geschiedenis" (decision #10, #104). Every change is written to
 /// the store at once (plan decision #38). The totals are the engine's `seasonSummary`; the screen only formats them.
 ///
@@ -17,11 +17,16 @@ final class SpelersModel {
     static let maxNumber = 2
 
     private(set) var roster: Roster
-    /// The player open in the edit sheet (#149); nil while the sheet is closed. The add form never edits.
+    /// The player open in the edit sheet (#149); nil while the sheet is closed. The add sheet never edits.
     private(set) var editingId: Int?
-    /// The line under the add form: why an entry was refused, or that saving failed.
+    /// The add sheet's line (#241): why an entry was refused. It belongs to the sheet: the screen clears it when the
+    /// sheet opens and closes.
     var message = ""
-    /// The line inside the edit sheet: why the edited values were refused (the same messages as the add form).
+    /// That the last change could not be written: set by a failed save, cleared only by the next save that works. It
+    /// stays when the add sheet closes (review of #248): the player is on screen but not stored, and this line is the
+    /// only sign of it, so it shows at the top of the list until a save works.
+    private(set) var saveFailure = ""
+    /// The line inside the edit sheet: why the edited values were refused (the same messages as the add sheet).
     private(set) var editMessage = ""
     /// The team history the totals come from, read again each time the screen opens.
     private(set) var history: History
@@ -115,7 +120,7 @@ final class SpelersModel {
         return nil
     }
 
-    /// Adds the entry from the add form. True when it was accepted.
+    /// Adds the entry from the add sheet. True when it was accepted.
     @discardableResult
     func submit(name rawName: String, number rawNumber: String) -> Bool {
         let (name, number) = Self.trimmed(rawName, rawNumber)
@@ -174,9 +179,11 @@ final class SpelersModel {
 
     private func persist(_ next: Roster) {
         roster = next
-        if !store.save(roster) {
+        if store.save(roster) {
+            saveFailure = ""
+        } else {
             // ⚠ New copy: the web app says "de browser weigert opslag"; on the phone it is the phone that refuses.
-            message = String(localized: "Opslaan lukte niet: de telefoon weigert opslag.")
+            saveFailure = String(localized: "Opslaan lukte niet: de telefoon weigert opslag.")
         }
     }
 
