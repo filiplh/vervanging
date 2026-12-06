@@ -803,6 +803,7 @@ final class SpelersUITests: XCTestCase {
     @MainActor private func reveal(_ element: XCUIElement) {
         let list = app.collectionViews.firstMatch
         for _ in 0..<8 where !element.exists { list.swipeUp(velocity: .slow) }
+        settle(element)
         if element.exists, !isReachable(element) { nudgeIntoTheClear(element, in: list) }
         XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
     }
@@ -837,11 +838,12 @@ final class SpelersUITests: XCTestCase {
 
     /// Drags the page in slow, held steps until an element that exists lies in the clear, 24 pt inside the clear space
     /// (there the scroll edges no longer blur it, and a tap lands on it), and to the middle of it when it still cannot be
-    /// tapped there; one taller than the clear space gets its top there. At most 16 drags; it stops early when a drag no
-    /// longer moves the element (the page is at its end) or none can start. As SetupUITests' `nudgeIntoTheClear` (#229):
-    /// a swipe flings the page a distance that varies with how the events arrive, and can carry a control past the clear
-    /// space (#223).
+    /// tapped there; one taller than the clear space gets its top there. At most 16 drags; it stops early when two drags
+    /// in a row no longer move the element (the page is at its end) or none can start. As SetupUITests'
+    /// `nudgeIntoTheClear` (#229): a swipe flings the page a distance that varies with how the events arrive, and can
+    /// carry a control past the clear space (#223).
     @MainActor private func nudgeIntoTheClear(_ element: XCUIElement, in container: XCUIElement? = nil) {
+        var misses = 0
         for _ in 0..<16 {
             guard element.exists else { return }
             let frame = element.frame
@@ -860,7 +862,28 @@ final class SpelersUITests: XCTestCase {
                 shift = (top + bottom) / 2 - frame.midY
             }
             guard abs(shift) >= 1, drag(by: shift, toReveal: element, in: container) else { return }
-            guard element.exists, abs(element.frame.minY - frame.minY) >= 1 else { return }
+            settle(element)
+            guard element.exists else { return }
+            // A drag that did not move it: the page is at its end, or was still moving (the keyboard leaving, a bar
+            // coming back). Measured again, it gets one more try.
+            if abs(element.frame.minY - frame.minY) < 1 {
+                misses += 1
+                if misses == 2 { return }
+            } else {
+                misses = 0
+            }
+        }
+    }
+
+    /// Waits up to 2 s until the element's frame holds still between two reads 0.2 s apart: after the keyboard leaves
+    /// or a bar comes back, the page moves on for a moment, and a frame read then is already wrong (#232).
+    @MainActor private func settle(_ element: XCUIElement) {
+        var last = element.exists ? element.frame : .null
+        for _ in 0..<10 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            let now = element.exists ? element.frame : .null
+            if now == last { return }
+            last = now
         }
     }
 
