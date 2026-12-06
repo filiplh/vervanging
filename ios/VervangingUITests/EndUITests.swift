@@ -276,11 +276,11 @@ final class EndUITests: XCTestCase {
     }
 
     /// Drags the page in slow, held steps until an element that exists lies in the clear, 24 pt inside the clear space
-    /// (there the scroll edges no longer blur it, and a tap lands on it); one taller than that gets its top there. At
-    /// most 16 drags; it stops early when a drag no longer moves the element (the page is at its end) or none can
-    /// start.
-    /// As SetupUITests' `nudgeIntoTheClear` (#229): a swipe flings the page a distance that varies with how the events
-    /// arrive, and can carry a control past the clear space (#223).
+    /// (there the scroll edges no longer blur it, and a tap lands on it), and to the middle of it when it still cannot be
+    /// tapped there; one taller than the clear space gets its top there. At most 16 drags; it stops early when a drag no
+    /// longer moves the element (the page is at its end) or none can start. As SetupUITests' `nudgeIntoTheClear` (#229):
+    /// a swipe flings the page a distance that varies with how the events arrive, and can carry a control past the clear
+    /// space (#223).
     @MainActor private func nudgeIntoTheClear(_ element: XCUIElement, in container: XCUIElement? = nil) {
         for _ in 0..<16 {
             guard element.exists else { return }
@@ -295,6 +295,9 @@ final class EndUITests: XCTestCase {
                 shift = top - frame.minY + min(16, room)
             } else if frame.maxY > bottom {
                 shift = bottom - frame.maxY - min(16, room)
+            } else if !isReachable(element), abs(frame.midY - (top + bottom) / 2) > 8 {
+                // In the clear but still not reachable, as when something floats over it there: to the middle.
+                shift = (top + bottom) / 2 - frame.midY
             }
             guard abs(shift) >= 1, drag(by: shift, toReveal: element, in: container) else { return }
             guard element.exists, abs(element.frame.minY - frame.minY) >= 1 else { return }
