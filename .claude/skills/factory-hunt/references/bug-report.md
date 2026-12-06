@@ -57,7 +57,8 @@ search terms you used.>
 - <Any other observable criterion.>
 
 ## Owned paths
-<The files a fix is expected to touch, so the lead can schedule it next to other work.>
+<The files a fix is expected to touch, so the lead can schedule it next to other work, with the test files it needs
+([board.md › Owned paths](../../../../.factory/reference/board.md#owned-paths)).>
 ```
 
 Rules:

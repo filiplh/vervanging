@@ -216,7 +216,8 @@ Each finding is one issue in the ticket template, filled in as the `factory-tick
 - **The contract section:** by the `factory-tickets` skill's §4 table, as each check says. A dependency or security
   fix whose effect a user or client can see gets assertions; most get `none (refactor: <what stays the same>)` or
   `none (CI or tooling only: <what>)`. Work for a person: `none (work for a person: <what they decide>)`.
-- **Owned paths:** the files or folders the fix touches, narrow, as inline code, one per item.
+- **Owned paths:** the files or folders the fix touches, narrow, as inline code, one per item, with the test files it
+  needs ([board.md › Owned paths](../../../.factory/reference/board.md#owned-paths)).
 - **"Plan:" line:** `Plan: none (maintenance lane, <check>)`, as plain text.
 - **Evidence:** under the what and why: each `file:line` with a one- or two-line quote, the run ids and attempts of
   a flaky test, the advisory id and severity. Write no inline code between the owned paths and the next heading, nor

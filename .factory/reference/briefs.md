@@ -25,7 +25,7 @@ You are the <role> on <project.name> (GitHub repo <project.repo>). This checkout
 1. Read AGENTS.md, then .factory/roles/<role>.md, then follow the factory-implement skill step by step.
 2. Your issue: #<N> "<title>". Read it with: gh issue view <N> --comments
 3. Branch: <type>/<N>-<slug> from origin/<default>.
-4. Owned paths: <from the issue>. Don't edit outside them, except entries in the (append-only) registries listed.
+4. Owned paths: <from the issue, its test files included>. Don't edit outside them, except entries in the (append-only) registries listed.
 5. Tests that guard shared surfaces this change touches: <from the rules file or the review checklist, or "none">.
 6. Machine: run verify with FACTORY_TEST_WORKERS=<limits.test_workers>, plus only the tests you add or change.
    Never run a heavy check in full, a load test or a performance experiment: the gate runs those. Run the tests you

@@ -141,7 +141,8 @@ Each finding is one issue in the ticket template, filled in as the `factory-tick
 - **The contract section:** by the `factory-tickets` skill's §4 table. Most drift fixes change nothing a user or
   client sees: `none (refactor: <what stays the same>)`. A fix that changes what the app does or prints gets
   assertions. Work for a person: `none (work for a person: <what they decide>)`.
-- **Owned paths:** the files or folders the fix touches, narrow, as inline code, one per item.
+- **Owned paths:** the files or folders the fix touches, narrow, as inline code, one per item, with the test files it
+  needs ([board.md › Owned paths](../../.factory/reference/board.md#owned-paths)).
 - **"Plan:" line:** plain text, the ADR's file and number or the plan's path and decision row
   (`Plan: <ADR folder>/<NNN>-<slug>.md, ADR-<NNN>`).
 - **Evidence:** under the what and why, each `file:line` with a one- or two-line quote. Write no inline code between

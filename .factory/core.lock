@@ -2,10 +2,10 @@
 # from and general lessons go), and the sha256 of every core file as the core ships it. Written by
 # factory-init and factory-update; never edit it by hand. factory doctor compares the files with it, so a hand
 # edit to a core file shows up.
-version: 0.72.2
+version: 0.74.3
 upstream: filiplh/vegvisir-factory
-28000a4a6b1e3f10194f8fa2df17ec12bba6ffae3998c6ee67994d86fc13b75f  .claude/agents/factory-architect.md
-b3e56ea9adeabbb1f62b9f4dafce3125c4c0fd30599b00c1352b51ec098fae80  .claude/agents/factory-reviewer.md
+25b53b32777410a37a245c21783232e15a171a427cb22a2da02cfa49c30a224a  .claude/agents/factory-architect.md
+ba71865623553694573562b6d8bc9bd6b9aed8a799198d6a923e207c5158daa0  .claude/agents/factory-reviewer.md
 8be62e9d75f915e76d57bb77a7e08691ce4931444bb7aea48912414b78b3d1d4  .claude/agents/factory-validator.md
 f0d3dbab6a453916ed97283714461a901217f0f2658a4cd2bcaa329bb061b351  .claude/skills/factory-compound/SKILL.md
 8ae82a7acd25d67b651fbbacffa98c09ecaa7de8ce667913aaad01a6020af230  .claude/skills/factory-compound/SOURCES.md
@@ -22,18 +22,18 @@ f2562910032a44c1b21dab49710f2619df0c22096e39029c2b472814f251b074  .claude/skills
 39eb993bea964bde1c7696ab95455c5653f7a1e031a97e390ab8a4ad97660af7  .claude/skills/factory-hunt/SKILL.md
 ab6737c3a40a46689434d096d0199b4746783ed987a2d46811fcc27e664a3d12  .claude/skills/factory-hunt/SOURCES.md
 551f2f4bb9587e5e07dc2de5a581d30fc6111610b1c4ecc078b712bdff6bd117  .claude/skills/factory-hunt/references/areas.md
-b01828aaf01bc854627d932bc74eb27df890357ceb53569e5eaf5bf4633963ed  .claude/skills/factory-hunt/references/bug-report.md
+a74692755c30e903e37f8431d53d0597480ae62bbdec50c64bf54d1307f39097  .claude/skills/factory-hunt/references/bug-report.md
 34785e2db9be521ed4b463cf662b40176f9d139c1bdfe2b066bf3e74b327d2cd  .claude/skills/factory-hunt/references/process-tester.md
-695a83e7da19ea60238defe5e468e5e5d733798ec84004aa8a69a413f8bf3531  .claude/skills/factory-implement/SKILL.md
+08073d0c687571668b3d99965e5f97fcb83d0629ca9dd9e257f547b98d2be128  .claude/skills/factory-implement/SKILL.md
 d02ca3391c10ad032e4be732c4dab5e62680c60d11d1dcd30e2e9a50246e5e71  .claude/skills/factory-implement/references/pr-body.md
 b389225dc05df768d8647aaef75e1c8be8702ee689b7df88ae336093953f99c3  .claude/skills/factory-implement/references/report.md
-ad85958e401d5ccc076474cb3c44f8079b6594499fa0117dfe56f29dbcc37ae1  .claude/skills/factory-init/SKILL.md
+c184e8a63c71a4dacba2284d375ec48be6f674b1f69ac6f4ef706e241f16a535  .claude/skills/factory-init/SKILL.md
 8dfbe0040c90d43fba13f6d5b371f6c9f7588e8a96fc5a6f3f596c4e41a890b1  .claude/skills/factory-init/references/brownfield.md
 976e59d10bc65ca0c334063a2bb6657dfc3e1cbc2e7fd3e261d7b48c8e2f614d  .claude/skills/factory-init/references/detect.md
 1b776462c69ea7fa1827c7648dff4dba4a02112245765b697a909ab367900631  .claude/skills/factory-init/references/pr-body.md
-5730f5ef1d07ab7983311ac0dfebe271f5579e01881f70ca50732a7b644a9272  .claude/skills/factory-init/references/questions.md
-e5276af10af5dfe64fe975b4f2779420c3b7cd9a0d15c1605294bb1e368d9a65  .claude/skills/factory-init/references/values.md
-001cc0619311e87d53eaa55d7b79c54ebd9049339ec252c290c51244e9d6fb70  .claude/skills/factory-lead/SKILL.md
+8fed651f8aaa4247b5a702c4739b14d45bf7055b87a4e3a21926735abe636d4b  .claude/skills/factory-init/references/questions.md
+88ab0b04151c1b2542f8524fd48a3dde847847dfce85f9e60496627f1b05e954  .claude/skills/factory-init/references/values.md
+2bcff013d21b2d0f078798cd2aeacfe960cb9c972373db6328cf9202b57b726b  .claude/skills/factory-lead/SKILL.md
 bf94d06f8b749a4460d37ed4ea6cce5caddd6bc9db07ab1266a052273a48f954  .claude/skills/factory-lead/references/acceptance-demo.md
 c9a02cbb3571c73722120bdf73146d7d030c266d94c09fb6f12f5bbb5a670a0e  .claude/skills/factory-lead/references/handoff-and-status.md
 6030aa940cbbf7551d22b6a1ffbd0e3af29b2098a414cc975e70a7543042470a  .claude/skills/factory-lead/references/idle-hunters.md
@@ -43,7 +43,7 @@ d6043454e4e220bd75aef4fcd9b116aa63820fefc29fd2abd60824a5ebcc86b9  .claude/skills
 19ac57beeb850402b93ec13f0af6a54947a57a742f08419c0adb36c6931e674b  .claude/skills/factory-lead/references/shifts.md
 20af81605dc4b64cb7704e103a3c870c1a056f219c41a07817f16bb08f939cbe  .claude/skills/factory-lead/references/slots.md
 6b7add349519c0f911f44b59e69fac8ad3da1d374717245210024fe8011d3623  .claude/skills/factory-lead/references/validator.md
-94706889752e0db0f0a7be7ee6071d4e29f8e51f2ac159b9a6ca8e3f42bc6ebf  .claude/skills/factory-maintain/SKILL.md
+975520e0df66d1dcf204b534a627973acdfc0bfe4a7f7f3f16d0e8e59f145e98  .claude/skills/factory-maintain/SKILL.md
 0563a0757a6991e8a066f4242152aa854ecbf7db2fa84e49cde85768d75f094c  .claude/skills/factory-plan/SKILL.md
 7b698b795515d607f08db19d23ed06bb70578d7df28f28a6935e59ce74b92738  .claude/skills/factory-plan/references/adr-template.md
 5c34c135dd36408139af5d6f5ac9dd459682995b58290e05349c6536f1bcf615  .claude/skills/factory-plan/references/glossary.md
@@ -51,15 +51,15 @@ d6043454e4e220bd75aef4fcd9b116aa63820fefc29fd2abd60824a5ebcc86b9  .claude/skills
 4c25ec8dfdb791fe2e9475ef39b764f0ddaec2210954d65ebdb49207cff55df3  .claude/skills/factory-solo/SKILL.md
 bd8b8eb049938f626322b43e30d0739d624d83ee54e2b24d5394530270ef6c4b  .claude/skills/factory-solo/references/fix-round-limits.md
 997917cf7cd3d17653e96312ec0338d46cf9f2312e2d8b3c5dfce6ad294526a4  .claude/skills/factory-solo/references/paused-reports.md
-68cca321bf40b44a721a7ef28853451ef5db0efa0862054073eb29f0dd8a0765  .claude/skills/factory-tickets/SKILL.md
+9d30e306b1e8f08af41f1c7899e33b904646ac2a7079ed1d816051afe3230c0a  .claude/skills/factory-tickets/SKILL.md
 ebff7856d8878732510de34ec52104a2ae0e56d3d060d54a8be0879edaa655c3  .claude/skills/factory-tickets/references/create.md
 6344e75a9ad71a150cd7094ce58dff857dbb0599a65f06bf634952de207055aa  .claude/skills/factory-update/SKILL.md
 7debb0c21c2e0076d2dd2263f518500112e5fea3fab20f66bf4404c9fe5805d1  .claude/skills/factory-update/references/pr-body.md
 7ecfd58b17188df7f6385e9e8bf3c5a04b893b2382f59528a7ba74e5144d72ac  .factory/bin/factory
 97a5e2d9f993132446d55298ab49a70e9ce5b96672c31f67a565685148a494e7  .factory/bin/factory-doctor
-8a1e090b92fb1482466ff02d0f43ab935e1610403560f7d188e677e205f38e7e  .factory/bin/factory-doctor.py
+d15c2b886ec2b9c9c5385254d2489bc230a128d19a0470849f063b37e2f6b628  .factory/bin/factory-doctor.py
 beb671ae112a5864fdcd89cf94f0ed20c3303eb023d78378cdbfd6ed7b54ef75  .factory/bin/factory-gc
-96fb34e5c963f76b025f7ca35303c0fa59b1c194421edc927f85da3b31da7148  .factory/bin/factory-install
+d9fc3a2c0c87db1f291279c3ccffc7b4fb5e6efdddca54af5120c90d26279d89  .factory/bin/factory-install
 0fbcbf2d405995d82eee0f58e8d7c5fdaaeb2abee02c45d7214fb22737535b56  .factory/bin/factory-metrics
 b7b0aaa3955aea54cf5cdef708f99bbda471098d8377502f6ee6a98a57bde659  .factory/bin/factory-metrics.py
 5e3260b517c5c8e5de0fa2c680668b222f3649c28eec39ec9f04e016b38ba230  .factory/bin/factory-pause
@@ -72,9 +72,9 @@ e9a225a93a169d97f054a057df4d041fbba548cbac9e22415be014b2d59fff77  .factory/bin/f
 bea67bc7af97332163660a9ded5907343c16ff8c5f429422ce320afa177fd96e  .factory/bin/factory-update
 63b4bcdc86509c89dfb024c106475ab5762039deea4d55b08a0768573730363b  .factory/bin/factory-usage
 04cfe944a9a24e7d0cd18339a2386adf3dfba4daba4a1f40d091ea0e15d9769b  .factory/bin/factory-usage.py
-cdc608d102c5fe8a4ca191d73d1a2f70de6ee3ef81305b35e83fd8885a529ce1  .factory/bin/factory.py
+1acda8d73748d886997f6431c7a59af1aa3943f0abbca6a6655fba2426752d8c  .factory/bin/factory.py
 02ea0e3979060a46c531ec0d2371e3c6bce053941aa583a40a1402ec48a3c267  .factory/bin/worktree-setup.sh
-f65e6ee468c4433a00f3a82537051dcd5f78718ca00afbfe7888b3567a70878f  .factory/defaults.yaml
+e2128983731b22d3bdf628ba04a768c971b3031b62d866f84fa3e3f354a72909  .factory/defaults.yaml
 c97f55e1fa2fcfa44a28a53a232f433e8be2a3e694da08041cbb13b457710f8d  .factory/hooks/README.md
 a962880e1ed57b9144bd3dc199e84fbad1d7b285fda308e97ce4dc8ffb5fce4a  .factory/hooks/factory-hook
 46f8c8bfd29dde3c70899cd95d5d396e4267bd69905f9583091561adae0ebb1c  .factory/recipes/cloudflare-workers/README.md
@@ -90,8 +90,8 @@ d2df50e23d4b6a7b45c78ace73ce1f660f2e455172f1928a3bb18d84bdd58b91  .factory/recip
 ecab9b0aed810d7d057b28959c7dc86cd66defb90fbce461a8d2cf2817b696fc  .factory/recipes/cloudflare-workers/templates/production.yml
 c75c9816727f8f8b124193e6db2d56ef42109979a732f770814dbc1a06e86081  .factory/recipes/cloudflare-workers/templates/rollback.yml
 d92e895b953d9d606f6a71dcbba0904385b5fd57352b78fab5a72d283773b6c8  .factory/reference/SOURCES.md
-4cfcbf615fbc474a84fef839116064293f78131e24c01388c60aa8f5751bee55  .factory/reference/board.md
-5fc5bf8096afd8db0aa4462a2b89c608c1ce97288fcf6f137e31e92c478d7a19  .factory/reference/briefs.md
+908731192722178f6116c5c10ce46919d6a5e23314cce63e981bc4206d255f03  .factory/reference/board.md
+499338f2e85fede05b5cade822ddf92b55e6834b3ac674e87636da2a664d3bd1  .factory/reference/briefs.md
 50cd066e73abd9af8178a1f25949e98ad3ccca24f0fd8f243a4f49fc90be0624  .factory/reference/deploy-contract.md
 91e12e2e31517b262b42ca1666e01500632feb853d37de8ca7e0768f0d3ec5e7  .factory/reference/docs-only-review.md
 0fa9b5c5fa56063a700cb31b951e7bd7340f8a7b7ba633a15c5887ad774e7d75  .factory/reference/github-access.md

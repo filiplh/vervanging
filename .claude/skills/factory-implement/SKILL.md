@@ -121,6 +121,9 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   - code that reads back state the application stored earlier (rows, records, state files) decodes every field
     totally along the whole read path and fails closed per record, as the reviewer's stored-state rule says (same
     link), with tests that seed each wrong type and an oversized value into each field.
+  - a test or check that can accept an output other than the expected one follows the reviewer's rule for tests that
+    accept differences (same link): before you push it, plant one wrong output per acceptance mechanism, see the test
+    turn red, and put the table (mechanism, planted output, result) under Checks in your report.
 - **Spikes.** Throwaway code stays out of production paths; the findings (question, what you tried, numbers,
   recommendation) go where `AGENTS.md` says spike write-ups live, or in the PR body if it names no place. A spike's PR
   merges the write-up, not production code.
