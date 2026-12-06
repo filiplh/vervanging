@@ -547,12 +547,22 @@ final class WideLayoutUITests: XCTestCase {
     @MainActor private func bringIntoClearView(_ element: XCUIElement, in list: XCUIElement, above limit: CGFloat) {
         XCTAssertTrue(element.waitForExistence(timeout: 5), "\(element) exists")
         let top = app.navigationBars["Match"].frame.maxY
+        var misses = 0
         for _ in 0..<30 {
+            let exists = element.exists
             let frame = element.frame
-            if element.exists, frame.minY >= top, frame.maxY <= limit { return }
-            let up = !element.exists || frame.maxY > limit
+            if exists, frame.minY >= top, frame.maxY <= limit { return }
+            let up = !exists || frame.maxY > limit
             // From a checked empty point of the list's margin, not its middle, where a row's control lies (#232).
             guard drag(by: up ? -100 : 100, toReveal: element, in: list) else { break }
+            settle(element)
+            // Two drags in a row that do not move it: the list is stuck, so fail now rather than drag on (#232).
+            if exists, element.exists, abs(element.frame.minY - frame.minY) < 1 {
+                misses += 1
+                if misses == 2 { break }
+            } else {
+                misses = 0
+            }
         }
         save("clear-view-failed")
         XCTFail("could not bring \(element) into clear view: \(element.frame), top \(top), limit \(limit)")
