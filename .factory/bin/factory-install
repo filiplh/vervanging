@@ -4,6 +4,7 @@
 #
 #   factory-install apply  --source DIR --target DIR --values DIR [--report FILE] [--proposals DIR] [--dry-run]
 #                          [--source-stamp FILE] [--update-from VERSION [--keep PATH]... [--discard PATH]...]
+#                          [--rerender]
 #   factory-install labels --source DIR --repo OWNER/NAME --values DIR [--keep-existing [--use-factory NAME]...] [--dry-run]
 #   factory-install status-issue --repo OWNER/NAME [--adopt N] [--not-status N[,N...]] [--dry-run]
 #   factory-install pin    OWNER/REPO TAG
@@ -40,6 +41,12 @@
 #               core's version is proposed and reported as differs), --discard PATH writes the core's file there (a
 #               symlink is removed, never what it points to). An undecided edit stops the run before anything is
 #               written. Every write and removal goes through the same checks and fs_tool queue as a fresh install.
+#               --rerender renders the factory CI workflows again within the installed core version (the source's
+#               version must be the lock's), for answers that changed since the install (a stack's first commands,
+#               its toolchain or its test services): a workflow that is still exactly the lock's copy is replaced by
+#               the new render, and the lock records the new hash. A workflow edited by hand (another hash than the
+#               lock's, or a symlink) is never replaced: it stays differs, for a person. Every other file is
+#               written as in any re-run (project files only when missing, core files only when missing).
 # labels        Creates the label set from the core's labels.yaml and updates labels whose colour or description
 #               differ (--keep-existing: leaves them as they are and reports them; --use-factory NAME then updates
 #               that one label all the same). Each updated or kept line gives the old and the factory's colour and
@@ -99,7 +106,7 @@ newline='
 '
 
 die() { printf '%s\n' "$prog: $*" >&2; exit 1; }
-usage() { sed -n '5,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 hash_file() {
   if command -v sha256sum > /dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1
@@ -110,7 +117,7 @@ hash_file() {
 [ $# -gt 0 ] || usage
 cmd=$1; shift
 SOURCE='' TARGET='' VALUES='' REPORT='' REPO='' DRY=0 PROPOSALS='' PROPOSE_WRITE=1 KEEP_LABELS=0 USE_FACTORY='' ADOPT='' NOT_STATUS=''
-UPDATE_FROM='' DECISIONS='' SOURCE_STAMP='' SOURCE_VERSION='' SOURCE_DIGEST='' TAG='' PROJECTS=''
+UPDATE_FROM='' DECISIONS='' SOURCE_STAMP='' SOURCE_VERSION='' SOURCE_DIGEST='' TAG='' PROJECTS='' RERENDER=0
 case $cmd in
   pin)
     [ $# -eq 2 ] || usage ;;
@@ -154,14 +161,15 @@ case $cmd in
           case $2 in '' | *"$newline"* | *"	"*) die "unsupported path: $2" ;; esac
           DECISIONS="$DECISIONS${1#--}	$2$newline"; shift ;;
         --dry-run) DRY=1 ;;
+        --rerender) RERENDER=1 ;;
         *) printf '%s\n' "$prog: unknown option $1" >&2; usage ;;
       esac
       shift
     done ;;
-  -h | --help) sed -n '2,92p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,99p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) printf '%s\n' "$prog: unknown command $cmd" >&2; usage ;;
 esac
-[ "$cmd" = apply ] || [ -z "$UPDATE_FROM$DECISIONS$SOURCE_STAMP" ] || usage
+[ "$cmd" = apply ] || { [ -z "$UPDATE_FROM$DECISIONS$SOURCE_STAMP" ] && [ "$RERENDER" = 0 ]; } || usage
 [ -z "$USE_FACTORY" ] || { [ "$cmd" = labels ] && [ "$KEEP_LABELS" = 1 ]; } || usage
 
 abs_dir() { (cd -P "$1" 2> /dev/null && pwd -P) || die "not a folder: $1"; }
@@ -1126,6 +1134,102 @@ print("nightly %d" % bool(nightly))
 PY
 }
 
+# services_block OUT: the SERVICES answer (factory.yaml's ci.services as one line of JSON, values.md › CI) as the
+# SERVICES.block the verify job and the nightly job take: `services:` with each container, then the job `env:` its
+# job_env entries give. The answer is checked by the validator factory doctor uses for ci.services (factory-doctor.py
+# in the source's core/bin): a pinned image, no line break, no `${{`, nothing that looks like a credential, a
+# variable named for a credential only switching it off. Anything it refuses stops the run before anything is written.
+# The installer writes every key and quotes every value itself, so no other key (credentials, volumes, options) can
+# reach the workflow. An absent answer, `{}` or `null` writes an empty OUT: the workflows render as without services.
+# What passes is written as it is: the validator refuses every character the workflow could not carry unchanged (a
+# NUL a shell would drop, a control character, a line separator), the block goes from this file to the renderer as a
+# file (never through a shell variable), and services_landed checks each rendered workflow holds it byte for byte.
+services_block() {
+  python3 -I -B - "$SOURCE/core/bin/factory-doctor.py" "$VALUES" "$1" <<'PY'
+import importlib.util, json, os, sys
+
+reader, vals, out = sys.argv[1:]
+
+
+def fail(msg):
+    print("factory-install: values: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def no_dupes(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("a key appears twice")
+    return dict(pairs)
+
+
+if os.path.lexists(os.path.join(vals, "SERVICES.block")):
+    fail("SERVICES.block is written by the installer from SERVICES (ci.services as JSON), never given")
+path = os.path.join(vals, "SERVICES")
+services = {}
+if os.path.isfile(path):
+    with open(path, encoding="utf-8") as f:
+        raw = f.read().rstrip("\n")
+    try:
+        services = json.loads(raw, object_pairs_hook=no_dupes) if raw.strip() else {}
+    except ValueError as e:
+        fail("SERVICES is not valid JSON (%s)" % e)
+    if services is None:
+        services = {}
+try:
+    spec = importlib.util.spec_from_file_location("factory_doctor", reader)
+    doctor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(doctor)
+except BaseException:  # noqa: B036
+    fail("SERVICES cannot be checked: the source's core/bin/factory-doctor.py could not be loaded")
+errs = doctor.services_errors(services, "SERVICES")
+if errs:
+    fail("; ".join(errs))
+
+
+def q(v):
+    if isinstance(v, bool):
+        v = "true" if v else "false"
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+lines, job_env = [], []
+if services:
+    lines.append("# ci.services in factory.yaml, rendered by factory-install: change factory.yaml, never this block")
+    lines.append("services:")
+    for name, svc in services.items():
+        lines += ["  %s:" % name, "    image: %s" % q(svc["image"])]
+        if svc.get("env"):
+            lines.append("    env:")
+            lines += ["      %s: %s" % (k, q(v)) for k, v in svc["env"].items()]
+        if svc.get("ports"):
+            lines.append("    ports:")
+            lines += ["      - %s" % q(p) for p in svc["ports"]]
+        if svc.get("health"):
+            lines.append("    options: %s" % q('--health-cmd "%s" --health-interval 5s --health-timeout 5s '
+                                             '--health-retries 12' % svc["health"]))
+        job_env += ["  %s: %s" % (k, q(v)) for k, v in (svc.get("job_env") or {}).items()]
+    if job_env:
+        lines += ["env:"] + job_env
+if any(doctor.UNCARRIED.search(line) for line in lines):
+    fail("SERVICES: the block holds a character the workflow cannot carry unchanged")
+with open(out, "w", encoding="utf-8", newline="\n") as f:
+    f.write("".join(line + "\n" for line in lines))
+PY
+}
+
+# services_landed BLOCK RENDERED: the rendered workflow holds every line of BLOCK, indented by the job's four spaces,
+# in order and next to each other, byte for byte; otherwise the run stops before anything is written. An empty BLOCK
+# passes.
+services_landed() {
+  python3 -I -B - "$1" "$2" <<'PY' || die "$(basename "$2"): the rendered workflow does not hold the services block byte for byte; nothing was written"
+import sys
+block, rendered = (open(p, "rb").read() for p in sys.argv[1:])
+want = b"".join(b"    " + line + b"\n" for line in block.split(b"\n")[:-1])
+sys.exit(0 if not want or want in rendered else 1)
+PY
+}
+
 # --- brownfield: a repo that already has rules, CI or agent setup -------------------------------------------------------
 # These functions only read the target, write through put_file, or write proposals outside the target; factory-update
 # can call them too.
@@ -1474,9 +1578,27 @@ ci_file() {
   if [ "$CI_WORKFLOWS" = propose ] && [ ! -e "$TARGET/$2" ] && [ ! -L "$TARGET/$2" ]; then
     safe_dest "$2" final
     propose "$2" "$1" "the factory's CI, rendered and pin-checked, not installed: $CI_WHY"
+  elif [ "$RERENDER" = 1 ] && rerender_file "$1" "$2"; then
+    :
   else
     install_file "$1" "$2" core
   fi
+}
+
+# rerender_file SRC REL (--rerender): REL is replaced by its new render SRC when it is a regular file whose sha256 is
+# exactly the one .factory/core.lock records for REL, so no hand edit is ever lost; the manifest, and so the new lock,
+# takes SRC's hash. Fails (and install_file decides as usual) when REL is missing, a symlink, already the render, not
+# in the lock, or edited.
+rerender_file() {
+  _rr_dst=$TARGET/$2
+  [ -f "$_rr_dst" ] && [ ! -L "$_rr_dst" ] || return 1
+  ! cmp -s "$1" "$_rr_dst" || return 1
+  _rr_h=$(_P=$2 awk '$1 ~ /^[0-9a-f]+$/ && length($1) == 64 && substr($0, 65, 2) == "  " && substr($0, 67) == ENVIRON["_P"] { print $1; exit }' "$TARGET/.factory/core.lock")
+  [ -n "$_rr_h" ] && [ "$(hash_file "$_rr_dst")" = "$_rr_h" ] || return 1
+  safe_dest "$2" final
+  printf '%s  %s\n' "$(hash_file "$1")" "$2" >> "$MANIFEST"
+  [ "$DRY" = 1 ] || put_file "$1" "$2"
+  report replaced "$2" "re-rendered from the answers: it was the lock's copy, unedited"
 }
 
 # Workflows this install did not write: listed as kept, never replaced.
@@ -2145,6 +2267,8 @@ PY
 apply() {
   [ -n "$SOURCE" ] && [ -n "$TARGET" ] && [ -n "$VALUES" ] || usage
   [ -z "$DECISIONS" ] || [ -n "$UPDATE_FROM" ] || usage
+  # An update renders every core file again already; --rerender is for a re-render within the installed version.
+  [ "$RERENDER" = 0 ] || [ -z "$UPDATE_FROM" ] || usage
   SOURCE=$(abs_dir "$SOURCE"); TARGET=$(abs_dir "$TARGET"); VALUES=$(abs_dir "$VALUES")
   command -v python3 > /dev/null 2>&1 || die "python3 (standard library only) is needed"
   TARGET_ID=$(fs_tool id "$TARGET") || exit 1
@@ -2275,6 +2399,12 @@ apply_run() {
     fi
   fi
 
+  # --rerender replaces only what the lock vouches for, so it needs the lock of an installed core.
+  if [ "$RERENDER" = 1 ]; then
+    [ -f "$TARGET/.factory/core.lock" ] && [ ! -L "$TARGET/.factory/core.lock" ] \
+      || die "--rerender needs .factory/core.lock (a regular file): it re-renders an installed factory's workflows; nothing was written"
+  fi
+
   # Answers.
   REPO_V=$(val REPO) || die "values: REPO is required"
   valid_repo "$REPO_V" || die "values: REPO is not owner/name: $REPO_V"
@@ -2337,6 +2467,8 @@ apply_run() {
 
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/factory-install.XXXXXX")
   trap 'rm -rf "$WORK"' EXIT
+  # ci.services (SERVICES): checked and turned into the block now, before anything is written.
+  services_block "$WORK/services.block" || exit 1
   MANIFEST=$WORK/manifest
   : > "$MANIFEST"
   : > "$WORK/target.queue"; : > "$WORK/proposals.queue"; : > "$WORK/gone"; QN=0
@@ -2403,20 +2535,29 @@ apply_run() {
 
   # 2. CI workflows: core files, rendered from the answers.
   _setup=$(val SETUP 2> /dev/null || true)
+  _prv=$(val CI_PR_VERIFY 2> /dev/null || echo true)
   mkvals "$V" '' "SETUP=$_setup" "TEST_WORKERS=$(val TEST_WORKERS 2> /dev/null || echo 2)" \
-    "CI_PR_VERIFY=$(val CI_PR_VERIFY 2> /dev/null || echo true)" "PR_CHECKS=$(val PR_CHECKS 2> /dev/null || echo '[]')"
+    "CI_PR_VERIFY=$_prv" "PR_CHECKS=$(val PR_CHECKS 2> /dev/null || echo '[]')"
+  # A copy of the file, never a shell value: a command substitution would drop bytes (a NUL, the last line break).
+  cp "$WORK/services.block" "$V/SERVICES.block" || die "cannot stage the services block"
   # ci.hosted manual: the pull_request trigger's lines are dropped, and with them its paths filter (an empty block).
-  if [ "$CI_HOSTED" = manual ]; then mkvals "$WORK/v-ci" "$V" IF_HOSTED_PR.drop=1 PR_PATHS.block=
-  else mkvals "$WORK/v-ci" "$V" IF_HOSTED_PR=; fi
+  # Without verify in ci.pr, factory-ci.yml's verify job only selects checks: it starts no service.
+  _svc=; [ "$_prv" = true ] || _svc=SERVICES.block=
+  if [ "$CI_HOSTED" = manual ]; then mkvals "$WORK/v-ci" "$V" IF_HOSTED_PR.drop=1 PR_PATHS.block= ${_svc:+"$_svc"}
+  else mkvals "$WORK/v-ci" "$V" IF_HOSTED_PR= ${_svc:+"$_svc"}; fi
   # An empty ci.pr (no verify, no checks) needs no workflow: even its job that only selects checks costs minutes.
   if [ "$CI_PR_EMPTY" = 1 ]; then
     report skipped .github/workflows/factory-ci.yml "ci.pr is empty, so no workflow runs on a pull request"
   else
     render "$T/workflows/factory-ci.yml" "$WORK/factory-ci.yml" "$WORK/v-ci" || die "could not render factory-ci.yml"
+    # Compared with the block the validator passed, not the staged copy: no step between them may change a byte.
+    if [ "$_prv" = true ]; then services_landed "$WORK/services.block" "$WORK/factory-ci.yml"
+    else services_landed "$WORK/v-ci/SERVICES.block" "$WORK/factory-ci.yml"; fi
     ci_file "$WORK/factory-ci.yml" .github/workflows/factory-ci.yml
   fi
   if [ "$CI_NIGHTLY" = 1 ]; then
     render "$T/workflows/factory-nightly.yml" "$WORK/factory-nightly.yml" "$V" || die "could not render factory-nightly.yml"
+    services_landed "$WORK/services.block" "$WORK/factory-nightly.yml"
     ci_file "$WORK/factory-nightly.yml" .github/workflows/factory-nightly.yml
   fi
 

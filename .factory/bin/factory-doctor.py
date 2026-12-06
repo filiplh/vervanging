@@ -591,6 +591,138 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 LANG = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*")
 
 
+# --- ci.services: test containers for the verify job and the nightly ------------------------------------------------
+# One validator for two readers: factory doctor checks factory.yaml's ci.services with it, and factory-install loads
+# this file and refuses its SERVICES answer (ci.services as one line of JSON) with it, before anything is written.
+SERVICE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+SERVICE_KEYS = {"image", "env", "ports", "health", "job_env"}
+# <registry host[:port]/>name[/name...][:tag][@sha256:<64 hex>], lower case as registries require.
+IMAGE = re.compile(r"(?:(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?)/)?"
+                   r"(?P<path>[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*)"
+                   r"(?::(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?(?P<digest>@sha256:[0-9a-f]{64})?")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+PORT = re.compile(r"([0-9]{1,5})(?::([0-9]{1,5}))?(?:/(?:tcp|udp))?")
+# A variable named for a credential (a `_`-separated part of its name) holds only a flag that switches a password
+# off, never a password, even a throwaway one: a service that needs one runs in its trust or empty-password mode.
+SECRET_NAME_PARTS = {"PASSWORD", "PASSWD", "PASS", "PWD", "SECRET", "SECRETS", "TOKEN", "KEY", "APIKEY",
+                     "CREDENTIAL", "CREDENTIALS", "AUTH"}
+NO_SECRET_VALUES = {"", "trust", "yes", "no", "true", "false", "1", "0"}
+# Names the factory workflows set or read themselves: a job env of the same name would change what they do.
+WORKFLOW_ENV = {"FACTORY_TEST_WORKERS", "SETUP", "CI_PR_VERIFY", "VERIFY", "CHECKS", "RUNNERS", "PRIVATE", "FORK",
+                "EVENT", "RUN", "CHECK_SETUP", "GH_TOKEN", "REPO", "BRANCH", "SHA", "CI", "HOME", "PATH",
+                "DEVELOPER_DIR"}
+WORKFLOW_ENV_PREFIXES = ("GITHUB_", "RUNNER_", "ACTIONS_", "INPUT_", "FACTORY_")
+HEALTH_BAD = set("\"'`\\")
+# What a value may not hold, because the workflow could not carry it unchanged: every control character (C0 with tab,
+# CR and LF, DEL, C1 with NEL), the line and paragraph separators YAML 1.1 reads as line breaks, a byte order mark,
+# the non-characters U+FFFE and U+FFFF, and lone surrogates (JSON can decode one; it has no UTF-8 form). A shell drops
+# a NUL silently, so `$<NUL>{{` would become `${{` after the check; refused here, nothing of it reaches the render.
+UNCARRIED = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff\ud800-\udfff]")
+MAX_SERVICES = 8
+
+
+def services_errors(services, path="ci.services"):
+    """Every reason ci.services (or the SERVICES answer, the same shape) cannot be rendered, as diagnostics; empty
+    when it can. The shape: {<name>: {image, env, ports, health, job_env}}; image is required and pinned (a tag other
+    than latest, or a sha256 digest); env (the container's) and job_env (the verify job's and the nightly's) map
+    variable names to one-line values; ports are `<port>` or `<runner port>:<container port>`; health is the command
+    the runner waits on before the job's steps start. No value holds a line break, `${{` (GitHub would evaluate it)
+    or a credential, and a variable named for a credential holds only a flag (NO_SECRET_VALUES)."""
+    errs = []
+    if not isinstance(services, dict):
+        return ["%s: a map of service name to its image, env, ports, health and job_env" % path]
+    if len(services) > MAX_SERVICES:
+        errs.append("%s: at most %d services" % (path, MAX_SERVICES))
+    job_names = {}
+
+    def one_line(v, p, what):
+        if isinstance(v, bool):
+            v = "true" if v else "false"
+        elif isinstance(v, int):
+            v = str(v)
+        if not isinstance(v, str):
+            errs.append("%s: %s" % (p, what))
+            return None
+        if UNCARRIED.search(v):
+            errs.append("%s: one line of printable text: no line break, tab, NUL or other control character, which "
+                        "the workflow cannot carry unchanged" % p)
+            return None
+        if "${{" in v:
+            errs.append("%s: holds ${{, which GitHub would evaluate" % p)
+            return None
+        if is_secret(v) or ANY_SECRET.search(v):
+            errs.append("%s: looks like a credential (value not shown); no secrets in a CI service" % p)
+            return None
+        if len(v) > 256:
+            errs.append("%s: at most 256 characters" % p)
+            return None
+        return v
+
+    def env_map(m, p, job):
+        if not isinstance(m, dict):
+            errs.append("%s: a map of variable name to value" % p)
+            return
+        for name, v in m.items():
+            pv = "%s.%s" % (p, key(name))
+            if not isinstance(name, str) or not ENV_NAME.fullmatch(name):
+                errs.append("%s: a variable name (letters, digits and _, not starting with a digit)" % pv)
+                continue
+            val = one_line(v, pv, "a value: text, a number or true/false")
+            if val is not None and set(name.upper().split("_")) & SECRET_NAME_PARTS and val.lower() not in NO_SECRET_VALUES:
+                errs.append("%s: named for a credential, so it may only switch one off (%s); use the service's trust or "
+                            "empty-password mode, never a password" % (pv, ", ".join(sorted(x or "''" for x in NO_SECRET_VALUES))))
+            if job:
+                if name.upper() in WORKFLOW_ENV or name.upper().startswith(WORKFLOW_ENV_PREFIXES):
+                    errs.append("%s: the factory workflows use this name themselves" % pv)
+                elif name in job_names:
+                    errs.append("%s: also set by %s; each job variable comes from one service" % (pv, job_names[name]))
+                else:
+                    job_names[name] = p
+
+    for name, svc in services.items():
+        ps = "%s.%s" % (path, key(name))
+        if not isinstance(name, str) or not SERVICE_NAME.fullmatch(name):
+            errs.append("%s: a service name (lower case letters, digits, - and _, starting with a letter, at most 32)" % ps)
+            continue
+        if not isinstance(svc, dict):
+            errs.append("%s: a map with image, and optionally env, ports, health and job_env" % ps)
+            continue
+        for k in svc:
+            if k not in SERVICE_KEYS:
+                errs.append("%s: unknown key %s" % (ps, shown(k)))
+        image = svc.get("image")
+        m = IMAGE.fullmatch(image) if isinstance(image, str) else None
+        if not isinstance(image, str):
+            errs.append("%s.image: required, a container image" % ps)
+        elif one_line(image, ps + ".image", "a container image") is None:
+            pass
+        elif not m:
+            errs.append("%s.image: not a container image reference (<name>:<tag> or <name>@sha256:<digest>, lower case)"
+                        % ps)
+        elif not m.group("digest") and (not m.group("tag") or m.group("tag") == "latest"):
+            errs.append("%s.image: not pinned; give a version tag (not latest) or a sha256 digest" % ps)
+        if "env" in svc:
+            env_map(svc["env"], ps + ".env", False)
+        if "job_env" in svc:
+            env_map(svc["job_env"], ps + ".job_env", True)
+        if "ports" in svc:
+            ports = svc["ports"]
+            if not isinstance(ports, list) or not ports:
+                errs.append("%s.ports: a non-empty list of ports" % ps)
+            else:
+                for i, port in enumerate(ports):
+                    pp = "%s.ports[%d]" % (ps, i)
+                    text = str(port) if isinstance(port, int) and not isinstance(port, bool) else port
+                    pm = PORT.fullmatch(text) if isinstance(text, str) else None
+                    if not pm or not all(1 <= int(n) <= 65535 for n in pm.groups() if n is not None):
+                        errs.append("%s: a port (1 to 65535) or <runner port>:<container port>" % pp)
+        if "health" in svc:
+            h = one_line(svc["health"], ps + ".health", "a command")
+            if h is not None and (not h.strip() or HEALTH_BAD & set(h)):
+                errs.append("%s.health: a non-empty command without quotes, backquotes or backslashes" % ps)
+    return errs
+
+
 def walk_secrets(node, path, found):
     if isinstance(node, dict):
         for k, v in node.items():
@@ -1050,9 +1182,11 @@ def check_factory_yaml(target, defaults):
     ci = doc.get("ci", {})
     nightly = []
     if not isinstance(ci, dict):
-        errs.append("ci: a map with pr, nightly, skip_paths, runners, external, hosted")
+        errs.append("ci: a map with pr, nightly, skip_paths, runners, external, hosted, services")
     else:
-        unknown(ci, {"pr", "nightly", "skip_paths", "runners", "external", "hosted"}, "ci", errs)
+        unknown(ci, {"pr", "nightly", "skip_paths", "runners", "external", "hosted", "services"}, "ci", errs)
+        if "services" in ci:
+            errs += services_errors(ci["services"])
         if "hosted" in ci and ci["hosted"] not in ("pr", "manual"):
             errs.append("ci.hosted: pr (Factory CI runs on pull requests) or manual (it starts only by hand)")
         lists = {}

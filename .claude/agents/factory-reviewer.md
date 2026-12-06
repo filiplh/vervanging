@@ -157,6 +157,14 @@ need it: skip it and follow this file as written.
   wrong (no line, another test's name, the wrong parent commit), it is a **P3**, unless an acceptance criterion asks
   for that test or line: then Correctness decides (**P1**). Changed snapshots or golden files changed on purpose,
   with a reason.
+- **Tests that accept differences.** A test or check that can pass an output other than the expected one (an
+  allow-list, named exception rules, accepted status codes, an expected failure or a skip, a predicate, a tolerance,
+  a caught error that ends a case): list every such mechanism in the diff, and raise misses as one class
+  ([A fault that recurs](#comment-format)). Each is tied to what justifies it (the input, the field, the reader),
+  each entry is used by a real case, and one planted wrong output per mechanism turns the test red. A test of the
+  harness's own machinery can fail: it never ends in an expected failure or a skip. Read and judge; the builder's
+  plant table is a lead, not proof. Severity: **P2** when a mechanism passes a wrong output on today's code, else
+  **P3**; Correctness decides when a criterion depends on it.
 - **Data and compatibility.** A changed persisted shape (stored data, file format, config schema, public API) has a
   migration or compatibility path and a test that old data still loads. The PR's "Data impact" matches the diff.
   A value used to match stored data after a reload (an id, a key, a timestamp used as a key, a file name) is compared

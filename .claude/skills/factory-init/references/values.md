@@ -44,6 +44,7 @@ The browser tool (question 6b) is not a file here: no template takes it. SKILL.m
 | `PR_PATHS.block` | from `ci.skip_paths`: `paths:`, then `  - '**'`, then each entry negated in single quotes (an entry that starts with `!` loses it) | no filter: every PR runs |
 | `TOOLCHAIN.block` | the steps that install the toolchain and cache packages, at column 0 (`- uses: …` and its `with:`); every `uses:` pinned with `factory-install pin` | no toolchain step |
 | `PR_RUNNERS.block` | from `ci.runners`, only its entries for checks in `ci.pr`: one line at column 0, `RUNNERS: '<the entries as one line of JSON, every single quote doubled>'`, for example `RUNNERS: '{"<check>": "macos-15"}'`. Refuse a runner label that holds `${{`, a line break or a `'`, before anything is written, as for a setup step | every check runs on `ubuntu-latest` |
+| `SERVICES` | `factory.yaml` › `ci.services` as one line of JSON, each value as YAML decodes it: `{"<name>": {"image": "<image>:<tag>", "env": {…}, "ports": […], "health": "<command>", "job_env": {…}}}` ([below](#test-services)) | no services: the workflows render as without the feature |
 | `PR_CHECK_SETUP.block` | one step per check in `ci.pr` that has `commands.checks.<name>.setup`, in `ci.pr` order, in the [step form below](#per-check-setup-steps), each with `if: matrix.check.name == '<name>'` so it runs only in that check's job | no setup step in the PR checks |
 | `NIGHTLY_CHECK_SETUP.block` | the same steps for the checks in `ci.nightly` that have a `setup`, in that order and without the `if:`: the nightly runs its checks in one job, so each setup runs once, before the first check (a failing setup fails the night) | no setup step in the nightly |
 
@@ -60,6 +61,23 @@ does not fully read is refused before anything is written: explicit `?` keys, an
 (`<<`), keys over several lines, a plain value continued on the next line, block scalars as `uses` values, unbalanced
 quotes, tabs used for indentation and document markers. Write toolchain steps in plain block style
 (`- uses: <owner>/<action>@<sha> # <tag>`, then `with:`), and setup steps in the form below, and they pass.
+
+### Test services
+
+`SERVICES` carries `ci.services` (docs/factory-yaml.md › ci in the factory repo) into the verify job of
+`factory-ci.yml` (only when `CI_PR_VERIFY` is `true`) and the nightly job: the installer turns it into `services:`
+(each container's `image`, `env`, `ports`, and `health` as its `--health-cmd`) and the job `env:` from the
+`job_env` entries, writing every key and quoting every value itself. Write it from the parsed `factory.yaml`, never
+by hand: the same keys, the same values (a number stays a number), one line. Give no `SERVICES.block`: the
+installer refuses one, since only it builds that block.
+
+The installer checks the answer with the validator `factory doctor` uses for `ci.services` and refuses, before
+anything is written, an image without a version tag or digest (or tagged `latest`), any value with `${{` or with a
+control character (a line break, a tab, a NUL: a shell drops a NUL, which would turn `$<NUL>{{` into `${{` after the
+check; JSON escapes such as `\u0000` are decoded first, so they count too), any value that looks like a
+credential, a variable named for a credential that holds anything but a flag that switches it off (`trust`, `yes`, `no`, `true`, `false`, `1`, `0`, empty), a `job_env` name the workflows use, and any
+key besides those five. A service that needs a password is run in its trust or empty-password mode instead; tell the
+person why when the answer is refused.
 
 ### Per-check setup steps
 
@@ -90,6 +108,29 @@ quoting). factory-init builds each step like this:
 
 Leave the file out when no listed check has a `setup`; the workflow then renders exactly as it does without the
 feature.
+
+## Rendering the workflows again
+
+Within one core version, `factory-ci.yml` and `factory-nightly.yml` change only through the installer, never by
+hand: a hand edit makes the file differ from `.factory/core.lock`, so `factory doctor` fails and every
+`factory-update` stops on it until a person keeps or discards the edit. When `factory.yaml` changes what they hold
+(`commands.setup`, `commands.verify`, `commands.checks`, `ci`), or the toolchain step changes, render them again,
+in a worktree of the branch that makes the change:
+
+1. **The source of the installed version.** Read `version:` and `upstream:` from `.factory/core.lock`, then
+   `git clone --depth 1 --branch v<version> https://github.com/<upstream> <scratch>/factory-source`. `<source>` is
+   `<scratch>/factory-source/plugin`. Another version is refused (exit 4): moving versions is `factory-update`'s job.
+2. **The answers.** A fresh values folder `<scratch>/values`, derived from the repo's files as a factory-init re-run
+   does (SKILL.md step 4.1), with the new `factory.yaml`: `SETUP`, `VERIFY`, the CI answers and `SERVICES` from
+   `ci.services`. `TOOLCHAIN.block` holds the steps the stack needs, pinned as SKILL.md step 4.2 says (on a later
+   re-render, the toolchain steps the current workflow already carries).
+3. **Preview, then render:**
+   `sh <source>/core/bin/factory-install apply --source <source> --target . --values <scratch>/values --rerender --dry-run`,
+   then the same command without `--dry-run`. A workflow that is still exactly the lock's copy shows as `replaced`;
+   project files show as `kept` or `unchanged` and are never written. A workflow edited by hand shows as `differs`
+   and is left as it is: a person decides.
+4. **Check:** `sh .factory/bin/factory-install check --target .` prints `ok` and nothing else. Commit `factory.yaml`,
+   the workflows and `.factory/core.lock` together.
 
 ## Roles and labels
 
