@@ -900,8 +900,8 @@ final class SpelersUITests: XCTestCase {
             XCTFail("no snapshot of the screen to drag from, for \(element): \(error)")
             return false
         }
-        var containers: [CGRect] = [], controls: [CGRect] = []
-        collectFrames(snapshot, containers: &containers, controls: &controls)
+        var containers: [CGRect] = [], controls: [CGRect] = [], content: [CGRect] = []
+        collectFrames(snapshot, containers: &containers, controls: &controls, content: &content)
         let screen = app.frame
         let x = element.exists ? element.frame.midX : screen.midX
         let box = container.map { $0.frame }
@@ -923,7 +923,13 @@ final class SpelersUITests: XCTestCase {
         // The drag runs from `y` to `y + step`, both 16 pt inside the area; it starts where it has the most room.
         let low = area.minY + 16 + max(0, -step), high = area.maxY - 16 - max(0, step)
         let heights = Array(stride(from: low, through: high, by: 8))
-        for edge in [area.minX + 4, area.maxX - 4] {
+        // In the container's margin beside its content (rows, text, controls), never closer than 4 pt to its edge: in
+        // landscape the content starts after the safe area, and a drag from the container's very edge there, beside the
+        // Dynamic Island, did not scroll the list (#232).
+        let inside = content.filter { $0.minX >= area.minX && $0.maxX <= area.maxX && $0.maxY > area.minY
+            && $0.minY < area.maxY }
+        let left = inside.map(\.minX).min() ?? area.minX + 12, right = inside.map(\.maxX).max() ?? area.maxX - 12
+        for edge in [max(area.minX + 4, left - 8), min(area.maxX - 4, right + 8)] {
             for y in step > 0 ? heights : heights.reversed() {
                 let point = CGPoint(x: edge, y: y)
                 guard !controls.contains(where: { $0.contains(point) }) else { continue }
@@ -937,14 +943,20 @@ final class SpelersUITests: XCTestCase {
         return false
     }
 
-    /// The frames of the scroll containers and of the controls a touch could start on, from one snapshot of the screen.
+    /// The frames of the scroll containers, of the controls a touch could start on, and of the content (rows, text,
+    /// images and controls), from one snapshot of the screen.
     @MainActor private func collectFrames(_ snapshot: XCUIElementSnapshot, containers: inout [CGRect],
-                                          controls: inout [CGRect]) {
+                                          controls: inout [CGRect], content: inout [CGRect]) {
         let controlTypes: [XCUIElement.ElementType] = [.button, .textField, .secureTextField, .switch, .toggle, .link,
                                                        .menuButton, .popUpButton, .segmentedControl, .slider, .stepper]
-        if [.scrollView, .collectionView, .table].contains(snapshot.elementType) { containers.append(snapshot.frame) }
-        if controlTypes.contains(snapshot.elementType) { controls.append(snapshot.frame) }
-        for child in snapshot.children { collectFrames(child, containers: &containers, controls: &controls) }
+        let frame = snapshot.frame
+        if [.scrollView, .collectionView, .table].contains(snapshot.elementType) { containers.append(frame) }
+        if controlTypes.contains(snapshot.elementType) { controls.append(frame) }
+        if controlTypes.contains(snapshot.elementType) || [.cell, .staticText, .image].contains(snapshot.elementType),
+           frame.width > 0, frame.height > 0 { content.append(frame) }
+        for child in snapshot.children {
+            collectFrames(child, containers: &containers, controls: &controls, content: &content)
+        }
     }
 
     @MainActor private func launch() {
