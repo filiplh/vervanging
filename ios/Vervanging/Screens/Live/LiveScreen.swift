@@ -109,6 +109,16 @@ struct LiveScreen: View {
         .navigationTitle(model.isRunning ? model.blockTitle : String(localized: "Einde match"))
         .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
+        // The navigation bar is filled with the page colour (#234). With the system's own top edge (`.hard` gave the
+        // same look) the near-black boards passed under the bar as a grey frosted band in light mode, with the amber time
+        // showing through: the title stayed at 6.6:1, but the subtitle ("kwart 1 · Tegen …") fell from 3.4:1 to 2.0:1
+        // (measured on iPhone 17 Pro simulator screenshots). On the page colour the title and subtitle keep the contrast
+        // they have at scroll 0, whatever scrolls under. The back button stays the system's Liquid Glass, so glass stays
+        // in the bars (decision #37); the fill is the page's own token. On the Duo's outer screen the system shows the
+        // title in the page and the back button in a side column, so nothing passes under a bar there (simulator).
+        // ⚠ Choosing an opaque bar over the system's frosted edge is the agent's choice, for the owner to confirm.
+        .toolbarBackground(WisselColors.page, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         // The Wissel bar sits where the tab bar would, under the thumb; the tabs come back on setup.
         .toolbar(.hidden, for: .tabBar)
         .onAppear { ScreenAwake.shared.set(model.keepsScreenAwake) }
