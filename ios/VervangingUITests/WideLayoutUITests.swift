@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 /// The wide layout for the iPhone Duo's inner screen (#105, #143, #179, plan decision #41): the setup shows the whole
@@ -348,9 +349,83 @@ final class WideLayoutUITests: XCTestCase {
         }
     }
 
-    /// The tallest a setup row may be with its name on one line, at the default text size: one line of body text with
-    /// the check mark beside it is about 28 pt, two lines about 48 pt (#152).
-    private static let setupOneLine: CGFloat = 38
+    /// Every setup row in the clear `area` shows its name on one line (#152, #226): the system's text recognition reads
+    /// the row's screenshot, and every piece of text it finds (the rugnummer and the name, the minutes, the check mark)
+    /// shares one band across the row. A name that wraps puts its second line under the first, where no band crosses
+    /// both. It reads the text rather than the row's height, so a row may be as tall as its target needs (44 pt).
+    /// Rows partly outside `area` (under a bar, off the screen) are left out; each row still carries the whole name,
+    /// "#4 Anne-Sophie Vermeulen", for VoiceOver.
+    @MainActor private func assertOneLineOfText(_ rows: [XCUIElement], within area: CGRect, _ context: String) throws {
+        XCTAssertFalse(rows.isEmpty, context)
+        let whole = Set(longNames.indices.map { "#\(longNumbers[$0]) \(longNames[$0])" }
+                        + (names + extraNames).indices.map { "#\((numbers + extraNumbers)[$0]) \((names + extraNames)[$0])" })
+        var read = 0
+        for row in rows {
+            let label = row.label
+            XCTAssertTrue(whole.contains(label), "\(context): \(label) is the whole name")
+            guard area.insetBy(dx: -0.5, dy: -0.5).contains(row.frame) else { continue }
+            let shot = row.screenshot()
+            let pieces = try recognizedText(shot)
+            let shown = pieces.map(\.text)
+            let name = String(label.drop { $0 != " " }.dropFirst())
+            let start = folded(String(name.prefix(3)))
+            let onOneLine = Self.shareOneBand(pieces.map(\.box))
+            if !onOneLine || !shown.contains(where: { folded($0).contains(start) }) {
+                let attachment = XCTAttachment(screenshot: shot)
+                attachment.name = "\(context): \(row.identifier) at \(row.frame)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            XCTAssertTrue(shown.contains { folded($0).contains(start) },
+                          "\(context): \(row.identifier) shows \(name), recognized \(shown)")
+            XCTAssertTrue(onOneLine, "\(context): \(row.identifier) is on one line, recognized \(pieces)")
+            read += 1
+        }
+        XCTAssertGreaterThan(read, 0, "\(context): at least one row is in the clear to be read")
+    }
+
+    /// Whether one horizontal band crosses every box: the lowest top lies above the highest bottom.
+    private static func shareOneBand(_ boxes: [CGRect]) -> Bool {
+        guard let top = boxes.map(\.maxY).min(), let bottom = boxes.map(\.minY).max() else { return false }
+        return bottom < top
+    }
+
+    /// The pieces of text the system recognizes in a screenshot, each with its box (Vision's unit square). Vision's
+    /// synchronous request, as in SetupUITests: an async test that fails with `continueAfterFailure` off hangs in its
+    /// tear-down. The image is drawn upright first, so a turned phone's screenshot reads the right way round.
+    @MainActor private func recognizedText(_ shot: XCUIScreenshot) throws -> [(text: String, box: CGRect)] {
+        try recognizedText(shot.image)
+    }
+
+    private func recognizedText(_ picture: UIImage) throws -> [(text: String, box: CGRect)] {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = picture.scale
+        let upright = UIGraphicsImageRenderer(size: picture.size, format: format).image { _ in picture.draw(at: .zero) }
+        let image = try XCTUnwrap(upright.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? []).compactMap { piece in
+            piece.topCandidates(1).first.map { (text: $0.string, box: piece.boundingBox) }
+        }
+    }
+
+    /// The part of the screen where a setup row shows clear of the bars: under the navigation bar, above the Start bar
+    /// and the tab bar.
+    @MainActor private func clearSetupArea() -> CGRect {
+        var top = window().frame.minY, bottom = window().frame.maxY
+        let nav = app.navigationBars["Match"]
+        if nav.exists { top = max(top, nav.frame.maxY) }
+        for bar in [app.descendants(matching: .any)["setup.actions"], app.tabBars.firstMatch] where bar.exists {
+            bottom = min(bottom, bar.frame.minY)
+        }
+        return CGRect(x: window().frame.minX, y: top, width: window().frame.width, height: max(0, bottom - top))
+    }
+
+    private func folded(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
 
     /// Every row's menu with Uit or Terug (#175) is at least 44 × 44 pt on the inner screen, and no two overlap.
     @MainActor private func assertFullSizeTargets(scale: CGFloat, _ context: String) {
@@ -411,7 +486,7 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertEqual(planRows().count, 15)
         let lastRow = try XCTUnwrap(planRows().max { $0.frame.maxY < $1.frame.maxY })
         XCTAssertLessThanOrEqual(lastRow.frame.maxY, bar.frame.minY, "\(lastRow.label) sits above the bar")
-        assertOneLine(planRows(), line: Self.setupOneLine / 1.5, rowPadding: 0, "the plan on the phone")
+        try assertOneLineOfText(planRows(), within: clearSetupArea(), "the plan on the phone")
         save("setup-phone-start-bar-end")
 
         // Back to the top: Start is still in view, now on.
@@ -420,7 +495,7 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(waitUntil { firstRow.isHittable }, "back at the top of the setup")
         XCTAssertTrue(start.isHittable, "Start is in view at the top")
         XCTAssertTrue(start.isEnabled, "Start is on with a basisvijf")
-        assertOneLine(attendanceRows(), line: Self.setupOneLine / 1.5, rowPadding: 0, "Aanwezig on the phone")
+        try assertOneLineOfText(attendanceRows(), within: clearSetupArea(), "Aanwezig on the phone")
         save("setup-phone-start-bar-top")
         start.tap()
         XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5), "Start opens the live screen")
@@ -451,8 +526,8 @@ final class WideLayoutUITests: XCTestCase {
         }
         XCTAssertTrue(waitUntil { start.isEnabled }, "Start is on with a basisvijf")
         XCTAssertTrue(start.isHittable, "Start is still in view")
-        assertOneLine(attendanceRows(), line: Self.setupOneLine / 1.5, rowPadding: 0, "Aanwezig on the wide layout")
-        assertOneLine(planRows(), line: Self.setupOneLine / 1.5, rowPadding: 0, "the plan on the wide layout")
+        try assertOneLineOfText(attendanceRows(), within: clearSetupArea(), "Aanwezig on the wide layout")
+        try assertOneLineOfText(planRows(), within: clearSetupArea(), "the plan on the wide layout")
         save("setup-wide-start-bar-top")
 
         for _ in 0..<12 { planList.swipeUp(velocity: .fast) }
@@ -706,7 +781,8 @@ final class WideLayoutUITests: XCTestCase {
                 XCTAssertEqual((b.frame.minY - a.frame.minY) / scale, 44, accuracy: 1, "\(name): 44 pt from row to row")
             }
         }
-        assertOneLine(planRows(), line: Self.setupOneLine / 1.5, rowPadding: 0, "\(name): the plan")
+        // Every row was checked above to sit inside the canvas, under the navigation bar and above Start.
+        try assertOneLineOfText(planRows(), within: canvas.frame, "\(name): the plan")
         // The block numbers stay apart, also in the narrow plan column upright, where they once ran into "101112".
         let blocks = (1...12).map { app.staticTexts["setup.block.\($0)"] }
         XCTAssertTrue(blocks.allSatisfy(\.exists), "\(name): the twelve block numbers")
