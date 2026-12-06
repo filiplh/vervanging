@@ -133,8 +133,9 @@ Do not ask for anything that needs an account, a secret or money; those are huma
 The template holds `factory`, `project`, `mode` and the two commands. When `factory.yaml` was **added** in this run,
 edit it to add what the person answered on top, by replacing the commented example of that key with the real one:
 `roles` (team mode, or solo mode with roles), `commands.serve`, `commands.checks`, `ci` (only keys that differ from
-the defaults; `ci.runners` for a check on a macOS runner; `ci.hosted: manual` whenever `CI_HOSTED` is `manual`, with
-the comment `# local gates only: Factory CI starts by hand; hosted runs spend the account's shared minutes`, so a
+the defaults; `ci.runners` for a check on a macOS runner; `ci.services` as question 7c settled it, the same entries
+as `SERVICES`; `ci.hosted: manual` whenever `CI_HOSTED` is `manual`, with the comment
+`# local gates only: Factory CI starts by hand; hosted runs spend the account's shared minutes`, so a
 re-run and every update render the same workflow), `licences`, `human_gates`, `deploy`, `packs`. Write only keys whose value differs from the core
 default (`<target>/.factory/defaults.yaml` and the comments in the file). Keep every other comment.
 
@@ -149,11 +150,17 @@ For a repo with no stack yet, write this handoff instead, as it stands:
 No stack yet: `factory-plan` records it. Until then `commands.verify` is the placeholder
 `sh .factory/bin/factory-install no-stack-verify --target .`, which checks only the factory install and fails as soon
 as `factory.yaml` names another verify. The first ticket that scaffolds the stack owns `factory.yaml` › `commands` and
-`.github/workflows/factory-ci.yml`: it sets the real `setup`, `verify` (and `serve`) in `factory.yaml`, sets the same
-commands as `SETUP` and `VERIFY` in `factory-ci.yml` (with the pinned toolchain step), and has the acceptance criterion
-"the PR's `Factory CI / verify` job runs the real verify". Pushing a workflow change needs the agent token's Workflows
-permission when the project uses agent tokens (`.factory/reference/github-access.md`); a person grants it for that
-ticket. The `factory.yaml` change is human gate H4.
+`ci`, `.github/workflows/factory-*.yml` and `.factory/core.lock`: it sets the real `setup`, `verify` (and `serve`) in
+`factory.yaml`, and `ci.services` when its tests need a container such as a database. It never edits a factory
+workflow by hand: it renders them again from the installed core with the new answers (pinned toolchain step
+included), as `.claude/skills/factory-init/references/values.md` › Rendering the workflows again says:
+`sh <source>/core/bin/factory-install apply --source <source> --target . --values <values> --rerender`, with
+`<source>` the factory repo's `plugin/` folder at the tag of the version in `.factory/core.lock`. Then
+`sh .factory/bin/factory-install check --target .` prints `ok`. Its acceptance criteria: "the PR's
+`Factory CI / verify` job runs the real verify" and "`factory-install check` prints `ok`". Pushing a workflow change
+needs the agent token's Workflows permission when the project uses agent tokens
+(`.factory/reference/github-access.md`); a person grants it for that ticket. The `factory.yaml` change is human gate
+H4.
 ```
 
 When question 6b was answered, add its line under `## Stack`, worded exactly as

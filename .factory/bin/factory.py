@@ -195,6 +195,13 @@ def note(text):
     sys.stderr.write(redact(_clean(text)) + "\n")   # out: messages
 
 
+def started(command, what):
+    """The one line a long run prints on stderr when it starts, before any setup: the PID to signal and what the run is.
+    A child that starts a run in the background records this PID, and stops the run by it (never by name or pattern)."""
+    note("factory %s: started, pid %d, %s" % (command, os.getpid(), what))
+    sys.stderr.flush()      # a redirected stderr may be fully buffered (Python 3.8): the line must be out before setup
+
+
 def short(text, limit=200):
     """One line of another tool's output, for a message: the last non-empty line, cut to `limit` characters."""
     lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
@@ -408,7 +415,7 @@ class GitHub:
     def _json(self, off, on, what):
         text = self._run(off, on, what)
         try:
-            return json.loads(text)
+            return json_total(text)
         except ValueError:
             raise GitHubError("%s: the answer is not JSON" % what)
 
@@ -2316,7 +2323,7 @@ class Slot:
             records = []
             for ln in lines:
                 try:
-                    rec = json.loads(ln.decode())
+                    rec = json_total(ln)
                 except (ValueError, UnicodeDecodeError):
                     rec = None
                 records.append(rec if isinstance(rec, dict) else {})
@@ -2472,6 +2479,8 @@ def cmd_lock(args):
     if len(args) < 3 or args[0] != "heavy" or args[1] != "--":
         raise Stop("give the pool and the command after --; usage: %s" % usage, 64)
     argv = args[2:]
+    started("lock", "the wrapper of the command, before it waits for the heavy slot; SIGINT, SIGTERM and SIGHUP sent to "
+                    "this pid are passed on to the command's process group")
     slot = Slot("heavy", _limit_reader("heavy"))
     old = on_signals(_raise_on)
     try:
@@ -2511,6 +2520,8 @@ def lock_wait(hold):
     """factory lock heavy --wait-only: join the queue with a claim, wait in line, then leave the ticket to one holder
     process for `hold` minutes and exit (the comment above Slot says how a later run takes it over)."""
     code = secrets.token_hex(16)
+    started("lock", "waiting in line for a heavy ticket (SIGTERM to this pid gives the place up; once the slot is reached "
+                    "this process exits and a holder takes over)")
     slot = Slot("heavy", _limit_reader("heavy"))
     old = on_signals(_raise_on)
     try:
@@ -3032,6 +3043,7 @@ def cmd_verify(args):
                    "annotation on run <run>\", --why \"not in ci.pr\" or --why \"skip_paths only\"; nothing ran, nothing "
                    "was posted (without a pull request number, factory verify runs as a diagnostic and posts nothing)"
                    % n, 64)
+    started("verify", "verifying pull request #%d" % n if n is not None else "verifying the HEAD of this checkout")
     project = Project()
     root = project.root
     github = GateGitHub(project)     # GitHub, with the gate's reads of a pull request's checks (ci.external)
@@ -3804,7 +3816,7 @@ class GateGitHub(GitHub):
         if code != 0 and not (self.mode == "off" and code == 8):     # gh exits 8 while checks are pending
             raise GitHubError("%s failed (exit %d: %s)" % (what, code, short(err)))
         try:
-            data = json.loads(out)
+            data = json_total(out)
         except ValueError:
             raise GitHubError("%s: the answer is not JSON" % what)
         if not isinstance(data, list):
@@ -3905,7 +3917,7 @@ class GateGitHub(GitHub):
                 raise GitHubError("%s failed (%s)" % (what, short(err)))
             else:
                 try:
-                    answer = json.loads(out)
+                    answer = json_total(out)
                 except ValueError:
                     raise GitHubError("%s: the answer is not JSON" % what)
             if self.mode != "off" and (not isinstance(answer, dict) or answer.get("login") != login):
@@ -6720,7 +6732,7 @@ def dispatch(github, repo, workflow, branch, inputs, what):
         if not out.strip():
             return None
         try:
-            answer = json.loads(out)
+            answer = json_total(out)
         except ValueError:
             raise GitHubError("%s: the answer is not JSON" % what)
         rid = answer.get("workflow_run_id") if isinstance(answer, dict) else None
@@ -7018,10 +7030,16 @@ def _contained_stdout(capture, log):
     return bytes(kept)
 
 
-def _remove_tree(path):
-    """Removes the run folder, also when the action took the permissions away from a folder inside it. True when gone."""
-    shutil.rmtree(path, ignore_errors=True)
-    if os.path.lexists(path):
+def _remove_tree(path, passes=25):
+    """Removes the run folder, also when the action took the permissions away from a folder inside it. True when gone.
+    A process the action left behind in a session of its own can still write inside the folder while it is removed: it
+    makes a file again between the removal of the last one and that of its folder, which then fails as not empty. So
+    the removal is repeated, a bounded number of times, with the permissions of the folders put right before each
+    repeat; a pass that finds nothing there ends it."""
+    for attempt in range(passes):
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.lexists(path):
+            return True
         for root, dirs, _ in os.walk(path):
             for d in dirs:
                 p = os.path.join(root, d)
@@ -7030,7 +7048,7 @@ def _remove_tree(path):
                         os.chmod(p, 0o700)
                     except OSError:
                         pass
-        shutil.rmtree(path, ignore_errors=True)
+    shutil.rmtree(path, ignore_errors=True)
     return not os.path.lexists(path)
 
 
@@ -7252,7 +7270,7 @@ def status_units(settings):
         m = STATUS_UNITS.fullmatch(line)
         if m:
             try:
-                units = json.loads(m.group(1).replace("''", "'"))
+                units = json_total(m.group(1).replace("''", "'"))
             except ValueError:
                 return ()
             ok = isinstance(units, list) and all(isinstance(u, str) and STATUS_UNIT_NAME.fullmatch(u) for u in units)
@@ -7474,6 +7492,16 @@ def macos_version():
     return value if p.returncode == 0 and BUILD_VERSION.fullmatch(value) else None
 
 
+def json_total(raw):
+    """The JSON value in `raw`, UTF-8 bytes or text. Every input that holds none is a ValueError (a UnicodeDecodeError
+    is one), a document nested too deeply for the decoder too: json raises RecursionError for it, which is not a
+    ValueError, so a reader that catches ValueError alone lets it through its own refusal."""
+    try:
+        return json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+    except RecursionError:
+        raise ValueError("nested too deeply")
+
+
 def probe_proof(repo, probe):
     """(macOS version or None, None when the project's isolation record says `probe`: pass (build or apply) for that
     version, else why not). The record keeps a macOS version per probe (`"macos": {"build": ..., "apply": ...}`), the
@@ -7486,7 +7514,7 @@ def probe_proof(repo, probe):
     if data is None:
         return version, "there is no isolation record for %s (%s)" % (repo, path)
     try:
-        rec = json.loads(data.decode("utf-8"))
+        rec = json_total(data)
     except (UnicodeDecodeError, ValueError):
         return version, "the isolation record cannot be read as JSON"
     probes = rec.get("probes") if isinstance(rec, dict) else None
@@ -7522,7 +7550,7 @@ def build_toolchains(home):
     if data is None:
         return ()
     try:
-        cfg = json.loads(data.decode("utf-8"))
+        cfg = json_total(data)
     except (UnicodeDecodeError, ValueError):
         raise Stop("%s cannot be read as JSON; nothing was run" % path, 1)
     build = cfg.get("build") if isinstance(cfg, dict) else None
@@ -7714,7 +7742,7 @@ def build_settings(settings, what):
 def build_files(value, what):
     """The target's `files`: a JSON list of paths inside the checkout (relative, no `..`, no `.git`)."""
     try:
-        items = json.loads(value) if isinstance(value, str) and value else None
+        items = json_total(value) if isinstance(value, str) and value else None
     except ValueError:
         items = None
     if not isinstance(items, list) or not items or any(
@@ -8418,7 +8446,7 @@ def deploy_proof(repo):
     if data is None:
         return "there is no isolation record for %s (%s)" % (repo, path)
     try:
-        rec = json.loads(data.decode("utf-8"))
+        rec = json_total(data)
     except (UnicodeDecodeError, ValueError):
         return "the isolation record cannot be read as JSON"
     probes = rec.get("probes") if isinstance(rec, dict) else None
@@ -8715,7 +8743,7 @@ def run_json(argv, cwd, what):
     if p.returncode != 0 or len(p.stdout) > PLAN_OUT_MAX:
         raise Stop("%s ended with exit %d (%s); nothing more was done" % (what, p.returncode, shown), 1)
     try:
-        out = json.loads(p.stdout.decode("utf-8"))
+        out = json_total(p.stdout)
     except (UnicodeDecodeError, ValueError):
         out = None
     if not isinstance(out, dict):

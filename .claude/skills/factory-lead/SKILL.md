@@ -219,7 +219,7 @@ and the weekly maintenance lane are due and how to start them, with or without `
    spec recorded on the issue (model policy, rule 3).
    **Owned paths and acceptance criteria.** Issues written before the factory often have neither. When the issue has
    no "Owned paths" section, or no acceptance criteria, derive the missing part from the issue and the code: the
-   files and folders the change will touch, and checkable criteria from what the issue asks. Post them as one comment
+   files and folders the change will touch (test files too, [board.md › Owned paths](../../../.factory/reference/board.md#owned-paths)), and checkable criteria from what the issue asks. Post them as one comment
    on the issue ("🤖 Lead: derived, correct me here: Owned paths: …; Acceptance criteria: …") and only then start the
    build. The brief points the builder to that comment. The issue body is the owner's: never edit it.
 3. **Role.** The `agent:<role>` label names it; without one, the role whose `owns` matches the issue's owned paths

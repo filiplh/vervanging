@@ -18,6 +18,7 @@ On a re-run, `factory.yaml`, `AGENTS.md` and `.factory/roles/` answer most of th
 | 6c | **The ui pack, and its screen lines?** | the project has no screens: no web stack and no app shown in a simulator was detected, and the person described none | see [below](#the-ui-pack-and-its-screen-lines-question-6c) |
 | 7 | **Checks beyond verify, and what runs nightly?** | no slow suite was detected | each detected slow suite as a check with its `when` paths. In a public repo, nightly (`ci.nightly`), not on every PR. In a private or internal one, `ci.nightly` stays empty: the merge gate runs the check locally whenever a PR touches its paths, and a nightly is an opt-in that spends minutes all private repos of the account share (say how many: the suite's minutes × 30 a month, of `ci.minutes_per_month`). A native app's simulator tests ([detect.md](detect.md) › Swift and Xcode): a heavy check with its `when`, never nightly; offer `ci.pr` with a macOS runner in `ci.runners`, saying that a macOS minute counts as ten of `ci.minutes_per_month` in a private repo (standard runners are free in a public one; larger runners are billed in every repo at their own rate), and the Xcode version for `.xcode-version` |
 | 7b | **Hosted CI runs on every pull request?** (`CI_HOSTED`, `ci.hosted`) | the repo is public (step 1.3): leave `CI_HOSTED` out, `pr` | see [below](#hosted-ci-runs-in-a-private-repo-question-7b) |
+| 7c | **Containers the tests need in CI?** (`ci.services`, `SERVICES`) | the tests need no service (nothing in the repo starts one for them: no compose file, test setup or docs naming one), or the repo has [no stack yet](#a-repo-with-no-stack-yet) | each service the tests start locally, as a pinned image (a version tag or a digest, never `latest`) with its ports, a health command, the env that runs it without a password (its trust or empty-password mode) and the `job_env` that points the tests at it ([values.md › Test services](values.md#test-services)); none when unsure |
 | 8 | **Roles and their owned paths?** | solo mode, unless the person wants roles | team mode: the roles proposed from the code ([detect.md](detect.md) › Roles); solo mode: none |
 | 9 | **Hosts and cache folders the sandbox should allow?** | no sandbox template in the source has a sandbox section (see below), or the repo has no stack yet | the hosts and caches of the detected stack ([detect.md](detect.md)); nothing else |
 | 10 | **Where do the plan, the decisions and spike write-ups live?** | they were found, or the repo is new (then "none yet") | the found paths; "none yet" |
@@ -67,9 +68,10 @@ later: `factory-grill` settles it, `factory-plan` records it as a decision. Don'
 Say in the opening findings that the repo has no stack yet, then:
 
 - **Unset until the stack is picked:** `commands.setup` (leave `SETUP` out), `commands.serve`, `commands.checks`, the
-  CI toolchain (`TOOLCHAIN.block`), the sandbox lists (question 9) and the browser tool (question 6b, unless the
-  person already knows the product is a web app: then ask it, since the answer does not depend on the stack).
-  Questions 4, 6, 7 and 9 are skipped; list each as "set by the stack's first ticket" in the PR.
+  CI toolchain (`TOOLCHAIN.block`), the test services (`ci.services`, `SERVICES`), the sandbox lists (question 9)
+  and the browser tool (question 6b, unless the person already knows the product is a web app: then ask it, since the
+  answer does not depend on the stack). Questions 4, 6, 7, 7c and 9 are skipped; list each as "set by the stack's
+  first ticket" in the PR.
 - **Verify, meanwhile:** `factory.yaml` requires `commands.verify`, so it gets a placeholder that checks something
   real and says what it is. Write exactly this, with nothing around it (question 5 is then a yes or no):
   `sh .factory/bin/factory-install no-stack-verify --target .`. It prints that it checks only the factory install,
@@ -84,15 +86,19 @@ Say in the opening findings that the repo has no stack yet, then:
   scaffolds it (the first one that adds a manifest). That ticket sets `factory.yaml` › `commands` (`setup`, `verify`
   and, when the app runs, `serve`) and the hosts and caches its toolchain needs. A change to `factory.yaml` is human
   gate H4, so a person approves those commands in its PR.
-- **And the CI workflow, in the same ticket:** `.github/workflows/factory-ci.yml` holds its own copy of `SETUP` and
-  `VERIFY`, rendered by the installer, and nothing renders it again within one core version. So the scaffold ticket
-  also owns `.github/workflows/factory-ci.yml`, sets its `SETUP` and `VERIFY` values (and the toolchain step, pinned
-  as in SKILL.md step 4.2) to the new commands, and has an acceptance criterion that the PR's `Factory CI / verify`
-  job runs the real verify. Until it does, the placeholder keeps that job red (above). Pushing a change under
-  `.github/workflows/` needs the agent token's Workflows permission when the project uses agent tokens
-  (`docs/agent-tokens.md` in the factory repo, step 3; [the core's GitHub access mapping](../../../../.factory/reference/github-access.md), `.factory/reference/github-access.md` in a project):
-  a person grants it for that ticket. At the next `factory-update`, that hand-rendered workflow shows as a local edit;
-  discarding it takes the newly rendered one, which carries the same commands from `factory.yaml`.
+- **And the CI workflows, in the same ticket:** `.github/workflows/factory-ci.yml` (and the nightly, when there is
+  one) holds its own copy of `SETUP` and `VERIFY`, rendered by the installer. So the scaffold ticket also owns the
+  factory workflows and `.factory/core.lock`, sets `ci.services` in `factory.yaml` when its tests need a container
+  (a database, a cache), and renders the workflows again from the installed core with the new answers and the
+  pinned toolchain step ([values.md › Rendering the workflows again](values.md#rendering-the-workflows-again):
+  `factory-install apply --rerender`), never by hand: a hand edit leaves `.factory/core.lock` differing, so
+  `factory doctor` fails and every `factory-update` stops on the file. Its acceptance criteria are that the PR's
+  `Factory CI / verify` job runs the real verify and that `factory-install check` prints `ok`. Until then, the
+  placeholder keeps that job red (above). Pushing a change under `.github/workflows/` needs the agent token's
+  Workflows permission when the project uses agent tokens (`docs/agent-tokens.md` in the factory repo, step 3;
+  [the core's GitHub access mapping](../../../../.factory/reference/github-access.md), `.factory/reference/github-access.md` in a project):
+  a person grants it for that ticket. Every later `factory-update` renders the workflows from `factory.yaml` again,
+  services included, so the update shows no edited file for them.
 - **The handoff:** write all of this into the installed `AGENTS.md` › Stack (SKILL.md step 5), where `factory-plan`
   and `factory-tickets` read the rules, and list it in the install PR's human steps too.
 

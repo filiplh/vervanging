@@ -125,6 +125,9 @@ phases may overlap, follow it. Either way the list shows it, as an agent's call 
 not overlap: compare the globs, not the strings (`a/**` overlaps `a/b/**`; board.md › Owned paths). When two slices
 must touch the same path, either one is Blocked by the other, or the path is a shared registry both only add to,
 marked `(append-only)`. Prefer narrow paths over a whole tree: a ticket that owns `src/**` blocks every other ticket.
+Owned paths also include the test files the change needs: new test files, and existing tests that assert the
+behaviour the ticket changes on purpose. Search the tests for the function, screen or message being changed, and list
+what you find. A test file listed only for that reason may be marked `(tests)`; it still counts for the overlap rule.
 
 ## 3. Pick the labels
 

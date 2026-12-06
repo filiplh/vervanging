@@ -112,6 +112,10 @@ registries. Two issues overlap when a path could match an entry of both (compare
 `a/**` overlaps `a/b/**`). Append-only entries never count as an overlap. Issues in progress and in review both
 hold their paths.
 
+Owned paths include the test files the change needs: new test files, and existing tests that assert the behaviour the
+issue changes on purpose (search the tests for the function, screen or message being changed). A test file listed
+only for that reason may be marked `(tests)`; unlike `(append-only)`, it still counts as an overlap.
+
 **Brownfield boards.** An older issue may have no "Owned paths" heading, no "Work kind:" line or no milestone. Before
 claiming it, the lead adds what is missing in a lead comment (owned paths, work kind, tier), sets the milestone, and
 then proceeds. The latest such comment counts as the issue's paths and kind for the overlap check above.
