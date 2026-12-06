@@ -796,10 +796,64 @@ final class SpelersUITests: XCTestCase {
     /// The toolbar + (#177).
     @MainActor private var addButton: XCUIElement { app.buttons["spelers.add"] }
 
-    /// Scrolls the list until the element is on screen.
+    /// Scrolls the list until the element can be tapped where it is. Swipes only until the element exists; from there a
+    /// measured drag puts it in the clear, as a swipe can carry it past the space between the bars (#223, #232).
     @MainActor private func reveal(_ element: XCUIElement) {
         let list = app.collectionViews.firstMatch
-        for _ in 0..<8 where !inView(element) { list.swipeUp() }
+        for _ in 0..<8 {
+            if element.exists, isReachable(element) || nudgeIntoTheClear(element, in: list) { return }
+            list.swipeUp(velocity: .slow)
+        }
+    }
+
+    /// Whether the element can be tapped where it is: on screen, below the navigation bar and above the tab bar.
+    /// `inView` alone counts an element under either bar, and a tap there lands on the bar (#237).
+    @MainActor private func isReachable(_ element: XCUIElement) -> Bool {
+        guard inView(element) else { return false }
+        let (top, bottom) = clearSpace(for: element)
+        return element.frame.minY >= top && element.frame.maxY <= bottom
+    }
+
+    /// Between the navigation bar and the tab bar where it floats over the element (or the screen's bottom).
+    @MainActor private func clearSpace(for element: XCUIElement) -> (top: CGFloat, bottom: CGFloat) {
+        let navigationBar = app.navigationBars["Spelers"]
+        let top = navigationBar.exists ? navigationBar.frame.maxY : app.frame.minY
+        let tabBar = app.tabBars.firstMatch
+        let frame = element.frame
+        guard tabBar.exists, tabBar.frame.minX < frame.maxX, tabBar.frame.maxX > frame.minX else {
+            return (top, app.frame.maxY)
+        }
+        return (top, min(app.frame.maxY, tabBar.frame.minY))
+    }
+
+    /// Drags the list by just the distance that puts an element that exists into the clear, 24 pt from the navigation
+    /// bar and from the tab bar, then says whether it can be tapped there. As SetupUITests' `nudgeIntoTheClear` (#229):
+    /// the drag is slow and holds before it lets go, so the list does not glide on (a swipe flings it a distance that
+    /// varies with how the events arrive, #223). It starts at the rows' leading edge, on the number, not on a button.
+    @MainActor private func nudgeIntoTheClear(_ element: XCUIElement, in list: XCUIElement) -> Bool {
+        let screen = app.frame
+        for _ in 0..<4 {
+            guard element.exists else { return false }
+            let frame = element.frame
+            let space = clearSpace(for: element)
+            let top = space.top + 24, bottom = space.bottom - 24
+            let shift: CGFloat
+            if frame.minY < top {
+                shift = top - frame.minY + 16
+            } else if frame.maxY > bottom, frame.height < bottom - top {
+                shift = bottom - frame.maxY - 16
+            } else {
+                return isReachable(element)
+            }
+            // At most a third of the screen per drag, so the drag stays in the list; the loop takes the rest.
+            let limit = screen.height / 3
+            let step = min(max(shift, -limit), limit)
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: list.frame.minX + 8, dy: screen.midY - step / 2))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
+                        thenHoldForDuration: 0.3)
+        }
+        return isReachable(element)
     }
 
     @MainActor private func launch() {
