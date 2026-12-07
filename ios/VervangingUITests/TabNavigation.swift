@@ -34,6 +34,21 @@ extension XCUIApplication {
         return false
     }
 
+    /// After a launch onto a screen with the tab bar: fails, with the tab's frame and whether it was hittable, unless
+    /// the app is really on screen within 10 s, which is when the tab can be tapped. Call it before the first action
+    /// after a launch that opens no tab: a tap or a read of hittability while the window is not shown yet goes wrong.
+    @MainActor func waitUntilOnScreen(tab title: String = "Spelers", file: StaticString = #filePath, line: UInt = #line) {
+        let start = Date()
+        guard waitUntilTabCanBeTapped(title) else {
+            let tab = tabButton(title)
+            XCTFail("The app was not on screen within 10 s of launch: the \(title) tab has exists \(tab.exists), "
+                    + "frame \(tab.frame), isHittable \(tab.exists && tab.isHittable)", file: file, line: line)
+            return
+        }
+        let waited = Date().timeIntervalSince(start)
+        if waited > 1 { print("waitUntilOnScreen: waited \(String(format: "%.1f", waited)) s for the \(title) tab") }
+    }
+
     /// Opens the tab and waits for its screen: the navigation bar with the tab's title. Taps a second time when the
     /// first tap did not open the screen within 5 s (a tap during the window's zoom misses). Fails with the tab's
     /// frame and whether it was hittable when the tab never can be tapped or the screen never opens.

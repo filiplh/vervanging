@@ -76,6 +76,7 @@ final class EndUITests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        app.waitUntilOnScreen()
         XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
     }
@@ -105,6 +106,7 @@ final class EndUITests: XCTestCase {
         try plantHistory(["1": 1000, "2": 4000, "3": 600])
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        app.waitUntilOnScreen()
         XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
         XCTAssertEqual(element("spelers.total.4").label, "speeltijd 16:40 min")
         XCTAssertEqual(element("spelers.total.7").label, "speeltijd 1:06:40 min", "h:mm:ss from an hour on")
