@@ -38,18 +38,17 @@ final class TabBarUITests: XCTestCase {
     /// Ten turns on Spelers, then the same on Match: the selected tab stays selected, hittable and in its place.
     @MainActor
     func testTheSelectedTabStaysSelectedAndInPlaceAfterTurning() throws {
-        app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        launch()
         checkTabs(selected: "Spelers", other: "Match", "upright on Spelers")
-        tab("Match").tap()
+        app.openTab("Match")
         XCTAssertTrue(waitUntil { self.tab("Match").isSelected }, "Match is selected after tapping it")
         checkTabs(selected: "Match", other: "Spelers", "upright on Match")
-        tab("Spelers").tap()
+        app.openTab("Spelers")
         XCTAssertTrue(waitUntil { self.tab("Spelers").isSelected }, "Spelers is selected after tapping it")
 
         try skipUnlessTheScreenTurns()
         try turnTenTimes(selected: "Spelers", other: "Match", label: "spelers")
-        tab("Match").tap()
+        app.openTab("Match")
         XCTAssertTrue(waitUntil { self.tab("Match").isSelected }, "Match is selected after tapping it")
         try turnTenTimes(selected: "Match", other: "Spelers", label: "match")
     }
@@ -59,15 +58,14 @@ final class TabBarUITests: XCTestCase {
     @MainActor
     func testTheTabsStayInPlaceAfterAMatchHidTheTabBar() throws {
         try plantRoster()
-        app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        launch()
         let spelersBefore = tab("Spelers").frame, matchBefore = tab("Match").frame
         save("after-match-00-before")
 
         startMatch()
         playToTheEnd()
         newMatch()
-        tab("Spelers").tap()
+        app.openTab("Spelers")
         XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 5))
         settle()
         save("after-match-01-spelers")
@@ -85,11 +83,10 @@ final class TabBarUITests: XCTestCase {
     @MainActor
     func testTheTabsComeBackInPlaceAfterTurningWhileTheTabBarWasHidden() throws {
         try plantRoster()
-        app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        launch()
         checkTabs(selected: "Spelers", other: "Match", "upright before the match")
         try skipUnlessTheScreenTurns()
-        tab("Match").tap()
+        app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
         let upright = (tab("Match").frame, tab("Spelers").frame)
         try turn(to: .landscapeLeft)
@@ -118,16 +115,24 @@ final class TabBarUITests: XCTestCase {
         assertSame(tab("Match").frame, left.0, "Match sits where it sat turned left before the match")
         assertSame(tab("Spelers").frame, left.1, "Spelers sits where it sat turned left before the match")
         try turn(to: .portrait)
-        tab("Spelers").tap()
+        app.openTab("Spelers")
         XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 5))
         checkTabs(selected: "Spelers", other: "Match", "Spelers picked after the tab bar came back")
     }
 
     // MARK: - Helpers
 
+    /// Launches on Spelers and waits until its tab can be tapped (#254): the accessibility tree can show Spelers
+    /// while the simulator still shows the home screen, and the tabs then read as not hittable.
+    @MainActor private func launch() {
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.waitUntilTabCanBeTapped("Spelers"), "the Spelers tab can be tapped after launch")
+    }
+
     /// Opens Match, picks the basisvijf and taps Start: the live screen opens at block 1, without the tab bar.
     @MainActor private func startMatch() {
-        tab("Match").tap()
+        app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
         for number in ["4", "7", "8", "10", "11"] { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
@@ -216,9 +221,7 @@ final class TabBarUITests: XCTestCase {
     }
 
     /// The tab bar button with that title. iOS 27's tab bar shows each tab as a button with the tab's title.
-    @MainActor private func tab(_ title: String) -> XCUIElement {
-        app.tabBars.buttons[title].exists ? app.tabBars.buttons[title] : app.buttons[title].firstMatch
-    }
+    @MainActor private func tab(_ title: String) -> XCUIElement { app.tabButton(title) }
 
     private func key(_ orientation: UIDeviceOrientation) -> String {
         switch orientation {

@@ -966,6 +966,8 @@ final class SpelersUITests: XCTestCase {
     @MainActor private func launch() {
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        // #254: the tree can show Spelers before the window is on screen; a first tap then misses.
+        XCTAssertTrue(app.waitUntilTabCanBeTapped("Spelers"), "the Spelers tab can be tapped after launch")
     }
 
     @MainActor private func field(_ id: String) -> XCUIElement { app.textFields[id] }
