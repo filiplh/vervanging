@@ -590,9 +590,8 @@ final class LiveUITests: XCTestCase {
     @MainActor private func startMatch(basisvijf: [String]) throws {
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
-        let tab = app.buttons["Match"].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
-        tab.tap()
+        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
         for number in basisvijf { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])

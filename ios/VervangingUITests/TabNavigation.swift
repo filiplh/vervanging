@@ -1,0 +1,63 @@
+import XCTest
+
+/// Opening a tab the same way in every UI test file (#254).
+///
+/// Right after `launch()` the app's accessibility tree can already show the Spelers screen and its tab bar while the
+/// simulator still shows the home screen and only then zooms the app's window in (seen in the recordings of all four
+/// misses in PR #250's runs, on a loaded simulator). XCTest then found the Match tab not hittable, computed the hit
+/// point {-1, -1} and tapped beside the tab bar, so the Match screen never opened. So: wait until the tab is hittable
+/// and holds still, tap it, wait for its screen, and tap once more if the screen did not come.
+extension XCUIApplication {
+    /// The tab's button: in the tab bar on the iPhone 17 Pro, in the system's side rail on the iPhone Duo's outer
+    /// screen. iOS 27 shows each tab as a button with the tab's title.
+    @MainActor func tabButton(_ title: String) -> XCUIElement {
+        let inTabBar = tabBars.buttons[title]
+        return inTabBar.exists ? inTabBar : buttons[title].firstMatch
+    }
+
+    /// Waits until the tab exists, is hittable and sits in the same place on two reads 0.2 s apart. False when that
+    /// does not happen within the timeout.
+    @MainActor func waitUntilTabCanBeTapped(_ title: String, timeout: TimeInterval = 10) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        var last: CGRect?
+        repeat {
+            let tab = tabButton(title)
+            if tab.exists, tab.isHittable {
+                let frame = tab.frame
+                if frame == last { return true }
+                last = frame
+            } else {
+                last = nil
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < end
+        return false
+    }
+
+    /// Opens the tab and waits for its screen: the navigation bar with the tab's title. Taps a second time when the
+    /// first tap did not open the screen within 5 s (a tap during the window's zoom misses). Fails with the tab's
+    /// frame and whether it was hittable when the tab never can be tapped or the screen never opens.
+    @MainActor func openTab(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        let screen = navigationBars[title]
+        for attempt in 1...2 {
+            let start = Date()
+            guard waitUntilTabCanBeTapped(title) else {
+                let tab = tabButton(title)
+                XCTFail("The \(title) tab could not be tapped within 10 s (try \(attempt)): exists \(tab.exists), "
+                        + "frame \(tab.frame), isHittable \(tab.exists && tab.isHittable)", file: file, line: line)
+                return
+            }
+            let waited = Date().timeIntervalSince(start)
+            if waited > 1 { print("openTab: waited \(String(format: "%.1f", waited)) s for the \(title) tab (try \(attempt))") }
+            tabButton(title).tap()
+            if screen.waitForExistence(timeout: 5) {
+                if attempt > 1 { print("openTab: the \(title) screen opened on the second tap") }
+                return
+            }
+            print("openTab: the \(title) screen did not open after tap \(attempt)")
+        }
+        let tab = tabButton(title)
+        XCTFail("The \(title) navigation bar did not appear after two taps on the \(title) tab: exists \(tab.exists), "
+                + "frame \(tab.frame), isHittable \(tab.exists && tab.isHittable)", file: file, line: line)
+    }
+}

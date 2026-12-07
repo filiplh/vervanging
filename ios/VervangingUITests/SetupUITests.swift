@@ -517,9 +517,8 @@ final class SetupUITests: XCTestCase {
 
     /// The Match tab: in the tab bar on the iPhone 17 Pro, in the system's side rail on the iPhone Duo's outer screen.
     @MainActor private func openSetupTab() {
-        let tab = app.buttons["Match"].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
-        tab.tap()
+        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
     }
 
