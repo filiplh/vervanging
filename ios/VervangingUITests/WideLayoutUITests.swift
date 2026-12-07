@@ -542,6 +542,38 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5), "Start opens the live screen")
     }
 
+    /// Turning to the wide layout and back leaves no animation unfinished (#253): after each turn the next action goes
+    /// ahead as soon as the app is idle, instead of waiting out XCTest's 60 s limit for animations that never end. The
+    /// setup list was rebuilt at each switch, and in about one turn in six the old list went while the turn still
+    /// animated its bottom edge effect, so that animation never ended. A turn does not always land that way, so the
+    /// test turns ten times each way. ⚠ Before the fix it caught the fault in most runs, not all (it is about timing).
+    @MainActor
+    func testTurningToTheWideLayoutAndBackLeavesTheAppIdle() throws {
+        try plantLongNameRoster()
+        app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
+        launchOnSetup()
+        let title = app.navigationBars["Match"]
+        for turn in 1...10 {
+            try turnToLandscape()
+            XCTAssertTrue(waitUntil { self.planColumn().exists }, "turn \(turn): the wide setup has its plan column")
+            assertNextActionIsNotHeldUp(on: title, "turn \(turn) to the wide layout")
+            XCUIDevice.shared.orientation = .portrait
+            XCTAssertTrue(waitUntil { self.window().frame.height > self.window().frame.width }, "turn \(turn): upright")
+            XCTAssertTrue(waitUntil { !self.planColumn().exists }, "turn \(turn): back to the phone layout")
+            assertNextActionIsNotHeldUp(on: title, "turn \(turn) back to the phone layout")
+        }
+    }
+
+    /// Times one harmless action (a press on the navigation bar, which XCTest only sends once the app is idle): with an
+    /// animation that never ends it takes XCTest's whole 60 s idle limit, otherwise a second or two.
+    @MainActor private func assertNextActionIsNotHeldUp(on bar: XCUIElement, _ context: String) {
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "\(context): the navigation bar")
+        let started = Date()
+        bar.press(forDuration: 0.05)
+        let took = Date().timeIntervalSince(started)
+        XCTAssertLessThan(took, 30, "\(context): the next action waited \(Int(took)) s for the app to go idle")
+    }
+
     /// Drags the list in small steps until the element sits wholly between the navigation bar and `limit`. `isHittable`
     /// does not see the Start bar or the tab bar floating over a row, so a tap there would land on the bar instead.
     @MainActor private func bringIntoClearView(_ element: XCUIElement, in list: XCUIElement, above limit: CGFloat) {

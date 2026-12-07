@@ -102,9 +102,7 @@ private struct SetupContent: View {
         if model.players.count < SetupModel.onCourt {
             tooFewPlayers
         } else {
-            Group {
-                if layout.isWide { wideLayout } else { phoneLayout }
-            }
+            columns
             .measuresWideLayout($layout)
             // A large title stands over the left column only and would leave an empty band above the plan, so the wide
             // layout has a small title and both columns start right under it (#143).
@@ -141,30 +139,32 @@ private struct SetupContent: View {
         opponentSection
     }
 
-    /// One list: the setup, then the plan.
-    private var phoneLayout: some View {
-        List {
-            setupSections
-            planSection
-        }
-        .wisselPage()
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaBar(edge: .bottom) { startBar }
-    }
-
-    /// The setup in a narrower list on the left, the plan beside it, so the whole plan grid and Start are in view
-    /// without scrolling on the Duo's inner screen (decision #41). Each column keeps its content inside its own margins,
-    /// so a clear gap sets the two apart (#143). ⚠ Column widths and gap chosen by the agent.
-    private var wideLayout: some View {
+    /// The phone layout is one list: the setup, then the plan, with Start in a bar under it. The wide layout puts the
+    /// setup in a narrower list on the left and the plan beside it, so the whole plan grid and Start are in view without
+    /// scrolling on the Duo's inner screen (decision #41). Each column keeps its content inside its own margins, so a
+    /// clear gap sets the two apart (#143). ⚠ Column widths and gap chosen by the agent.
+    ///
+    /// Both layouts share this one structure, so the setup list is the same list in each and survives a switch between
+    /// them (#253). A switch comes while the system still animates the screen's turn (or unfold); were the list rebuilt
+    /// then, the old one would go with that animation unfinished on its bottom edge effect, the animation would never
+    /// report its end, and the app would never count as idle again for XCTest.
+    private var columns: some View {
         GeometryReader { proxy in
             HStack(spacing: 0) {
-                List { setupSections }
-                    .wisselPage()
-                    .scrollDismissesKeyboard(.interactively)
-                    .contentMargins(.leading, 16, for: .scrollContent)
-                    .contentMargins(.trailing, 12, for: .scrollContent)
-                    .frame(width: min(332, max(296, proxy.size.width * 0.4)))
-                planColumn
+                List {
+                    setupSections
+                    if !layout.isWide { planSection }
+                }
+                .wisselPage()
+                .scrollDismissesKeyboard(.interactively)
+                .contentMargins(.leading, layout.isWide ? 16 : nil, for: .scrollContent)
+                .contentMargins(.trailing, layout.isWide ? 12 : nil, for: .scrollContent)
+                .frame(width: layout.isWide ? min(332, max(296, proxy.size.width * 0.4)) : nil)
+                // In the wide layout Start sits under the plan column instead (#150).
+                .safeAreaBar(edge: .bottom) {
+                    if !layout.isWide { startBar }
+                }
+                if layout.isWide { planColumn }
             }
         }
     }
