@@ -682,7 +682,10 @@ final class LiveUITests: XCTestCase {
         let keep = try XCTUnwrap(elements("live.off.").first?.label)
         let menu = app.buttons["live.zone.keep"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        menu.tap()
+        // On the iPhone Duo's outer screen In the zone sits under the Wissel bar at scroll 0 with two rows on the board
+        // (y 572 against the bar's 578): a tap where it is lands on Wissel. So it is brought into the clear first, as
+        // every other control in these tests (#263).
+        tapReveal(menu)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
             .firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "\(keep) in the menu")
@@ -715,6 +718,11 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the live screen")
         // Turned, the phone is 874 × 402 pt: the canvas is scaled to 402 / 669 of its size (see WideLayoutUITests).
         XCUIDevice.shared.orientation = .landscapeLeft
+        // ⚠ The Duo simulator's outer screen does not turn (#263, as in WideLayoutUITests): there the test skips and
+        // runs on a phone that turns, such as the iPhone 17 Pro.
+        let window = app.windows.matching(NSPredicate(format: "identifier != %@", "debug.canvas")).firstMatch
+        let turned = waitUntil { window.frame.width > window.frame.height }
+        try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
         XCTAssertTrue(waitUntil { abs(canvas.frame.height - 402) < 2 }, "the canvas fills the turned phone's height")
         try assertOneShapeThroughTheMatch("inner-turned", onScreen: true, readWords: false)
     }
@@ -937,10 +945,13 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(wisselButton().waitForExistence(timeout: 5))
     }
 
+    /// The back button: in the navigation bar on the iPhone 17 Pro; on the iPhone Duo's outer screen the system shows it
+    /// in a side column, outside the navigation bar, as the button `BackButton` without a label (#263).
     @MainActor private func goBackToSetup() {
-        let back = app.navigationBars.buttons["Match"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
-        back.tap()
+        let inBar = app.navigationBars.buttons["Match"].firstMatch
+        let inColumn = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(waitUntil { inBar.exists || inColumn.exists }, "the back button to setup")
+        (inBar.exists ? inBar : inColumn).tap()
         XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
     }
 

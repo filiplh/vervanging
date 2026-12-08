@@ -33,6 +33,10 @@ struct LiveScreen: View {
     @State private var wholeMessageHeight: CGFloat = 0
     /// What the phone layout needs to know whether the substitution board fits above the Wissel bar at scroll 0 (#260).
     @State private var boardFit = BoardFit()
+    /// The page's scroll position, so the phone layout can go back to its top edge after an action (#263).
+    @State private var scrollPosition = ScrollPosition()
+    /// Set when the phone layout brought the line under the last action into view, until the coach scrolls (#263).
+    @State private var revealsTop = false
     /// Reduce Motion: the boards' numbers then swap without rolling (#174).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -98,7 +102,18 @@ struct LiveScreen: View {
                 // minutes table (or tapped Uit there): it is the only answer to the tap (PR #130 review). Choosing In the
                 // zone, or switching Extra minuten, brings the zone choice into view, as the web does for its toggle
                 // (#74). Both scroll only as far as needed, so a line already in view does not move the page.
-                .onChange(of: model.actions) { reveal(Self.messageID, proxy) }
+                .scrollPosition($scrollPosition)
+                // On the Duo's outer screen the title in the page hides as the page scrolls down and comes back as it
+                // nears its top, and the page's top inset follows it (measured in the simulator: 82 pt at scroll 0, 24 pt
+                // scrolled down, back up step by step on the way to the top). After a reveal the page follows each step
+                // to its new top edge, so the line is not left under the title; the coach's own scroll ends that (#263).
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, _ in
+                    if revealsTop { scrollToTop() }
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting { revealsTop = false }
+                }
+                .onChange(of: model.actions) { revealMessage(proxy) }
                 .onChange(of: model.zone) { _, zone in if zone != nil { reveal(Self.zoneID, proxy) } }
             }
             // The width the wide layout's columns share: the page's, less its side padding.
@@ -146,6 +161,23 @@ struct LiveScreen: View {
     private func reveal(_ id: String, _ proxy: ScrollViewProxy) {
         Task { @MainActor in
             withAnimation(.snappy) { proxy.scrollTo(id, anchor: nil) }
+        }
+    }
+
+    /// Brings the line under the last action into view. On the phone it is the first thing in the page, so the page goes
+    /// to its top edge, which a page already there does not move (#239). Scrolling to the line's id, or once to the top
+    /// edge, left it under the title on the iPhone Duo's outer screen: the scroll was aimed with the title hidden, and the
+    /// title came back over the line, so a refusal after Uit in the minutes table was never seen (#263, simulator). In
+    /// the wide layouts the line sits lower in its column, and its id is used as before.
+    private func revealMessage(_ proxy: ScrollViewProxy) {
+        guard layout == .phone else { return reveal(Self.messageID, proxy) }
+        revealsTop = true
+        scrollToTop()
+    }
+
+    private func scrollToTop() {
+        Task { @MainActor in
+            withAnimation(.snappy) { scrollPosition.scrollTo(edge: .top) }
         }
     }
 
