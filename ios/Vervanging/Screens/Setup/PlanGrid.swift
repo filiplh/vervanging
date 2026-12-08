@@ -47,26 +47,26 @@ struct PlanGrid: View {
 
     /// The gaps of the live time board's LED strip (`LEDStrip` in `LiveBoards.swift`, #174): between two blocks of a
     /// quarter, and between two quarters.
-    static let segmentGap: CGFloat = 3
-    static let quarterGap: CGFloat = 8
+    nonisolated static let segmentGap: CGFloat = 3
+    nonisolated static let quarterGap: CGFloat = 8
 
     /// A row's own height and the gap between rows at full size: together one 44 pt tap target per row.
-    static let fullPitch = AttendanceTable.lineHeight + 2 * AttendanceTable.targetOutset
+    nonisolated static let fullPitch = AttendanceTable.lineHeight + 2 * AttendanceTable.targetOutset
     /// The least pitch the inner screen may give a row: a row of 24 pt still holds the jersey number, the name and a lit
     /// dot on one line at the default text size, with a 2 pt gap for the line between rows.
-    static let leastPitch: CGFloat = 26
-    private static let leastGap: CGFloat = 2
+    nonisolated static let leastPitch: CGFloat = 26
+    private nonisolated static let leastGap: CGFloat = 2
 
     /// A row's own height and the gap under it at this pitch: the gap shrinks from 8 pt to 2 pt first, then the row
     /// from 36 pt; never below ``leastPitch``.
-    static func metrics(pitch: CGFloat) -> (row: CGFloat, gap: CGFloat) {
+    nonisolated static func metrics(pitch: CGFloat) -> (row: CGFloat, gap: CGFloat) {
         let pitch = min(fullPitch, max(leastPitch, pitch))
         let gap = min(fullPitch - AttendanceTable.lineHeight, max(leastGap, pitch - AttendanceTable.lineHeight))
         return (pitch - gap, gap)
     }
 
     /// The height `rows` rows take at this pitch: every row, and the gaps between them (none after the last).
-    static func rowsHeight(pitch: CGFloat, rows: Int) -> CGFloat {
+    nonisolated static func rowsHeight(pitch: CGFloat, rows: Int) -> CGFloat {
         guard rows > 0 else { return 0 }
         let (row, gap) = metrics(pitch: pitch)
         return CGFloat(rows) * row + CGFloat(rows - 1) * gap
@@ -74,14 +74,14 @@ struct PlanGrid: View {
 
     /// The largest pitch, from ``leastPitch`` to the full 44 pt in half points, at which `rows` rows fit in `height`.
     /// When even the least pitch does not fit, the least pitch: the plan then scrolls.
-    static func pitch(fitting height: CGFloat, rows: Int) -> CGFloat {
+    nonisolated static func pitch(fitting height: CGFloat, rows: Int) -> CGFloat {
         var pitch = fullPitch
         while pitch > leastPitch, rowsHeight(pitch: pitch, rows: rows) > height { pitch -= 0.5 }
         return pitch
     }
 
     /// The room the gaps of a strip take: ``segmentGap`` between two blocks of a quarter, ``quarterGap`` between quarters.
-    static func gapsWidth(blocks: Int, perQuarter: Int) -> CGFloat {
+    nonisolated static func gapsWidth(blocks: Int, perQuarter: Int) -> CGFloat {
         guard blocks > 0 else { return 0 }
         let quarters = (blocks + max(1, perQuarter) - 1) / max(1, perQuarter)
         return CGFloat(quarters - 1) * quarterGap + CGFloat(blocks - quarters) * segmentGap
@@ -91,7 +91,7 @@ struct PlanGrid: View {
     /// segment is equally wide, a whole number of pixels at the screen's `scale`, with ``segmentGap`` between two blocks
     /// and ``quarterGap`` between two quarters; the few pixels left over are split before and after the strip, so it
     /// stays centred. The block numbers over the strips use the same slots, so each number stands over its segments.
-    static func segmentSlots(width: CGFloat, blocks: Int, perQuarter: Int, scale: CGFloat)
+    nonisolated static func segmentSlots(width: CGFloat, blocks: Int, perQuarter: Int, scale: CGFloat)
         -> [(x: CGFloat, width: CGFloat)] {
         guard blocks > 0 else { return [] }
         let perQuarter = max(1, perQuarter)
