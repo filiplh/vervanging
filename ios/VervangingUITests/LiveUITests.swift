@@ -334,39 +334,48 @@ final class LiveUITests: XCTestCase {
                         shot: XCUIScreen.main.screenshot())
     }
 
-    /// Checks every look: a line cut on the screen is a button and leaves room at the end of the slot, where the cue is
-    /// drawn; a line that fits is plain text and reaches the end of the slot, so no cue has room. The end of the slot is
-    /// where the lines that fit end (the line takes the slot's whole width).
+    /// Checks every look: a line cut on the screen is a button, and the cue is drawn at the end of its second line; a
+    /// line that fits is plain text. The short line ("Ongedaan gemaakt.") leaves that corner empty, so no cue is drawn
+    /// there. (A cut line's frame to the UI tests is the whole row, cue and all; the cut text itself ends well before the
+    /// corner, which holds the cue alone.) The line starts at the same height every time: the slot does not move.
     @MainActor private func assertCue(_ looks: [LineLook]) throws {
         let fits = looks.filter { !$0.cutOnScreen }
         let cut = looks.filter(\.cutOnScreen)
         XCTAssertFalse(fits.isEmpty, "a line that fits was seen")
         XCTAssertFalse(cut.isEmpty, "a cut line was seen")
-        let end = try XCTUnwrap(fits.map(\.frame.maxX).max())
+        let top = try XCTUnwrap(looks.first?.frame.minY)
+        for look in looks {
+            XCTAssertEqual(look.frame.minY, top, accuracy: 1, "\(look.context): the line starts where it always does")
+        }
         for look in fits {
             XCTAssertFalse(look.isButton, "\(look.context): a line that fits is no button")
             XCTAssertTrue(look.isText, "\(look.context): a line that fits is plain text")
-            XCTAssertEqual(look.frame.maxX, end, accuracy: 1, "\(look.context): no room for a cue")
-            XCTAssertEqual(try inkPixels(look, upTo: end), 0, "\(look.context): no cue")
+            if look.label.count < 30 {
+                XCTAssertEqual(try cornerInk(look), 0, "\(look.context): no cue at the end of the slot")
+            }
         }
         for look in cut {
             XCTAssertTrue(look.isButton, "\(look.context): a cut line is a button to VoiceOver")
             XCTAssertFalse(look.isText, "\(look.context): a cut line is not plain text")
             XCTAssertGreaterThan(look.label.count, 60, "\(look.context): VoiceOver reads it whole: \(look.label)")
-            XCTAssertGreaterThanOrEqual(end - look.frame.maxX, 8, "\(look.context): room for the cue at the end")
-            XCTAssertGreaterThan(try inkPixels(look, upTo: end), 20, "\(look.context): the cue is drawn there")
+            XCTAssertGreaterThan(try cornerInk(look), 20, "\(look.context): the cue is drawn at the end of the slot")
         }
     }
 
-    /// The pixels in the strip between the end of the line and the end of the slot, as high as the line, that differ
-    /// clearly from the strip's top-left pixel (the page).
-    @MainActor private func inkPixels(_ look: LineLook, upTo end: CGFloat) throws -> Int {
-        guard end - look.frame.maxX >= 1 else { return 0 }
-        let image = look.shot.image
+    /// The pixels in the line's bottom-right corner (its last 4%, at most 14 pt, of its second line) that differ clearly
+    /// from the page.
+    @MainActor private func cornerInk(_ look: LineLook) throws -> Int {
+        let width = min(14, look.frame.width * 0.04)
+        let corner = CGRect(x: look.frame.maxX - width, y: look.frame.midY, width: width, height: look.frame.height / 2)
+        return try inkPixels(in: corner, of: look.shot)
+    }
+
+    @MainActor private func inkPixels(in rect: CGRect, of shot: XCUIScreenshot) throws -> Int {
+        let image = shot.image
         let cgImage = try XCTUnwrap(image.cgImage)
         let scale = image.scale
-        let strip = CGRect(x: look.frame.maxX * scale, y: look.frame.minY * scale,
-                           width: (end - look.frame.maxX) * scale, height: look.frame.height * scale).integral
+        let strip = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale,
+                           height: rect.height * scale).integral
         let cropped = try XCTUnwrap(cgImage.cropping(to: strip))
         let width = cropped.width, height = cropped.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -377,7 +386,13 @@ final class LiveUITests: XCTestCase {
                                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
-        let page = (Int(pixels[0]), Int(pixels[1]), Int(pixels[2]))
+        // The page: the colour most pixels have.
+        var counts: [Int: Int] = [:]
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            counts[Int(pixels[i]) << 16 | Int(pixels[i + 1]) << 8 | Int(pixels[i + 2]), default: 0] += 1
+        }
+        let mode = counts.max { $0.value < $1.value }?.key ?? 0
+        let page = (mode >> 16 & 0xFF, mode >> 8 & 0xFF, mode & 0xFF)
         var ink = 0
         for i in stride(from: 0, to: pixels.count, by: 4) {
             let difference = abs(Int(pixels[i]) - page.0) + abs(Int(pixels[i + 1]) - page.1)
