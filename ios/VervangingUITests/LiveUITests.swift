@@ -267,13 +267,22 @@ final class LiveUITests: XCTestCase {
         looks.append(try lookAtLine("block \(block) again"))
         assertShape(first, onScreen: true, sheet: true, "block \(block) again")
 
-        // Straight from the cut line to the next one, of two names: it fits the slot's whole width, but would need a third
-        // line in the width left beside the cue. It must lose the cue, as when it comes after a line that fits (review of
-        // #259). The same line reached both ways must look the same.
-        let next = block + 1
-        tapWissel(expecting: "Blok \(next) van 12")
-        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(next).") != nil)
-        let afterCut = try lookAtLine("block \(next), straight after the cut line")
+        // Straight from a cut line to a line of two names: it fits the slot's whole width, but would need a third line in
+        // the width left beside the cue. It must lose the cue, as when it comes after a line that fits (review of #259).
+        // The plan is walked on from the cut line until a line of two names comes straight after a cut one; then the same
+        // line is reached again after a line that fits, and must look the same.
+        var next = block
+        var previousCut = looks.last!.cutOnScreen
+        var found: LineLook?
+        while found == nil, next < 11 {
+            next += 1
+            tapWissel(expecting: "Blok \(next) van 12")
+            XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(next).") != nil)
+            let look = try lookAtLine("block \(next), straight after a line that is \(previousCut ? "cut" : "whole")")
+            if previousCut, look.label.filter({ $0 == "#" }).count == 2 { found = look } else { looks.append(look) }
+            previousCut = look.cutOnScreen
+        }
+        let afterCut = try XCTUnwrap(found, "no line of two names straight after a cut line in this plan")
         app.buttons["live.undo"].tap()
         XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
         tapWissel(expecting: "Blok \(next) van 12")
