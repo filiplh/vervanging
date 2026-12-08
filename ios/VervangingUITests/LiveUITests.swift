@@ -97,6 +97,8 @@ final class LiveUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Blok 4 van 12"].waitForExistence(timeout: 10), "the app opens on the match")
         XCTAssertTrue(wisselButton().waitForExistence(timeout: 5))
+        // The live screen has no tab bar, so its on-screen signal is the Wissel button (#254, #256).
+        waitUntilLiveIsOnScreen()
         XCTAssertEqual(labels("live.court."), court)
         XCTAssertEqual(labels("live.off."), off)
         XCTAssertEqual(labels("live.on."), on)
@@ -577,6 +579,53 @@ final class LiveUITests: XCTestCase {
         XCTAssertFalse(app.buttons["live.undo"].isEnabled)
     }
 
+    // MARK: - Turning mid-match (#256)
+
+    /// Turning the phone to the wide layout and back, mid-match, leaves the app idle: the next action after every turn
+    /// goes ahead within seconds. On the setup before #253 about one turn in six left a UIView animation open on a freed
+    /// layer, and every later action then waited XCTest's whole 60 s idle limit (WideLayoutUITests
+    /// `testTurningToTheWideLayoutAndBackLeavesTheAppIdle`). The live screen keeps one scroll view for all its layouts.
+    @MainActor
+    func testTurningTheLiveScreenToTheWideLayoutAndBackLeavesTheAppIdle() throws {
+        try plantRoster(12)
+        app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        for block in 2...3 { tapWissel(expecting: "Blok \(block) van 12") }
+        let window = app.windows.firstMatch
+        for turn in 1...20 {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let turned = waitUntil { window.frame.width > window.frame.height }
+            try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
+            XCTAssertTrue(waitUntil { self.isWideLive() }, "turn \(turn): the minutes table sits beside the court")
+            assertNextActionIsNotHeldUp("turn \(turn) to the wide layout")
+            XCUIDevice.shared.orientation = .portrait
+            XCTAssertTrue(waitUntil { window.frame.height > window.frame.width }, "turn \(turn): upright")
+            XCTAssertTrue(waitUntil { !self.isWideLive() }, "turn \(turn): back to the phone layout")
+            assertNextActionIsNotHeldUp("turn \(turn) back to the phone layout")
+        }
+        // The match goes on after the turns.
+        tapWissel(expecting: "Blok 4 van 12")
+    }
+
+    /// Times one harmless action (a press on the navigation bar, which XCTest only sends once the app is idle): with an
+    /// animation that never ends it takes XCTest's whole 60 s idle limit, otherwise a second or two.
+    @MainActor private func assertNextActionIsNotHeldUp(_ context: String) {
+        let bar = app.navigationBars.firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "\(context): the navigation bar")
+        let started = Date()
+        bar.press(forDuration: 0.05)
+        let took = Date().timeIntervalSince(started)
+        print("turn timing: \(context): \(String(format: "%.2f", took)) s")
+        XCTAssertLessThan(took, 30, "\(context): the next action waited \(Int(took)) s for the app to go idle")
+    }
+
+    /// The wide layout (either way round): the first player's row of the minutes table sits beside who is on court.
+    @MainActor private func isWideLive() -> Bool {
+        let row = tableRow(numbers[0])
+        guard row.exists, let court = elements("live.court.").first else { return false }
+        return row.frame.minX >= court.frame.maxX - 1
+    }
+
     // MARK: - Helpers
 
     @MainActor private func plantRoster(_ count: Int, names: [String]? = nil) throws {
@@ -607,6 +656,33 @@ final class LiveUITests: XCTestCase {
     }
 
     @MainActor private func wisselButton() -> XCUIElement { app.buttons["live.wissel"] }
+
+    /// After a launch straight onto the live screen, which has no tab bar: fails unless the app is really on screen
+    /// within 10 s, which is when the Wissel button is hittable and sits in the same place on two reads 0.2 s apart
+    /// (the live screen's form of `waitUntilOnScreen()`, #254).
+    @MainActor private func waitUntilLiveIsOnScreen(file: StaticString = #filePath, line: UInt = #line) {
+        let start = Date()
+        let end = start.addingTimeInterval(10)
+        var last: CGRect?
+        repeat {
+            let button = wisselButton()
+            if button.exists, button.isHittable {
+                let frame = button.frame
+                if frame == last {
+                    let waited = Date().timeIntervalSince(start)
+                    if waited > 1 { print("waitUntilLiveIsOnScreen: waited \(String(format: "%.1f", waited)) s") }
+                    return
+                }
+                last = frame
+            } else {
+                last = nil
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < end
+        let button = wisselButton()
+        XCTFail("The live screen was not on screen within 10 s of launch: the Wissel button has exists \(button.exists), "
+                + "frame \(button.frame), isHittable \(button.exists && button.isHittable)", file: file, line: line)
+    }
 
     /// Taps Wissel (or Einde match) more than 600 ms after the last tap, and waits for the next block's title.
     @MainActor private func tapWissel(expecting title: String) {
