@@ -236,11 +236,7 @@ final class WideLayoutUITests: XCTestCase {
         let canvas = app.windows["debug.canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the live screen")
         let width = Double(canvasSpec.prefix { $0 != "x" })!
-        if canvasSpec.hasPrefix(Self.turnedCanvas.prefix(7)) {
-            XCUIDevice.shared.orientation = .landscapeLeft
-            // Turned, the phone is 874 × 402 pt: the canvas is scaled to 402 / 669 of its size.
-            XCTAssertTrue(waitUntil { abs(canvas.frame.height - 402) < 2 }, "the canvas fills the turned phone's height")
-        }
+        if canvasSpec.hasPrefix(Self.turnedCanvas.prefix(7)) { try turnForTheCanvas(canvas) }
         let scale = canvas.frame.width / width
         XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
         tapWissel(expecting: "Blok 2 van 12")
@@ -777,10 +773,7 @@ final class WideLayoutUITests: XCTestCase {
         let canvas = app.windows["debug.canvas.setup"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the setup")
         let width = Double(canvasSpec.prefix { $0 != "x" })!
-        if canvasSpec == Self.turnedCanvas {
-            XCUIDevice.shared.orientation = .landscapeLeft
-            XCTAssertTrue(waitUntil { abs(canvas.frame.height - 402) < 2 }, "the canvas fills the turned phone's height")
-        }
+        if canvasSpec == Self.turnedCanvas { try turnForTheCanvas(canvas) }
         let scale = canvas.frame.width / width
         let roster = long ? longNumbers : Array((numbers + extraNumbers).prefix(players))
         for number in roster.sorted(by: { Int($0)! < Int($1)! }).prefix(5) {
@@ -791,6 +784,7 @@ final class WideLayoutUITests: XCTestCase {
         }
         let grid = app.descendants(matching: .any)["setup.grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5), "the plan is there with a basisvijf")
+        try skipIfTheScreenCutsTheCanvas(canvas, spec: canvasSpec, scale: scale, grid: grid)
         XCTAssertTrue(waitUntil { self.planRows().count == players }, "a row for each of the \(players) players")
         let bar = app.descendants(matching: .any)["setup.actions"]
         let start = app.buttons["setup.start"]
@@ -980,6 +974,46 @@ final class WideLayoutUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         let turned = waitUntil { self.window().frame.width > self.window().frame.height }
         try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
+    }
+
+    /// The app's own window, not one of the debug canvas windows over it.
+    @MainActor private func phoneWindow() -> XCUIElement {
+        app.windows.matching(NSPredicate(format: "NOT (identifier BEGINSWITH %@)", "debug.canvas")).firstMatch
+    }
+
+    /// For the turned canvas: turns the phone, and waits until the canvas fills the turned phone's height (874 × 402 pt
+    /// on the iPhone 17 Pro, so the canvas is scaled to 402 / 669 of its size). ⚠ The Duo simulator's outer screen does
+    /// not turn (#265, as #263 found for LiveUITests): there the test skips, as `turnToLandscape` does, and runs on a
+    /// phone that turns, such as the iPhone 17 Pro. The turned canvas on an upright phone would sit under the phone's
+    /// status bar, which the turned inner screen does not have (see `DebugCanvas`).
+    @MainActor private func turnForTheCanvas(_ canvas: XCUIElement) throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let phone = phoneWindow()
+        let turned = waitUntil { phone.frame.width > phone.frame.height }
+        try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
+        XCTAssertTrue(waitUntil { abs(canvas.frame.height - phone.frame.height) < 2 },
+                      "the canvas fills the turned phone's height: \(canvas.frame) in \(phone.frame)")
+    }
+
+    /// The plan column's space on the right of the plan (`.padding(.trailing, 16)` in `SetupScreen.planColumn`).
+    private static let planColumnTrailingPadding: CGFloat = 16
+
+    /// Skips the inner screen's setup checks where the simulator's own screen takes part of the canvas. The canvas keeps
+    /// the phone's safe area where it is larger than the one it was given (`DebugCanvas`). On the iPhone Duo's outer
+    /// screen the upright canvas fills the whole width, so the outer screen's side column on the right takes about 100 pt
+    /// of it, and its bottom inset a few more points: the plan column is narrower and shorter than on the inner screen,
+    /// and 15 rows came 43 pt apart instead of 44 (#265, measured in the simulator). Those checks are about the inner
+    /// screen's room, so they cannot apply there; on the iPhone 17 Pro the canvas sits clear of the phone's bars.
+    /// Measured from the plan's right edge: it sits the column's padding inside the canvas's set trailing safe area.
+    @MainActor private func skipIfTheScreenCutsTheCanvas(_ canvas: XCUIElement, spec: String, scale: CGFloat,
+                                                       grid: XCUIElement) throws {
+        let insets = spec.split(separator: "@").dropFirst().first?.split(separator: ",").compactMap { Double($0) } ?? []
+        let trailing = insets.count == 4 ? CGFloat(insets[3]) : 0
+        func cut() -> CGFloat { (canvas.frame.maxX - grid.frame.maxX) / scale - trailing - Self.planColumnTrailingPadding }
+        // Given 5 s to settle, so a plan still moving into place is not taken for a cut canvas.
+        let clear = waitUntil { cut() <= 8 }
+        try XCTSkipUnless(clear, "the simulator's own safe area takes \(Int(cut().rounded())) pt on the right of the "
+                          + "\(spec) canvas (the iPhone Duo's outer screen), so it does not stand in for the inner screen")
     }
 
     /// Fifteen players with names of about 20 letters (#150, #152).
