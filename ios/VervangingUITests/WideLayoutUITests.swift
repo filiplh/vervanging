@@ -948,8 +948,11 @@ final class WideLayoutUITests: XCTestCase {
     }
 
     /// Everything the coach needs during a match (#143): also the last action.
+    /// Always after an action, so the line under it is there: plain text, or a button while it is cut (#244).
     @MainActor private func matchElements() -> [XCUIElement] {
-        wisselAndCourt() + [app.staticTexts["live.message"]].filter(\.exists) + minutesElements()
+        let message = app.descendants(matching: .any)["live.message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5), "the line under the last action is there")
+        return wisselAndCourt() + [message] + minutesElements()
     }
 
     @MainActor private func tableRow(_ number: String) -> XCUIElement {

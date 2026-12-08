@@ -35,6 +35,7 @@ final class LiveUITests: XCTestCase {
         app?.terminate()
         // The inner screen turned is checked on a turned phone; the next test starts upright.
         XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = .light
         if let storageDir { try? FileManager.default.removeItem(at: storageDir) }
     }
 
@@ -126,6 +127,8 @@ final class LiveUITests: XCTestCase {
         app.buttons["live.undo"].tap()
         XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5), "back one block, not two")
         XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
+        XCTAssertTrue(app.staticTexts["live.message"].exists, "a line that fits stays plain text (#244)")
+        XCTAssertFalse(app.buttons["live.message"].exists, "a line that fits is no button (#244)")
         XCTAssertEqual(labels("live.court."), courtInTwo)
         XCTAssertTrue(waitFor(app.buttons["live.undo"], enabled: false), "one step only")
         XCTAssertFalse(app.staticTexts["Blok 1 van 12"].exists)
@@ -158,16 +161,18 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(message(startingWith: wanted)?.hasPrefix(wanted) == true, message() ?? "no message")
         save("phone-live-long-names")
 
-        // The slot cuts the long confirmation; a tap shows it whole.
+        // A tap on the long confirmation shows it whole. (This one, of two names, fits its two lines at a smaller size, so
+        // it is not cut and shows no cue: the cut line and its cue are checked in
+        // `testACutLineEndsInACueAndIsAButtonAndALineThatFitsHasNoCue`, #244.)
         let confirmation = try XCTUnwrap(message())
-        XCTAssertGreaterThan(confirmation.count, 60, "a confirmation longer than the slot: \(confirmation)")
-        app.staticTexts["live.message"].tap()
+        XCTAssertGreaterThan(confirmation.count, 60, "a long confirmation: \(confirmation)")
+        messageLine().tap()
         let shownWhole = app.staticTexts["live.message.whole"]
         XCTAssertTrue(shownWhole.waitForExistence(timeout: 5), "a tap shows the whole line")
         XCTAssertEqual(shownWhole.label, confirmation)
         // The picture shows it whole too: a popover laid out too short once cut its last line. Letters only, with
         // i and l taken as one letter (Vision reads the l of "AmLl" as an I).
-        let letters = { (text: String) in text.lowercased().filter(\.isLetter).replacingOccurrences(of: "i", with: "l") }
+        let letters = Self.letters
         let read = try readText(shownWhole)
         XCTAssertEqual(letters(read), letters(confirmation), "the popover shows \"\(read)\"")
         save("phone-live-long-names-whole-line")
@@ -205,6 +210,290 @@ final class LiveUITests: XCTestCase {
         XCTAssertEqual(elements("live.minutes.").count, 15)
         assertOneLine(elements("live.minutes."), line: line, rowPadding: 4, whole: whole, "after the end")
         save("phone-end-long-names")
+    }
+
+    // MARK: - The cue on a cut line (#244)
+
+    /// A line the slot cuts ends in a cue and is a button to VoiceOver, still read whole; a line that fits has no cue and
+    /// stays plain text. Whether a line is cut is read from the screen with Vision, apart from the app's own measure, in
+    /// light and dark mode, and the slot keeps its place throughout (#239).
+    @MainActor
+    func testACutLineEndsInACueAndIsAButtonAndALineThatFitsHasNoCue() throws {
+        let long = (0..<15).map { "Wassim Mohammed Am\(String(UnicodeScalar(UInt8(65 + $0))))\(String(UnicodeScalar(UInt8(97 + $0))))" }
+        try plantRoster(15, names: long)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXL"]
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
+        let first = shape()
+
+        // Wissel until a confirmation is cut: the line with three long names is, at this size.
+        var looks: [LineLook] = []
+        var block = 1
+        repeat {
+            block += 1
+            XCTAssertLessThan(block, 12, "no cut confirmation in this plan")
+            tapWissel(expecting: "Blok \(block) van 12")
+            let wanted = "Wissel gedaan: blok \(block)."
+            XCTAssertTrue(message(startingWith: wanted)?.hasPrefix(wanted) == true, message() ?? "no message")
+            looks.append(try lookAtLine("block \(block)"))
+            assertShape(first, onScreen: true, sheet: true, "block \(block)")
+        } while !looks.last!.cutOnScreen
+        save("phone-live-cut-line-light")
+
+        XCUIDevice.shared.appearance = .dark
+        looks.append(try lookAtLine("block \(block), dark"))
+        save("phone-live-cut-line-dark")
+        // The cue answers like the line: a tap shows it whole.
+        messageLine().tap()
+        let shownWhole = app.staticTexts["live.message.whole"]
+        XCTAssertTrue(shownWhole.waitForExistence(timeout: 5), "a tap on the cut line shows it whole")
+        XCTAssertEqual(shownWhole.label, looks.last!.label)
+        changeBoard().coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        XCTAssertTrue(waitUntil { !shownWhole.exists }, "a tap elsewhere closes it")
+
+        // A line that fits: the cue goes.
+        app.buttons["live.undo"].tap()
+        XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
+        looks.append(try lookAtLine("after the undo, dark"))
+        save("phone-live-short-line-dark")
+        XCUIDevice.shared.appearance = .light
+        looks.append(try lookAtLine("after the undo"))
+        save("phone-live-short-line-light")
+        assertShape(first, onScreen: true, sheet: true, "after the undo")
+
+        // And it comes back with the next cut line.
+        tapWissel(expecting: "Blok \(block) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(block).") != nil)
+        looks.append(try lookAtLine("block \(block) again"))
+        assertShape(first, onScreen: true, sheet: true, "block \(block) again")
+
+        try assertCue(looks)
+    }
+
+    /// The boundary (review of #259): a line that fits the slot's whole width, but would need a third line in the width
+    /// left beside the cue, loses the cue straight after a cut line, and looks the same as when it comes after a line
+    /// that fits. The phone run finds a cut line of three names followed by a change of two (from the substitution board),
+    /// and the screen is then laid out in the debug canvas at the width where that line of two names sits on the
+    /// boundary: half the cue's width more than the line needs, worked out with the system's own text layout.
+    @MainActor
+    func testALineThatFitsTheWholeSlotLosesTheCueStraightAfterACutLine() throws {
+        let long = (0..<15).map { "Wassim Mohammed Am\(String(UnicodeScalar(UInt8(65 + $0))))\(String(UnicodeScalar(UInt8(97 + $0))))" }
+        try plantRoster(15, names: long)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXL"]
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+
+        // Wissel until the change just made brought on three players and the next one brings on two.
+        var block = 1
+        var cameOn = 0
+        repeat {
+            cameOn = labels("live.on.").count
+            block += 1
+            XCTAssertLessThan(block, 11, "no change of three followed by one of two in this plan")
+            tapWissel(expecting: "Blok \(block) van 12")
+        } while !(cameOn == 3 && labels("live.on.").count == 2)
+        let number = { (label: String) in Int(label.dropFirst().prefix { $0 != " " }) ?? 0 }
+        let names = labels("live.on.").sorted { number($0) < number($1) }.joined(separator: ", ")
+        let fits = "Wissel gedaan: blok \(block + 1). Erin: \(names)."
+        // What the window keeps beside the line: the page's padding, and the device's own side insets (the Duo's outer
+        // screen has its status bar at the side), which apply in the canvas too (see `DebugCanvas`). The line, cut or not,
+        // spans the slot's width.
+        let line = messageLine()
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        let margins = app.windows.firstMatch.frame.width - line.frame.width
+        // Back to the block before the cut line's change, which the canvas run makes again.
+        app.buttons["live.undo"].tap()
+        XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].waitForExistence(timeout: 5))
+
+        // The width the line of two names needs at its smallest size (the line shrinks to 80%: the same as full size in a
+        // width ÷ 0.8), and the cue's width with its gap.
+        let font = UIFont.preferredFont(forTextStyle: .callout,
+                                        compatibleWith: UITraitCollection(preferredContentSizeCategory: .extraLarge))
+        let lines = { (width: CGFloat) -> Int in
+            let height = (fits as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                                          options: [.usesLineFragmentOrigin], attributes: [.font: font],
+                                                          context: nil).height
+            return Int((height / font.lineHeight).rounded())
+        }
+        var low: CGFloat = 100, high: CGFloat = 2000
+        while high - low > 0.5 {
+            let middle = (low + high) / 2
+            if lines(middle) <= 2 { high = middle } else { low = middle }
+        }
+        let needed = 0.8 * high
+        let symbol = UIImage(systemName: "chevron.down.circle",
+                             withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
+        let cue = 4 + (symbol?.size.width ?? 16)
+        let width = (needed + cue / 2 + margins).rounded()
+        print("boundary: \"\(fits)\" needs \(needed) pt, cue \(cue) pt, margins \(margins) pt, canvas \(width) pt wide, "
+              + "\(Int(app.windows.firstMatch.frame.height)) pt high")
+
+        // As high as this device's window, so the canvas is shown at full scale and Vision reads the line at full size (on
+        // the Duo's outer screen a canvas of the iPhone 17 Pro's height was scaled down, and read as cut).
+        let height = Int(app.windows.firstMatch.frame.height)
+        app.terminate()
+        app.launchEnvironment["VERVANGING_CANVAS"] = "\(Int(width))x\(height)@62,0,34,0"
+        app.launch()
+        XCTAssertTrue(app.windows["debug.canvas"].waitForExistence(timeout: 10), "the debug canvas shows the live screen")
+        XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].waitForExistence(timeout: 10), "the app opens on the match")
+        tapWissel(expecting: "Blok \(block) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(block).") != nil)
+        let cut = try lookAtLine("block \(block), three players on")
+        XCTAssertTrue(cut.cutOnScreen, "the line of three names is cut: \(cut.label)")
+        tapWissel(expecting: "Blok \(block + 1) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(block + 1).") != nil)
+        let afterCut = try lookAtLine("block \(block + 1), straight after the cut line")
+        save("canvas-line-that-fits-straight-after-a-cut-line")
+        app.buttons["live.undo"].tap()
+        XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
+        let short = try lookAtLine("after the undo")
+        tapWissel(expecting: "Blok \(block + 1) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(block + 1).") != nil)
+        let afterFit = try lookAtLine("block \(block + 1), after a line that fits")
+
+        XCTAssertEqual(afterCut.label, fits, "the line of two names is the one measured")
+        XCTAssertEqual(afterFit.label, afterCut.label)
+        XCTAssertFalse(afterFit.cutOnScreen, "the line fits the whole slot: \(afterFit.label)")
+        XCTAssertFalse(afterCut.cutOnScreen, "straight after the cut line it fits too: \(afterCut.label)")
+        XCTAssertEqual(afterCut.isButton, afterFit.isButton, "the same line is a button or not, whatever came before")
+        try assertCue([cut, afterCut, short, afterFit])
+    }
+
+    /// The Duo's inner screen upright (#105), in the debug canvas: there the line sits under the stat sheet, in its
+    /// column, and a cut line ends in the cue too.
+    @MainActor
+    func testOnTheInnerScreenACutLineEndsInACueAndALineThatFitsHasNoCue() throws {
+        let long = (0..<15).map { "Wassim Mohammed Am\(String(UnicodeScalar(UInt8(65 + $0))))\(String(UnicodeScalar(UInt8(97 + $0))))" }
+        try plantRoster(15, names: long)
+        app.launchEnvironment["VERVANGING_CANVAS"] = "669x951@50,0,20,0"
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        XCTAssertTrue(app.windows["debug.canvas"].waitForExistence(timeout: 10), "the debug canvas shows the live screen")
+        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
+        let first = shape()
+
+        var looks: [LineLook] = []
+        var block = 1
+        repeat {
+            block += 1
+            XCTAssertLessThan(block, 12, "no cut confirmation in this plan")
+            tapWissel(expecting: "Blok \(block) van 12")
+            let wanted = "Wissel gedaan: blok \(block)."
+            XCTAssertTrue(message(startingWith: wanted)?.hasPrefix(wanted) == true, message() ?? "no message")
+            looks.append(try lookAtLine("block \(block)"))
+            assertShape(first, onScreen: true, sheet: true, "block \(block)")
+        } while !looks.last!.cutOnScreen
+        save("inner-upright-cut-line")
+
+        app.buttons["live.undo"].tap()
+        XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
+        looks.append(try lookAtLine("after the undo"))
+        save("inner-upright-short-line")
+        assertShape(first, onScreen: true, sheet: true, "after the undo")
+
+        try assertCue(looks)
+    }
+
+    /// One look at the line under the last action, once it has settled.
+    private struct LineLook {
+        var context: String
+        var label: String
+        var frame: CGRect
+        var isButton: Bool
+        var isText: Bool
+        /// Vision reads fewer letters on the screen than the line holds: the slot cut it.
+        var cutOnScreen: Bool
+        var shot: XCUIScreenshot
+    }
+
+    @MainActor private func lookAtLine(_ context: String) throws -> LineLook {
+        let line = messageLine()
+        XCTAssertTrue(line.waitForExistence(timeout: 5), context)
+        // Settled: the same frame on two reads 0.2 s apart (the cue, when it comes, narrows the line).
+        var last = CGRect.null
+        XCTAssertTrue(waitUntil {
+            let frame = line.frame
+            defer { last = frame }
+            return frame == last
+        }, "\(context): the line settles")
+        let label = line.label
+        let read = try readText(line)
+        let cutOnScreen = Self.letters(read).count + 3 < Self.letters(label).count
+        print("lookAtLine \(context): reads \"\(read)\" of \"\(label)\"")
+        return LineLook(context: context, label: label, frame: line.frame, isButton: app.buttons["live.message"].exists,
+                        isText: app.staticTexts["live.message"].exists, cutOnScreen: cutOnScreen,
+                        shot: XCUIScreen.main.screenshot())
+    }
+
+    /// Checks every look: a line cut on the screen is a button, and the cue is drawn at the end of its second line; a
+    /// line that fits is plain text. The short line ("Ongedaan gemaakt.") leaves that corner empty, so no cue is drawn
+    /// there. (A cut line's frame to the UI tests is the whole row, cue and all; the cut text itself ends well before the
+    /// corner, which holds the cue alone.) The line starts at the same height every time: the slot does not move.
+    @MainActor private func assertCue(_ looks: [LineLook]) throws {
+        let fits = looks.filter { !$0.cutOnScreen }
+        let cut = looks.filter(\.cutOnScreen)
+        XCTAssertFalse(fits.isEmpty, "a line that fits was seen")
+        XCTAssertFalse(cut.isEmpty, "a cut line was seen")
+        let top = try XCTUnwrap(looks.first?.frame.minY)
+        for look in looks {
+            XCTAssertEqual(look.frame.minY, top, accuracy: 1, "\(look.context): the line starts where it always does")
+        }
+        for look in fits {
+            XCTAssertFalse(look.isButton, "\(look.context): a line that fits is no button")
+            XCTAssertTrue(look.isText, "\(look.context): a line that fits is plain text")
+            if look.label.count < 30 {
+                XCTAssertEqual(try cornerInk(look), 0, "\(look.context): no cue at the end of the slot")
+            }
+        }
+        for look in cut {
+            XCTAssertTrue(look.isButton, "\(look.context): a cut line is a button to VoiceOver")
+            XCTAssertFalse(look.isText, "\(look.context): a cut line is not plain text")
+            XCTAssertGreaterThan(look.label.count, 60, "\(look.context): VoiceOver reads it whole: \(look.label)")
+            XCTAssertGreaterThan(try cornerInk(look), 20, "\(look.context): the cue is drawn at the end of the slot")
+        }
+    }
+
+    /// The pixels in the line's bottom-right corner (its last 4%, at most 14 pt, of its second line) that differ clearly
+    /// from the page.
+    @MainActor private func cornerInk(_ look: LineLook) throws -> Int {
+        let width = min(14, look.frame.width * 0.04)
+        let corner = CGRect(x: look.frame.maxX - width, y: look.frame.midY, width: width, height: look.frame.height / 2)
+        return try inkPixels(in: corner, of: look.shot)
+    }
+
+    @MainActor private func inkPixels(in rect: CGRect, of shot: XCUIScreenshot) throws -> Int {
+        let image = shot.image
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let scale = image.scale
+        let strip = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale,
+                           height: rect.height * scale).integral
+        let cropped = try XCTUnwrap(cgImage.cropping(to: strip))
+        let width = cropped.width, height = cropped.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        // The page: the colour most pixels have.
+        var counts: [Int: Int] = [:]
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            counts[Int(pixels[i]) << 16 | Int(pixels[i + 1]) << 8 | Int(pixels[i + 2]), default: 0] += 1
+        }
+        let mode = counts.max { $0.value < $1.value }?.key ?? 0
+        let page = (mode >> 16 & 0xFF, mode >> 8 & 0xFF, mode & 0xFF)
+        var ink = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let difference = abs(Int(pixels[i]) - page.0) + abs(Int(pixels[i + 1]) - page.1)
+                + abs(Int(pixels[i + 2]) - page.2)
+            if difference > 120 { ink += 1 }
+        }
+        return ink
+    }
+
+    /// Letters only, lower case, with i and l taken as one letter (Vision reads the l of "AmLl" as an I).
+    private static func letters(_ text: String) -> String {
+        text.lowercased().filter(\.isLetter).replacingOccurrences(of: "i", with: "l")
     }
 
     /// The height of one line of body text: the "Op het veld" heading, a single line in a font of the same size.
@@ -474,7 +763,7 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
         XCTAssertTrue(changeBoard().waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["live.table.heading"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["live.message"].exists, "nothing done yet: no confirmation")
+        XCTAssertFalse(messageLine().exists, "nothing done yet: no confirmation")
         XCTAssertEqual(subTime(), "Wissel op 6:40")
         let first = shape()
         if readWords { try assertSlot(reads: nil, "block 1") }
@@ -701,9 +990,12 @@ final class LiveUITests: XCTestCase {
     }
 
     @MainActor private func message() -> String? {
-        let text = app.staticTexts["live.message"]
+        let text = messageLine()
         return text.waitForExistence(timeout: 5) ? text.label : nil
     }
+
+    /// The line under the last action: plain text, or a button while the slot cuts it (#244).
+    @MainActor private func messageLine() -> XCUIElement { app.descendants(matching: .any)["live.message"] }
 
     /// The line under the change once it reads `expected`, or what it reads after 5 s (nil when there is none). A tap
     /// changes the line a moment later, so reading it once can still give the previous line (#237, #232).
@@ -717,7 +1009,7 @@ final class LiveUITests: XCTestCase {
     }
 
     @MainActor private func message(matching predicate: NSPredicate) -> String? {
-        let text = app.staticTexts["live.message"]
+        let text = messageLine()
         _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: text)], timeout: 5)
         return text.exists ? text.label : nil
     }

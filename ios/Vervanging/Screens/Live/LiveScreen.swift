@@ -27,6 +27,10 @@ struct LiveScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The line under the last action shown whole, after a tap on its cut slot (#239).
     @State private var showsWholeMessage = false
+    /// The height of the line's two-line slot, and the height the whole line would need at its smallest size in the
+    /// width it has: more than the slot means the line is cut, and its cue shows (#244).
+    @State private var messageSlotHeight: CGFloat = 0
+    @State private var wholeMessageHeight: CGFloat = 0
     /// Reduce Motion: the boards' numbers then swap without rolling (#174).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -384,14 +388,30 @@ struct LiveScreen: View {
     /// A line longer than the slot is shrunk a little and then cut with …; VoiceOver reads it whole, and a tap on it
     /// shows it whole. ⚠ Two lines, not the issue's one: "Wissel gedaan: blok 3. Erin: #5 Zoë, #12 Anna." fills one line
     /// of the iPhone 17 Pro, and a third name or a longer name wraps to two. The cut and the tap are the agent's choice.
+    ///
+    /// A cut line ends in a small chevron, in the line's own ink, so the coach sees that a tap shows the rest (#244); it
+    /// sits inside the slot, at the end of the second line, and shows only when the line is really cut. VoiceOver then
+    /// meets the line as a button, still reading it whole. ⚠ Not tried with VoiceOver itself (the UI tests read the
+    /// accessibility tree): that a double tap opens the whole line there. ⚠ The glyph (`chevron.down.circle`) is the
+    /// agent's choice, for the owner to confirm.
     private var message: some View {
         Text(verbatim: "–\n–")
             .font(.callout)
             .hidden()
             .accessibilityHidden(true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { messageSlotHeight = $0 }
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .topLeading) { messageLine }
             .id(Self.messageID)
+    }
+
+    /// The smallest size the line shrinks to before it is cut.
+    private static let messageMinimumScale: CGFloat = 0.8
+
+    /// Whether the line is cut: the whole line, laid out at its smallest size in the width the slot gives it (without the
+    /// cue), needs more than the slot's two lines. Measured, never guessed from the number of characters.
+    private var messageIsCut: Bool {
+        !model.message.isEmpty && messageSlotHeight > 0 && wholeMessageHeight > messageSlotHeight + 0.5
     }
 
     @ViewBuilder
@@ -402,14 +422,26 @@ struct LiveScreen: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .accessibilityHidden(true)
                 }
-                Text(model.message)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel(Text(model.message))
-                    .accessibilityIdentifier("live.message")
-                    .accessibilityAddTraits(.updatesFrequently)
+                HStack(alignment: .lastTextBaseline, spacing: 4) {
+                    Text(model.message)
+                        .lineLimit(2)
+                        .minimumScaleFactor(Self.messageMinimumScale)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(Text(model.message))
+                        .accessibilityIdentifier("live.message")
+                        // A double tap with VoiceOver lands on the line, whose tap shows it whole. No action of its own:
+                        // with one, a line that fits was a button to the UI tests too.
+                        .accessibilityAddTraits(messageIsCut ? [.updatesFrequently, .isButton] : .updatesFrequently)
+                    if messageIsCut {
+                        Image(systemName: "chevron.down.circle")
+                            .imageScale(.small)
+                            .accessibilityHidden(true)
+                    }
+                }
+                // Measured in the width the line and its cue share, so whether the cue shows never changes the measure
+                // (review of #259): a line that fits the whole width loses the cue, even straight after a cut line.
+                .background(alignment: .topLeading) { wholeMessageProbe }
             }
             .font(.callout)
             .foregroundStyle(WisselColors.ink)
@@ -417,6 +449,23 @@ struct LiveScreen: View {
             .onTapGesture { showsWholeMessage = true }
             .popover(isPresented: $showsWholeMessage) { WholeMessage(text: model.message) }
         }
+    }
+
+    /// The whole line, unseen, laid out to measure whether the slot cuts it. The slot first shrinks the line to 80%, so
+    /// it is cut only when it needs more than two lines at that size; the same text at full size in a width of the line's
+    /// width ÷ 0.8 wraps the same way, and is compared with the slot's two lines at full size. It takes the width the line
+    /// and the cue share, the same whether the cue shows or not: a line cut there is cut beside the cue too, and a line
+    /// that fits there shows no cue, so it has the whole width.
+    private var wholeMessageProbe: some View {
+        GeometryReader { proxy in
+            Text(model.message)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: proxy.size.width / Self.messageMinimumScale, alignment: .leading)
+                .hidden()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeMessageHeight = $0 }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// Ongedaan maken and Wissel (or Nieuwe match after the end), always the same height. At the accessibility text
