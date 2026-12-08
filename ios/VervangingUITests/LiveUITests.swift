@@ -267,35 +267,85 @@ final class LiveUITests: XCTestCase {
         looks.append(try lookAtLine("block \(block) again"))
         assertShape(first, onScreen: true, sheet: true, "block \(block) again")
 
-        // Straight from a cut line to a line of two names: it fits the slot's whole width, but would need a third line in
-        // the width left beside the cue. It must lose the cue, as when it comes after a line that fits (review of #259).
-        // The plan is walked on from the cut line until a line of two names comes straight after a cut one; then the same
-        // line is reached again after a line that fits, and must look the same.
-        var next = block
-        var previousCut = looks.last!.cutOnScreen
-        var found: LineLook?
-        while found == nil, next < 11 {
-            next += 1
-            tapWissel(expecting: "Blok \(next) van 12")
-            XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(next).") != nil)
-            let look = try lookAtLine("block \(next), straight after a line that is \(previousCut ? "cut" : "whole")")
-            if previousCut, look.label.filter({ $0 == "#" }).count == 2 { found = look } else { looks.append(look) }
-            previousCut = look.cutOnScreen
+        try assertCue(looks)
+    }
+
+    /// The boundary (review of #259): a line that fits the slot's whole width, but would need a third line in the width
+    /// left beside the cue, loses the cue straight after a cut line, and looks the same as when it comes after a line
+    /// that fits. The phone run finds a cut line of three names followed by a change of two (from the substitution board),
+    /// and the screen is then laid out in the debug canvas at the width where that line of two names sits on the
+    /// boundary: half the cue's width more than the line needs, worked out with the system's own text layout.
+    @MainActor
+    func testALineThatFitsTheWholeSlotLosesTheCueStraightAfterACutLine() throws {
+        let long = (0..<15).map { "Wassim Mohammed Am\(String(UnicodeScalar(UInt8(65 + $0))))\(String(UnicodeScalar(UInt8(97 + $0))))" }
+        try plantRoster(15, names: long)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXL"]
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+
+        // Wissel until the change just made brought on three players and the next one brings on two.
+        var block = 1
+        var cameOn = 0
+        repeat {
+            cameOn = labels("live.on.").count
+            block += 1
+            XCTAssertLessThan(block, 11, "no change of three followed by one of two in this plan")
+            tapWissel(expecting: "Blok \(block) van 12")
+        } while !(cameOn == 3 && labels("live.on.").count == 2)
+        let number = { (label: String) in Int(label.dropFirst().prefix { $0 != " " }) ?? 0 }
+        let names = labels("live.on.").sorted { number($0) < number($1) }.joined(separator: ", ")
+        let fits = "Wissel gedaan: blok \(block + 1). Erin: \(names)."
+        // Back to the block before the cut line's change, which the canvas run makes again.
+        app.buttons["live.undo"].tap()
+        XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].waitForExistence(timeout: 5))
+
+        // The width the line of two names needs at its smallest size (the line shrinks to 80%: the same as full size in a
+        // width ÷ 0.8), and the cue's width with its gap.
+        let font = UIFont.preferredFont(forTextStyle: .callout,
+                                        compatibleWith: UITraitCollection(preferredContentSizeCategory: .extraLarge))
+        let lines = { (width: CGFloat) -> Int in
+            let height = (fits as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                                          options: [.usesLineFragmentOrigin], attributes: [.font: font],
+                                                          context: nil).height
+            return Int((height / font.lineHeight).rounded())
         }
-        let afterCut = try XCTUnwrap(found, "no line of two names straight after a cut line in this plan")
+        var low: CGFloat = 100, high: CGFloat = 2000
+        while high - low > 0.5 {
+            let middle = (low + high) / 2
+            if lines(middle) <= 2 { high = middle } else { low = middle }
+        }
+        let needed = 0.8 * high
+        let symbol = UIImage(systemName: "chevron.down.circle",
+                             withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
+        let cue = 4 + (symbol?.size.width ?? 16)
+        let width = (needed + cue / 2 + 32).rounded()
+        print("boundary: \"\(fits)\" needs \(needed) pt, cue \(cue) pt, canvas \(width) pt wide")
+
+        app.terminate()
+        app.launchEnvironment["VERVANGING_CANVAS"] = "\(Int(width))x874@62,0,34,0"
+        app.launch()
+        XCTAssertTrue(app.windows["debug.canvas"].waitForExistence(timeout: 10), "the debug canvas shows the live screen")
+        XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].waitForExistence(timeout: 10), "the app opens on the match")
+        tapWissel(expecting: "Blok \(block) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(block).") != nil)
+        let cut = try lookAtLine("block \(block), three players on")
+        XCTAssertTrue(cut.cutOnScreen, "the line of three names is cut: \(cut.label)")
+        tapWissel(expecting: "Blok \(block + 1) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(block + 1).") != nil)
+        let afterCut = try lookAtLine("block \(block + 1), straight after the cut line")
+        save("canvas-line-that-fits-straight-after-a-cut-line")
         app.buttons["live.undo"].tap()
         XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
-        tapWissel(expecting: "Blok \(next) van 12")
-        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(next).") != nil)
-        let afterFit = try lookAtLine("block \(next), after a line that fits")
-        save("phone-live-line-that-fits-after-a-cut-line")
-        XCTAssertEqual(afterCut.label, afterFit.label)
-        XCTAssertFalse(afterFit.cutOnScreen, "the line fits the slot: \(afterFit.label)")
-        XCTAssertEqual(afterCut.cutOnScreen, afterFit.cutOnScreen, "the same line is cut or not, whatever came before")
-        XCTAssertEqual(afterCut.isButton, afterFit.isButton, "the same line is a button or not, whatever came before")
-        looks += [afterCut, afterFit]
+        let short = try lookAtLine("after the undo")
+        tapWissel(expecting: "Blok \(block + 1) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(block + 1).") != nil)
+        let afterFit = try lookAtLine("block \(block + 1), after a line that fits")
 
-        try assertCue(looks)
+        XCTAssertEqual(afterCut.label, fits, "the line of two names is the one measured")
+        XCTAssertEqual(afterFit.label, afterCut.label)
+        XCTAssertFalse(afterFit.cutOnScreen, "the line fits the whole slot: \(afterFit.label)")
+        XCTAssertFalse(afterCut.cutOnScreen, "straight after the cut line it fits too: \(afterCut.label)")
+        XCTAssertEqual(afterCut.isButton, afterFit.isButton, "the same line is a button or not, whatever came before")
+        try assertCue([cut, afterCut, short, afterFit])
     }
 
     /// The Duo's inner screen upright (#105), in the debug canvas: there the line sits under the stat sheet, in its
