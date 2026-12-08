@@ -31,6 +31,8 @@ struct LiveScreen: View {
     /// width it has: more than the slot means the line is cut, and its cue shows (#244).
     @State private var messageSlotHeight: CGFloat = 0
     @State private var wholeMessageHeight: CGFloat = 0
+    /// What the phone layout needs to know whether the substitution board fits above the Wissel bar at scroll 0 (#260).
+    @State private var boardFit = BoardFit()
     /// Reduce Motion: the boards' numbers then swap without rolling (#174).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -82,6 +84,7 @@ struct LiveScreen: View {
                         case .landscape: playingWideTurned
                         }
                     }
+                    .coordinateSpace(.named(Self.pageSpace))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,6 +103,10 @@ struct LiveScreen: View {
             }
             // The width the wide layout's columns share: the page's, less its side padding.
             .onChange(of: geometry.size.width, initial: true) { _, width in wideWidth = max(0, width - 32) }
+            // The room between the navigation bar and the Wissel bar (the reader keeps to the safe area, which the bar
+            // is part of), less the stack's top padding: the bottom of what the coach sees at scroll 0, in the stack's
+            // own coordinates (#260).
+            .onChange(of: geometry.size.height, initial: true) { _, height in boardFit.visible = height - 4 }
         }
         .measuresWideLayout($layout)
         .background(WisselColors.page)
@@ -131,6 +138,8 @@ struct LiveScreen: View {
     }
 
     private static let messageID = "live.message"
+    /// The page's stack, where the substitution board's place is measured (#260).
+    private static let pageSpace = "live.page"
     private static let zoneID = "live.zone"
 
     /// Scrolls the least needed to show the view with this id, once the action's new layout is in place.
@@ -168,7 +177,7 @@ struct LiveScreen: View {
         // The substitution board sits right under the time board, as in the spike's proofs (#174), and before Op het
         // veld (the web app has it after), so on the Duo's short outer screen the Eruit and Erin rows still sit above the
         // Wissel bar with long names (#77). The minutes at a glance follow under the change. ⚠ Order chosen by the agent.
-        nextChange()
+        phoneBoard
         if model.isRunning { zoneSlot }
         if model.isRunning {
             MinutesOverview(rows: model.minutes)
@@ -369,12 +378,60 @@ struct LiveScreen: View {
         .id(Self.zoneID)
     }
 
+    /// The substitution board on the phone (#260). Where the board with the numbers over the names would reach under
+    /// the Wissel bar at scroll 0, as on the iPhone Duo's short outer screen with three rows, and the board with each
+    /// number beside its name fits above it, the board draws the numbers beside the names, so the coach sees every row
+    /// of the coming wissel without scrolling. Elsewhere, as on the iPhone 17 Pro, it stays as it was. Both heights come
+    /// from copies of the empty board, never shown: the board keeps one height through the match (#239), so they do
+    /// not change from block to block, and neither does the choice. ⚠ Numbers beside the names on the Duo's outer
+    /// screen are the agent's choice, for the owner to confirm; the plan also allows a board the coach scrolls to.
+    private var phoneBoard: some View {
+        nextChange(compact: boardFit.compact)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.pageSpace)).minY } action: {
+                boardFit.top = $0
+            }
+            .background(alignment: .top) {
+                ZStack(alignment: .top) {
+                    measuredBoard(compact: false) { boardFit.stacked = $0 }
+                    measuredBoard(compact: true) { boardFit.besideNames = $0 }
+                }
+                .hidden()
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            }
+    }
+
+    /// An empty copy of the phone's substitution board at its own height, which it reports.
+    private func measuredBoard(compact: Bool, height: @escaping (CGFloat) -> Void) -> some View {
+        SubstitutionBoard(off: [], on: [], motion: motion, size: .phone, rows: model.boardRows, compact: compact)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height($0) }
+    }
+
+    /// Where the phone's substitution board starts in the page and how tall it is either way, and the bottom of what the
+    /// coach sees at scroll 0, all in the page's stack (#260).
+    struct BoardFit: Equatable {
+        var top: CGFloat = 0
+        var stacked: CGFloat = 0
+        var besideNames: CGFloat = 0
+        var visible: CGFloat = 0
+
+        /// The numbers beside the names only where the rows with the numbers over the names would reach under the
+        /// Wissel bar and the other rows fit above it; until everything is measured, the board as it was. The rows end
+        /// the board's inner margin above its bottom edge, which may pass under the bar.
+        var compact: Bool {
+            guard stacked > 0, besideNames > 0, visible > 0 else { return false }
+            let margin = BoardSize.phone.padding
+            return top + stacked - margin > visible && top + besideNames - margin <= visible
+        }
+    }
+
     /// The substitution board: ▼ Eruit and ▲ Erin with the jersey numbers and names (#174); "Niemand" on both sides in
     /// the last block and after the end, where nobody changes (#239).
-    private func nextChange(size: BoardSize = .phone) -> some View {
+    private func nextChange(size: BoardSize = .phone, compact: Bool = false) -> some View {
         let change = model.nextChange
         return SubstitutionBoard(off: change?.off ?? [], on: change?.on ?? [], motion: motion, size: size,
-                                 rows: model.boardRows)
+                                 rows: model.boardRows, compact: compact)
     }
 
     // MARK: - The Wissel bar

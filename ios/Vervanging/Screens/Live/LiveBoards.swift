@@ -256,6 +256,10 @@ struct SubstitutionBoard: View {
     let motion: BoardMotion
     var size = BoardSize.phone
     var rows = 1
+    /// On the phone, each jersey number beside its name instead of over it, with less space between the rows: the
+    /// live screen asks for it only where the board with the numbers over the names would reach under the Wissel bar
+    /// and this one fits above it, such as on the iPhone Duo's outer screen (#260). Ignored on the wide layout.
+    var compact = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: size.spacing) {
@@ -303,6 +307,12 @@ struct SubstitutionBoard: View {
             return [RowDensity(stacked: false, jerseyScale: 1, spacing: rowSpacing),
                     RowDensity(stacked: false, jerseyScale: 0.75, spacing: 0),
                     RowDensity(stacked: false, jerseyScale: 0.55, spacing: 0)]
+        }
+        if compact {
+            // The phone's first denser step as the board's own density (#260), and the smaller ones after it.
+            return [RowDensity(stacked: false, jerseyScale: 1, spacing: 2),
+                    RowDensity(stacked: false, jerseyScale: 0.7, spacing: 2),
+                    RowDensity(stacked: false, jerseyScale: 0.5, spacing: 0)]
         }
         return [RowDensity(stacked: true, jerseyScale: 1, spacing: rowSpacing),
                 RowDensity(stacked: false, jerseyScale: 1, spacing: 2),
