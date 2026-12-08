@@ -161,10 +161,11 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(message(startingWith: wanted)?.hasPrefix(wanted) == true, message() ?? "no message")
         save("phone-live-long-names")
 
-        // The slot cuts the long confirmation; a tap shows it whole.
+        // A tap on the long confirmation shows it whole. (This one, of two names, fits its two lines at a smaller size, so
+        // it is not cut and shows no cue: the cut line and its cue are checked in
+        // `testACutLineEndsInACueAndIsAButtonAndALineThatFitsHasNoCue`, #244.)
         let confirmation = try XCTUnwrap(message())
-        XCTAssertGreaterThan(confirmation.count, 60, "a confirmation longer than the slot: \(confirmation)")
-        XCTAssertTrue(app.buttons["live.message"].waitForExistence(timeout: 5), "the cut line is a button (#244)")
+        XCTAssertGreaterThan(confirmation.count, 60, "a long confirmation: \(confirmation)")
         messageLine().tap()
         let shownWhole = app.staticTexts["live.message.whole"]
         XCTAssertTrue(shownWhole.waitForExistence(timeout: 5), "a tap shows the whole line")
