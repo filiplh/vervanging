@@ -318,10 +318,14 @@ final class LiveUITests: XCTestCase {
                              withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
         let cue = 4 + (symbol?.size.width ?? 16)
         let width = (needed + cue / 2 + 32).rounded()
-        print("boundary: \"\(fits)\" needs \(needed) pt, cue \(cue) pt, canvas \(width) pt wide")
+        print("boundary: \"\(fits)\" needs \(needed) pt, cue \(cue) pt, canvas \(width) pt wide, "
+              + "\(Int(app.windows.firstMatch.frame.height)) pt high")
 
+        // As high as this device's window, so the canvas is shown at full scale and Vision reads the line at full size (on
+        // the Duo's outer screen a canvas of the iPhone 17 Pro's height was scaled down, and read as cut).
+        let height = Int(app.windows.firstMatch.frame.height)
         app.terminate()
-        app.launchEnvironment["VERVANGING_CANVAS"] = "\(Int(width))x874@62,0,34,0"
+        app.launchEnvironment["VERVANGING_CANVAS"] = "\(Int(width))x\(height)@62,0,34,0"
         app.launch()
         XCTAssertTrue(app.windows["debug.canvas"].waitForExistence(timeout: 10), "the debug canvas shows the live screen")
         XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].waitForExistence(timeout: 10), "the app opens on the match")
