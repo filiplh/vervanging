@@ -294,6 +294,12 @@ final class LiveUITests: XCTestCase {
         let number = { (label: String) in Int(label.dropFirst().prefix { $0 != " " }) ?? 0 }
         let names = labels("live.on.").sorted { number($0) < number($1) }.joined(separator: ", ")
         let fits = "Wissel gedaan: blok \(block + 1). Erin: \(names)."
+        // What the window keeps beside the line: the page's padding, and the device's own side insets (the Duo's outer
+        // screen has its status bar at the side), which apply in the canvas too (see `DebugCanvas`). The line, cut or not,
+        // spans the slot's width.
+        let line = messageLine()
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        let margins = app.windows.firstMatch.frame.width - line.frame.width
         // Back to the block before the cut line's change, which the canvas run makes again.
         app.buttons["live.undo"].tap()
         XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].waitForExistence(timeout: 5))
@@ -317,8 +323,8 @@ final class LiveUITests: XCTestCase {
         let symbol = UIImage(systemName: "chevron.down.circle",
                              withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
         let cue = 4 + (symbol?.size.width ?? 16)
-        let width = (needed + cue / 2 + 32).rounded()
-        print("boundary: \"\(fits)\" needs \(needed) pt, cue \(cue) pt, canvas \(width) pt wide, "
+        let width = (needed + cue / 2 + margins).rounded()
+        print("boundary: \"\(fits)\" needs \(needed) pt, cue \(cue) pt, margins \(margins) pt, canvas \(width) pt wide, "
               + "\(Int(app.windows.firstMatch.frame.height)) pt high")
 
         // As high as this device's window, so the canvas is shown at full scale and Vision reads the line at full size (on
