@@ -267,6 +267,25 @@ final class LiveUITests: XCTestCase {
         looks.append(try lookAtLine("block \(block) again"))
         assertShape(first, onScreen: true, sheet: true, "block \(block) again")
 
+        // Straight from the cut line to the next one, of two names: it fits the slot's whole width, but would need a third
+        // line in the width left beside the cue. It must lose the cue, as when it comes after a line that fits (review of
+        // #259). The same line reached both ways must look the same.
+        let next = block + 1
+        tapWissel(expecting: "Blok \(next) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(next).") != nil)
+        let afterCut = try lookAtLine("block \(next), straight after the cut line")
+        app.buttons["live.undo"].tap()
+        XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
+        tapWissel(expecting: "Blok \(next) van 12")
+        XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(next).") != nil)
+        let afterFit = try lookAtLine("block \(next), after a line that fits")
+        save("phone-live-line-that-fits-after-a-cut-line")
+        XCTAssertEqual(afterCut.label, afterFit.label)
+        XCTAssertFalse(afterFit.cutOnScreen, "the line fits the slot: \(afterFit.label)")
+        XCTAssertEqual(afterCut.cutOnScreen, afterFit.cutOnScreen, "the same line is cut or not, whatever came before")
+        XCTAssertEqual(afterCut.isButton, afterFit.isButton, "the same line is a button or not, whatever came before")
+        looks += [afterCut, afterFit]
+
         try assertCue(looks)
     }
 
