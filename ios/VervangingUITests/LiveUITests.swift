@@ -164,7 +164,7 @@ final class LiveUITests: XCTestCase {
         // The slot cuts the long confirmation; a tap shows it whole.
         let confirmation = try XCTUnwrap(message())
         XCTAssertGreaterThan(confirmation.count, 60, "a confirmation longer than the slot: \(confirmation)")
-        XCTAssertTrue(app.buttons["live.message"].exists, "the cut line is a button (#244)")
+        XCTAssertTrue(app.buttons["live.message"].waitForExistence(timeout: 5), "the cut line is a button (#244)")
         messageLine().tap()
         let shownWhole = app.staticTexts["live.message.whole"]
         XCTAssertTrue(shownWhole.waitForExistence(timeout: 5), "a tap shows the whole line")
