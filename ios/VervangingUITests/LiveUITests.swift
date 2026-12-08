@@ -273,8 +273,8 @@ final class LiveUITests: XCTestCase {
     /// column, and a cut line ends in the cue too.
     @MainActor
     func testOnTheInnerScreenACutLineEndsInACueAndALineThatFitsHasNoCue() throws {
-        let long = (0..<12).map { "Wassim Mohammed Am\(String(UnicodeScalar(UInt8(65 + $0))))\(String(UnicodeScalar(UInt8(97 + $0))))" }
-        try plantRoster(12, names: long)
+        let long = (0..<15).map { "Wassim Mohammed Am\(String(UnicodeScalar(UInt8(65 + $0))))\(String(UnicodeScalar(UInt8(97 + $0))))" }
+        try plantRoster(15, names: long)
         app.launchEnvironment["VERVANGING_CANVAS"] = "669x951@50,0,20,0"
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         XCTAssertTrue(app.windows["debug.canvas"].waitForExistence(timeout: 10), "the debug canvas shows the live screen")

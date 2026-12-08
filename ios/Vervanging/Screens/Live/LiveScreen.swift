@@ -391,7 +391,8 @@ struct LiveScreen: View {
     ///
     /// A cut line ends in a small chevron, in the line's own ink, so the coach sees that a tap shows the rest (#244); it
     /// sits inside the slot, at the end of the second line, and shows only when the line is really cut. VoiceOver then
-    /// meets the line as a button, still reading it whole. ⚠ The glyph (`chevron.down.circle`) is the agent's choice,
+    /// meets the line as a button, still reading it whole. ⚠ Not tried with VoiceOver itself (the UI tests read the
+    /// accessibility tree): that a double tap opens the whole line there. ⚠ The glyph (`chevron.down.circle`) is the agent's choice,
     /// for the owner to confirm.
     private var message: some View {
         Text(verbatim: "–\n–")
@@ -430,8 +431,9 @@ struct LiveScreen: View {
                         .background(alignment: .topLeading) { wholeMessageProbe }
                         .accessibilityLabel(Text(model.message))
                         .accessibilityIdentifier("live.message")
+                        // A double tap with VoiceOver lands on the line, whose tap shows it whole. No action of its own:
+                        // with one, a line that fits was a button to the UI tests too.
                         .accessibilityAddTraits(messageIsCut ? [.updatesFrequently, .isButton] : .updatesFrequently)
-                        .accessibilityAction { showsWholeMessage = true }
                     if messageIsCut {
                         Image(systemName: "chevron.down.circle")
                             .imageScale(.small)
