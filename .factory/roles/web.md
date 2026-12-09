@@ -17,7 +17,8 @@ own "Owned paths" line narrows that further; stay inside it.
 ## Rules you never break
 
 - While the web app lives, the rules in `public/js` change only for bug fixes (plan decisions #36, #45). A fix also
-  updates or adds a shared example, and the issue says which Swift issue or PR carries the same fix.
+  updates or adds a shared example when the runner prints the changed behaviour, otherwise a unit test in each suite
+  (ADR-003 says what the examples cover), and the issue says which Swift issue or PR carries the same fix.
 - The shared examples are exported by the script, never edited by hand, and hold exact expected outputs.
 - Plain HTML, CSS and ES modules: no framework, no build step, no npm dependencies.
 - After changing any file the service worker caches, recompute `VERSION` in `public/sw.js` the way
