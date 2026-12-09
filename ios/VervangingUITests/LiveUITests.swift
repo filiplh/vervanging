@@ -1159,7 +1159,10 @@ final class LiveUITests: XCTestCase {
         save("\(pass)-3b-spelers-remove")
         question.buttons["Verwijder"].tap()
         XCTAssertTrue(waitUntil { !added.exists }, "the player is removed")
-        XCTAssertTrue(app.descendants(matching: .any)["spelers.player.\(numbers[0])"].exists, "the others stay")
+        // The list is lazy: the first row is brought back into view before it is read.
+        let first = app.descendants(matching: .any)["spelers.player.\(numbers[0])"]
+        reveal(first)
+        XCTAssertEqual(first.label, "#\(numbers[0]) \(roster[0])", "the others stay")
 
         // Setup: present off and on, the basisvijf, a swap, Start.
         app.openTab("Match")
@@ -1206,8 +1209,10 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(note.waitForExistence(timeout: 5), "In the zone chosen")
         // Op de bank: another player of the change stays on the bench, where the change has one.
         let bench = app.buttons["live.zone.bench"]
-        tapReveal(bench)
+        reveal(bench)
+        // Read before the menu opens, while the menu button itself is in reach.
         let current = bench.value as? String ?? ""
+        bench.tap()
         // The menu's items: "#14 Hanne"; the screen's other buttons with a player's label carry a `live.` identifier.
         let others = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '#' AND label != %@ AND NOT (identifier BEGINSWITH 'live.')",
                                                       current))
