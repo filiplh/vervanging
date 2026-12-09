@@ -88,8 +88,8 @@ feeling".
 | 32 | Native scope | The same features as the phase 2 web app (roster, setup, planner, Wissel, in the zone, Extra minuten, uit/terug, undo, history, catch-up, both overviews); no new match features; Android, iPad, Apple Watch, widgets and Live Activities out of scope | Phase 3 is a port, not new product | Decided | [phase 3 D4, D21](grill/2026-11-23-phase-3-native-ios.md#decisions) |
 | 33 | No data move | The native app starts with an empty history; the coach enters the roster again by hand; no import from the web app | No export or import code | Decided | [phase 3 D5](grill/2026-11-23-phase-3-native-ios.md#decisions) · ADR-002 |
 | 34 | How the rules move | Ported to a pure Swift package with Swift tests; no JavaScriptCore, no web wrapper; stands after the devil's advocate | Two copies of the rules while the web app lives | Decided | [phase 3 D6, D24](grill/2026-11-23-phase-3-native-ios.md#decisions) · ADR-003 |
-| 35 | Shared examples | A script exports the JS test cases as JSON examples in `shared/examples/`; both suites run them and compare exact output; the seeded generator is ported bit for bit | The two copies cannot drift | Decided (exact output and the path: agent's call, reversible) | [phase 3 D7, D23](grill/2026-11-23-phase-3-native-ios.md#decisions) · ADR-003 |
-| 36 | Rules freeze | During phase 3 the rules in `public/js` change only for bug fixes, and each fix also lands in Swift with an updated example | Web rule work stops in phase 3 | Decided | [phase 3 D8](grill/2026-11-23-phase-3-native-ios.md#decisions) · ADR-003 |
+| 35 | Shared examples | A script runs the command-line runner (`scripts/sim.mjs`, Swift twin `vervanging-sim`) over a fixed list of cases and stores the exact output as JSON examples in `shared/examples/`; both suites run them and compare exact output; the seeded generator is ported bit for bit | The copies cannot drift on what the runner prints (the plan, a match's last state, the minutes overview, the season totals, the refusals of invalid input); the sub time and the quarter, "Minuten tot nu", the next change, the restore checks and the team history's writes are kept in step by twin unit tests only | Decided (exact output and the path: agent's call, reversible) | [phase 3 D7, D23](grill/2026-11-23-phase-3-native-ios.md#decisions) · ADR-003 |
+| 36 | Rules freeze | During phase 3 the rules in `public/js` change only for bug fixes, and each fix also lands in Swift, with an updated example when the runner prints the changed behaviour, otherwise with a unit test in each suite | Web rule work stops in phase 3 | Decided | [phase 3 D8](grill/2026-11-23-phase-3-native-ios.md#decisions) · ADR-003 |
 | 37 | Native UI | SwiftUI only, with the system's Liquid Glass materials and controls; no custom glass look-alikes; UIKit only where SwiftUI cannot | Screens follow the OS look | Decided | [phase 3 D9](grill/2026-11-23-phase-3-native-ios.md#decisions) |
 | 38 | Native storage | ADR-002 carries over: JSON files in the app's storage, saved after every tap, restored on launch; no SwiftData, no iCloud sync, no login | No backend, as before | Decided | [phase 3 D10](grill/2026-11-23-phase-3-native-ios.md#decisions) · ADR-002 |
 | 39 | Native language | Dutch only, the web app's terms and copy, in an Xcode String Catalog | Copy is reused, not rewritten | Decided | [phase 3 D11](grill/2026-11-23-phase-3-native-ios.md#decisions) |
@@ -114,7 +114,7 @@ feeling".
   and history live on the phone (the browser's storage; JSON files in the native app), saved after every tap; no
   backend, login or sync.
 - [ADR-003](adr/003-native-rules-ported-to-swift.md) The native app ports the rules to Swift, refereed by shared exact
-  examples (accepted): two copies of the rules while the web app lives, kept identical by examples both suites run.
+  examples (accepted): two copies of the rules while the web app lives, kept in step by examples both suites run (what the runner prints) and by twin unit tests (the rest).
 
 Index: [adr/README.md](adr/README.md).
 
@@ -163,7 +163,7 @@ Phase 0 builds the smallest app a coach can use at a match: roster, setup, the p
 because every screen depends on it, and its tests settle A3. Phase 2 answers what the coach missed in the phase 1
 match: a deliberate way to reward a player with extra minutes, and the minutes at a glance, during a match and over the
 season. Phase 3 rebuilds the app natively on the iPhone, rules first, because every screen depends on them
-and the shared examples prove them identical; it needs no Apple account. Phases 4 and 5 walk the release pipeline
+and the shared examples and twin unit tests keep them in step; it needs no Apple account. Phases 4 and 5 walk the release pipeline
 (TestFlight, then the App Store) once the account works. Phase 6 restyles the native app in the Wisselbord look; it
 starts after phase 3's exit test and does not wait for the account, so it may run before or beside phases 4 and 5.
 
@@ -209,14 +209,15 @@ a match and over the season.
 
 ### Phase 3: the native app
 Goal: the coach runs a whole real match in a native iPhone app that does everything the phase 2 web app does, with the
-rules ported to Swift and proven identical by the shared examples, without waiting for the Apple account.
+rules ported to Swift and kept in step by the shared examples and twin unit tests, without waiting for the Apple
+account.
 Phase 3 starts the native side; the organisation account (P1) blocks phases 4 and 5, not this phase.
 - [ ] Apple developer account: the owner enrols the organisation (a person's task; P1) (#30, #44)
 - [ ] Xcode project in `ios/`: a SwiftUI app and a pure Swift rules package, iOS 27.0, a `.dev` bundle ID, and the
       Swift tests as a heavy factory check for `ios/**` and `shared/**` (that `factory.yaml` line is the owner's
       approval, H4); the lead notes build and test times (#29, #37, #40, #42, #43, A7)
-- [ ] Shared examples: a script exports the JS test cases as exact JSON examples in `shared/examples/`, and the JS
-      suite runs them (#35)
+- [ ] Shared examples: a script runs the command-line runner over a fixed list of cases and stores the exact output as
+      JSON examples in `shared/examples/`, and the JS suite runs them (#35)
 - [ ] The rules in Swift, in slices (planner with the seeded generator, the live match engine, history and catch-up),
       each passing every shared example (#34, #35, #36, #6–#11, #17, #20–#22, #24, #25, #28)
 - [ ] Saving and staying awake: JSON files written after every tap and restored on launch; the screen stays on during

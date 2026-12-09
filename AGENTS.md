@@ -51,7 +51,9 @@ Core skills find the plan, the decisions, the spike write-ups and the grill file
   it and never compute rules themselves. No third-party Swift packages without a person's approval (see Dependencies).
 - The match rules exist twice while the web app lives: `public/js` and the Swift package. Both test suites run the
   shared examples in `shared/examples/` and must give exactly the same output. While the web app lives, the JS rules
-  change only for bug fixes, and each fix lands in Swift too, with an updated example (plan decisions #36, #45).
+  change only for bug fixes, and each fix lands in Swift too, with an updated example when the runner prints the
+  changed behaviour, otherwise with a unit test in each suite (plan decisions #36, #45; ADR-003 says what the examples
+  cover).
 
 The commands every agent uses are in `factory.yaml` › `commands` (`setup`, `verify`, `serve`, `checks`). Run them
 from the repo root of your worktree; never invent another way to run the tests.
