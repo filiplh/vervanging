@@ -1016,8 +1016,11 @@ final class SpelersUITests: XCTestCase {
     /// keyboard toolbar carries a button with the same label (#145).
     @MainActor private var submitButton: XCUIElement { app.buttons["spelers.submit"] }
 
-    /// The edit sheet (#149), found by its title.
-    @MainActor private var sheet: XCUIElement { app.navigationBars["Speler wijzigen"] }
+    /// The edit sheet (#149): its navigation bar, found by its Bewaren button. At the accessibility sizes the title stands
+    /// over the fields instead of in the bar (#180), so the bar is not looked up by its title.
+    @MainActor private var sheet: XCUIElement {
+        app.navigationBars.containing(.button, identifier: "spelers.sheet.save").firstMatch
+    }
     @MainActor private var saveButton: XCUIElement { app.buttons["spelers.sheet.save"] }
     @MainActor private var cancelButton: XCUIElement { app.buttons["spelers.sheet.cancel"] }
 

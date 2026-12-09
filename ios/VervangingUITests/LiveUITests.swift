@@ -1077,8 +1077,11 @@ final class LiveUITests: XCTestCase {
                       file: file, line: line)
     }
 
-    /// Every screen of the app with every action done once, and screenshots of each (#180): at Accessibility L by
-    /// default, so the Swift check holds that every action can still be done at that size. The accessibility pass runs
+    /// Every screen of the app with its actions done once, and screenshots of each (#180): Spelers (Toevoegen, Bewaren in
+    /// the edit sheet, Verwijder with its question), setup (present off and on, the basisvijf, Ander plan, a swap, Start),
+    /// the live screen (In the zone, Op de bank, Extra minuten, Wissel, Uit and Terug in a row's menu, Ongedaan maken,
+    /// the whole match) and Nieuwe match. At Accessibility L by default, so the Swift check holds that these actions can
+    /// still be done at that size. The accessibility pass runs
     /// it again with other settings, given to the test runner on the xcodebuild command line:
     /// - `TEST_RUNNER_VERVANGING_A11Y_PASS`: the screenshots' name prefix (default `ax-l`);
     /// - `TEST_RUNNER_VERVANGING_A11Y_SIZE`: a content size category (`UICTContentSizeCategoryAccessibilityL` by
@@ -1108,7 +1111,10 @@ final class LiveUITests: XCTestCase {
             return try canvasPass(pass, turned: canvas == "turned", expected: expected)
         }
 
-        // Spelers, with the add sheet and the edit sheet.
+        let accessible = size.hasPrefix("UICTContentSizeCategoryAccessibility")
+
+        // Spelers: a player added with Toevoegen, her name changed with Bewaren, and removed after the question, each
+        // checked in her row (review of PR #268). The planted twelve are as they were afterwards.
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
         app.waitUntilOnScreen()
@@ -1118,15 +1124,42 @@ final class LiveUITests: XCTestCase {
         add.tap()
         let done = app.buttons["spelers.addSheet.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 5), "the add sheet opens")
+        try assertWholeTitle("Spelers toevoegen", bar: sheetBar(holding: "spelers.addSheet.done"), "the add sheet")
+        replaceText(app.textFields["spelers.name"], with: "Kato")
+        replaceText(app.textFields["spelers.number"], with: "50")
         save("\(pass)-2-spelers-add")
+        // Toevoegen above the number pad (the form's own button can sit under the keyboard on a short screen).
+        let keyboardAdd = app.buttons["spelers.keyboardSubmit"]
+        if keyboardAdd.waitForExistence(timeout: 2), keyboardAdd.isHittable { keyboardAdd.tap() } else {
+            app.buttons["spelers.submit"].tap()
+        }
+        XCTAssertTrue(waitUntil { (self.app.textFields["spelers.name"].value as? String) == "Voornaam" },
+                      "Toevoegen added the player and emptied the form")
         done.tap()
         XCTAssertTrue(waitUntil { !done.exists }, "the add sheet closes")
-        tapReveal(app.buttons["spelers.edit.\(numbers[6])"])
-        let cancel = app.buttons["spelers.sheet.cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "the edit sheet opens")
+        let added = app.descendants(matching: .any)["spelers.player.50"]
+        reveal(added)
+        XCTAssertEqual(added.label, "#50 Kato", "the new player's row")
+
+        tapReveal(app.buttons["spelers.edit.50"])
+        let saveEdit = app.buttons["spelers.sheet.save"]
+        XCTAssertTrue(saveEdit.waitForExistence(timeout: 5), "the edit sheet opens")
+        try assertWholeTitle("Speler wijzigen", bar: sheetBar(holding: "spelers.sheet.save"),
+                             heading: app.staticTexts["spelers.sheet.title"], expectHeading: accessible,
+                             "the edit sheet")
+        replaceText(app.textFields["spelers.sheet.name"], with: "Kaat")
         save("\(pass)-3-spelers-edit")
-        cancel.tap()
-        XCTAssertTrue(waitUntil { !cancel.exists }, "the edit sheet closes")
+        saveEdit.tap()
+        XCTAssertTrue(waitUntil { !saveEdit.exists }, "Bewaren closes the edit sheet")
+        XCTAssertTrue(waitUntil { added.exists && added.label == "#50 Kaat" }, "the row has the new name: \(added.label)")
+
+        tapReveal(app.buttons["spelers.remove.50"])
+        let question = app.alerts["#50 Kaat verwijderen?"]
+        XCTAssertTrue(question.waitForExistence(timeout: 5), "Verwijder asks first")
+        save("\(pass)-3b-spelers-remove")
+        question.buttons["Verwijder"].tap()
+        XCTAssertTrue(waitUntil { !added.exists }, "the player is removed")
+        XCTAssertTrue(app.descendants(matching: .any)["spelers.player.\(numbers[0])"].exists, "the others stay")
 
         // Setup: present off and on, the basisvijf, a swap, Start.
         app.openTab("Match")
@@ -1139,7 +1172,14 @@ final class LiveUITests: XCTestCase {
         for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
         let row = app.buttons["setup.row.\(numbers[5])"]
         reveal(row)
+        if accessible { assertBlockNumbersApart(pass) }
         save("\(pass)-5-setup-plan")
+        // Ander plan: another plan for the same basisvijf.
+        let planValues = { self.numbers.prefix(12).map { self.app.buttons["setup.row.\($0)"].value as? String ?? "" } }
+        let firstPlan = planValues()
+        tapReveal(app.buttons["setup.anotherPlan"])
+        XCTAssertTrue(waitUntil { planValues() != firstPlan }, "Ander plan gives another plan")
+        reveal(row)
         row.tap()
         // The message sits above the plan in the lazy list: brought into view before it is read.
         let swapped = app.staticTexts["setup.message"]
@@ -1164,6 +1204,30 @@ final class LiveUITests: XCTestCase {
         item.tap()
         let note = app.descendants(matching: .any)["live.zone.note"]
         XCTAssertTrue(note.waitForExistence(timeout: 5), "In the zone chosen")
+        // Op de bank: another player of the change stays on the bench, where the change has one.
+        let bench = app.buttons["live.zone.bench"]
+        tapReveal(bench)
+        let current = bench.value as? String ?? ""
+        // The menu's items: "#14 Hanne"; the screen's other buttons with a player's label carry a `live.` identifier.
+        let others = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '#' AND label != %@ AND NOT (identifier BEGINSWITH 'live.')",
+                                                      current))
+        if others.firstMatch.waitForExistence(timeout: 2) {
+            let other = others.firstMatch.label
+            others.firstMatch.tap()
+            XCTAssertTrue(waitUntil { note.label.contains("\(other) blijft op de bank") }, "Op de bank: \(note.label)")
+        } else {
+            // One player comes on: the menu lists only the one chosen.
+            print("Op de bank: \(current) is the only player coming on; the menu was opened, nothing else to choose")
+            let only = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'live.')", current))
+                .firstMatch
+            if only.exists { only.tap() }
+        }
+        // Extra minuten on.
+        let extra = app.switches["live.zone.extra"]
+        reveal(extra)
+        extra.switches.firstMatch.tap()
+        XCTAssertTrue(waitFor(extra, value: "1"), "Extra minuten on")
+        XCTAssertTrue(waitUntil { note.label.contains("extra blok") }, "Extra minuten: \(note.label)")
         reveal(note)
         save("\(pass)-8-live-zone")
         tapWissel(expecting: "Blok 2 van 12")
@@ -1243,6 +1307,8 @@ final class LiveUITests: XCTestCase {
                           "the canvas fills the turned phone's height: \(canvas.frame) in \(phone.frame)")
         }
         XCTAssertTrue(app.buttons["setup.row.\(numbers[0])"].waitForExistence(timeout: 5), "the plan is there")
+        let size = ProcessInfo.processInfo.environment["VERVANGING_A11Y_SIZE"] ?? "UICTContentSizeCategoryAccessibilityL"
+        if size.hasPrefix("UICTContentSizeCategoryAccessibility") { assertBlockNumbersApart(pass) }
         save("\(pass)-1-setup")
         let first = app.buttons["setup.row.\(numbers[0])"], second = app.buttons["setup.row.\(numbers[1])"]
         tapMiddle(first)
@@ -1301,6 +1367,60 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(newMatch.waitForExistence(timeout: 5))
         tapMiddle(newMatch)
         XCTAssertTrue(waitUntil(timeout: 10) { !live.exists }, "Nieuwe match closes the live screen")
+    }
+
+    /// The plan's twelve block numbers stand apart: between any two neighbours at least a point of space (#180: at
+    /// Accessibility L on the inner screen upright their frames met, and "10", "11" and "12" read as "101112").
+    @MainActor private func assertBlockNumbersApart(_ context: String, file: StaticString = #filePath, line: UInt = #line) {
+        let blocks = (1...12).map { app.staticTexts["setup.block.\($0)"] }
+        guard blocks.allSatisfy({ $0.waitForExistence(timeout: 5) }) else {
+            return XCTFail("\(context): the twelve block numbers", file: file, line: line)
+        }
+        for (a, b) in zip(blocks, blocks.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(b.frame.minX - a.frame.maxX, 1,
+                                        "\(context): \(a.identifier) and \(b.identifier) touch or overlap: "
+                                        + "\(a.frame), \(b.frame)", file: file, line: line)
+        }
+    }
+
+    /// The navigation bar of the open sheet: the one that holds this button.
+    @MainActor private func sheetBar(holding id: String) -> XCUIElement {
+        app.navigationBars.containing(.button, identifier: id).firstMatch
+    }
+
+    /// The sheet's title is shown whole, as read from the screen (Vision's text recognition; the accessibility label is
+    /// always whole): in the bar, or, where `expectHeading` (the accessibility sizes of the edit sheet, #180), in the
+    /// heading over the fields, with no cut text left in the bar. Fails on "Speler w…" and "Speler…", the cuts of the
+    /// edit sheet's title in the bar at Accessibility L.
+    @MainActor private func assertWholeTitle(_ title: String, bar: XCUIElement, heading: XCUIElement? = nil,
+                                             expectHeading: Bool = false, _ context: String,
+                                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let letters = { (text: String) in text.lowercased().filter(\.isLetter) }
+        let isCut = { (text: String) in text.contains("…") || text.contains("...") }
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "\(context): the bar", file: file, line: line)
+        let inBar = try readText(bar)
+        XCTAssertFalse(isCut(inBar), "\(context): the bar shows a cut text: \(inBar)", file: file, line: line)
+        if expectHeading {
+            let heading = try XCTUnwrap(heading, file: file, line: line)
+            XCTAssertTrue(heading.waitForExistence(timeout: 5), "\(context): the heading", file: file, line: line)
+            let read = try readText(heading)
+            XCTAssertFalse(isCut(read), "\(context): the heading is cut: \(read)", file: file, line: line)
+            XCTAssertEqual(letters(read), letters(title), "\(context): the heading reads \"\(read)\"", file: file,
+                           line: line)
+        } else {
+            XCTAssertTrue(letters(inBar).contains(letters(title)), "\(context): the bar reads \"\(inBar)\", not \"\(title)\"",
+                          file: file, line: line)
+        }
+    }
+
+    /// Replaces a text field's text: taps it and deletes what it holds before typing (a placeholder is not text).
+    @MainActor private func replaceText(_ field: XCUIElement, with text: String) {
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "\(field) is there")
+        field.tap()
+        if let current = field.value as? String, !current.isEmpty, current != field.placeholderValue {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        field.typeText(text)
     }
 
     /// A tap on the middle of the element's frame, where it is drawn.
