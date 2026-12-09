@@ -459,7 +459,11 @@ private struct SetupContent: View {
                     .accessibilityShowsLargeContentViewer()
                     .accessibilityIdentifier("setup.start")
             }
-            .lineLimit(1)
+            // One line; at the accessibility sizes two where one does not fit, as in the inner screen's narrow plan
+            // column upright, where Ander plan was cut to "Ander pl…" at Accessibility L (#180). Where it fits, as on
+            // the phone, it stays one line.
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            .multilineTextAlignment(.center)
             .controlSize(.large)
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .padding(.horizontal, 16)
