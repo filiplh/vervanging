@@ -682,7 +682,10 @@ final class LiveUITests: XCTestCase {
         let keep = try XCTUnwrap(elements("live.off.").first?.label)
         let menu = app.buttons["live.zone.keep"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        menu.tap()
+        // On the iPhone Duo's outer screen In the zone sits under the Wissel bar at scroll 0 with two rows on the board
+        // (y 572 against the bar's 578): a tap where it is lands on Wissel. So it is brought into the clear first, as
+        // every other control in these tests (#263).
+        tapReveal(menu)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
             .firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "\(keep) in the menu")
@@ -713,6 +716,9 @@ final class LiveUITests: XCTestCase {
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         let canvas = app.windows["debug.canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the live screen")
+        // The Duo simulator's outer screen does not turn (#263): known from its window's size, before turning, so a turn
+        // that fails anywhere else fails the test.
+        try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn to landscape in the simulator")
         // Turned, the phone is 874 × 402 pt: the canvas is scaled to 402 / 669 of its size (see WideLayoutUITests).
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(waitUntil { abs(canvas.frame.height - 402) < 2 }, "the canvas fills the turned phone's height")
@@ -881,10 +887,13 @@ final class LiveUITests: XCTestCase {
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         for block in 2...3 { tapWissel(expecting: "Blok \(block) van 12") }
         let window = app.windows.firstMatch
+        // Known before turning, from the window's size (#263): a turn that fails anywhere else fails the test.
+        try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn to landscape in the simulator")
         for turn in 1...20 {
             XCUIDevice.shared.orientation = .landscapeLeft
-            let turned = waitUntil { window.frame.width > window.frame.height }
-            try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
+            guard waitUntil({ window.frame.width > window.frame.height }) else {
+                return XCTFail("turn \(turn): the window did not turn to landscape: \(window.frame)")
+            }
             XCTAssertTrue(waitUntil { self.isWideLive() }, "turn \(turn): the minutes table sits beside the court")
             assertNextActionIsNotHeldUp("turn \(turn) to the wide layout")
             XCUIDevice.shared.orientation = .portrait
@@ -937,10 +946,13 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(wisselButton().waitForExistence(timeout: 5))
     }
 
+    /// The back button: in the navigation bar on the iPhone 17 Pro; on the iPhone Duo's outer screen the system shows it
+    /// in a side column, outside the navigation bar, as the button `BackButton` without a label (#263).
     @MainActor private func goBackToSetup() {
-        let back = app.navigationBars.buttons["Match"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
-        back.tap()
+        let inBar = app.navigationBars.buttons["Match"].firstMatch
+        let inColumn = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(waitUntil { inBar.exists || inColumn.exists }, "the back button to setup")
+        (inBar.exists ? inBar : inColumn).tap()
         XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
     }
 

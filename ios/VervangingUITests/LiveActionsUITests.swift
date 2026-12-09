@@ -149,7 +149,14 @@ final class LiveActionsUITests: XCTestCase {
         choose("uit", number(try XCTUnwrap(court.first)))
         let wanted = "Dat kan nu niet: er moeten minstens 5 spelers overblijven."
         XCTAssertEqual(message(becoming: wanted), wanted)
-        XCTAssertTrue(waitForVisible(app.staticTexts["live.message"]), "the reason comes into view")
+        let inView = waitForVisible(app.staticTexts["live.message"])
+        // The screen at this moment, kept with the result: the refusal under the title on the Duo's outer screen before
+        // #263, in view after it.
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "phone-refusal-line"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(inView, "the reason comes into view")
         XCTAssertEqual(labels("live.court."), court, "refused: nothing changed")
 
         playToTheEnd(from: 1)
