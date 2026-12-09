@@ -995,8 +995,11 @@ final class WideLayoutUITests: XCTestCase {
                       "the canvas fills the turned phone's height: \(canvas.frame) in \(phone.frame)")
     }
 
-    /// The plan column's space on the right of the plan (`.padding(.trailing, 16)` in `SetupScreen.planColumn`).
-    private static let planColumnTrailingPadding: CGFloat = 16
+    /// The room between the plan grid and the plan column's right edge: the column's `.padding(.trailing, 16)`
+    /// (`SetupScreen.planColumn`) and the board's inner margin of 10 pt around the grid (`PlanGrid.inset`). Measured on
+    /// the iPhone 17 Pro, turned and upright: the grid's right edge sits 26 pt (to the whole point) inside the set safe
+    /// area (#265).
+    private static let planColumnTrailingPadding: CGFloat = 16 + 10
 
     /// Skips the inner screen's setup checks where the simulator's own screen takes part of the canvas. The canvas keeps
     /// the phone's safe area where it is larger than the one it was given (`DebugCanvas`). On the iPhone Duo's outer
@@ -1004,7 +1007,8 @@ final class WideLayoutUITests: XCTestCase {
     /// of it, and its bottom inset a few more points: the plan column is narrower and shorter than on the inner screen,
     /// and 15 rows came 43 pt apart instead of 44 (#265, measured in the simulator). Those checks are about the inner
     /// screen's room, so they cannot apply there; on the iPhone 17 Pro the canvas sits clear of the phone's bars.
-    /// Measured from the plan's right edge: it sits the column's padding inside the canvas's set trailing safe area.
+    /// Measured from the plan grid's right edge, which sits `planColumnTrailingPadding` inside the canvas's set trailing
+    /// inset when nothing cuts the canvas.
     @MainActor private func skipIfTheScreenCutsTheCanvas(_ canvas: XCUIElement, spec: String, scale: CGFloat,
                                                        grid: XCUIElement) throws {
         let insets = spec.split(separator: "@").dropFirst().first?.split(separator: ",").compactMap { Double($0) } ?? []
