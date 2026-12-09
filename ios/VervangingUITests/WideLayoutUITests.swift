@@ -669,6 +669,13 @@ final class WideLayoutUITests: XCTestCase {
         reveal(field, in: list)
         field.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "the keyboard is up again")
+        // ⚠ On the iPhone Duo simulator's outer screen no keys come up, only the bar with Klaar (#265, seen on 9 Dec
+        // 2026; whether the outer screen does this or the simulator types from the Mac's keyboard is not known), so a
+        // drag has no keyboard to pull down. Decided before the drag, from the screen and the keyboard's height; on
+        // every other screen the drag must hide the keyboard.
+        let keyboardHeight = keyboard.frame.height
+        try XCTSkipIf(isDuoOuterScreen() && keyboardHeight < 150, "the iPhone Duo's outer screen shows no keys in the "
+                      + "simulator (keyboard \(Int(keyboardHeight)) pt), only Klaar, so there is no keyboard to drag down")
         let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
         let to = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0))
         from.press(forDuration: 0.05, thenDragTo: to)
