@@ -716,13 +716,11 @@ final class LiveUITests: XCTestCase {
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         let canvas = app.windows["debug.canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the live screen")
+        // The Duo simulator's outer screen does not turn (#263): known from its window's size, before turning, so a turn
+        // that fails anywhere else fails the test.
+        try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn to landscape in the simulator")
         // Turned, the phone is 874 × 402 pt: the canvas is scaled to 402 / 669 of its size (see WideLayoutUITests).
         XCUIDevice.shared.orientation = .landscapeLeft
-        // ⚠ The Duo simulator's outer screen does not turn (#263, as in WideLayoutUITests): there the test skips and
-        // runs on a phone that turns, such as the iPhone 17 Pro.
-        let window = app.windows.matching(NSPredicate(format: "identifier != %@", "debug.canvas")).firstMatch
-        let turned = waitUntil { window.frame.width > window.frame.height }
-        try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
         XCTAssertTrue(waitUntil { abs(canvas.frame.height - 402) < 2 }, "the canvas fills the turned phone's height")
         try assertOneShapeThroughTheMatch("inner-turned", onScreen: true, readWords: false)
     }
@@ -889,10 +887,13 @@ final class LiveUITests: XCTestCase {
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         for block in 2...3 { tapWissel(expecting: "Blok \(block) van 12") }
         let window = app.windows.firstMatch
+        // Known before turning, from the window's size (#263): a turn that fails anywhere else fails the test.
+        try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn to landscape in the simulator")
         for turn in 1...20 {
             XCUIDevice.shared.orientation = .landscapeLeft
-            let turned = waitUntil { window.frame.width > window.frame.height }
-            try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
+            guard waitUntil({ window.frame.width > window.frame.height }) else {
+                return XCTFail("turn \(turn): the window did not turn to landscape: \(window.frame)")
+            }
             XCTAssertTrue(waitUntil { self.isWideLive() }, "turn \(turn): the minutes table sits beside the court")
             assertNextActionIsNotHeldUp("turn \(turn) to the wide layout")
             XCUIDevice.shared.orientation = .portrait

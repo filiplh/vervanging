@@ -35,8 +35,12 @@ struct LiveScreen: View {
     @State private var boardFit = BoardFit()
     /// The page's scroll position, so the phone layout can go back to its top edge after an action (#263).
     @State private var scrollPosition = ScrollPosition()
-    /// Set when the phone layout brought the line under the last action into view, until the coach scrolls (#263).
+    /// Set when the phone layout brought the line under the last action into view, until the coach scrolls, the layout
+    /// leaves the phone layout or another reveal takes over (#263).
     @State private var revealsTop = false
+    /// Counts the page's programmatic reveals; a queued scroll to the top goes ahead only while it belongs to the latest
+    /// one (#263).
+    @State private var revealCount = 0
     /// Reduce Motion: the boards' numbers then swap without rolling (#174).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -113,6 +117,7 @@ struct LiveScreen: View {
                 .onScrollPhaseChange { _, phase in
                     if phase == .interacting { revealsTop = false }
                 }
+                .onChange(of: layout) { _, kind in if kind != .phone { revealsTop = false } }
                 .onChange(of: model.actions) { revealMessage(proxy) }
                 .onChange(of: model.zone) { _, zone in if zone != nil { reveal(Self.zoneID, proxy) } }
             }
@@ -157,8 +162,11 @@ struct LiveScreen: View {
     private static let pageSpace = "live.page"
     private static let zoneID = "live.zone"
 
-    /// Scrolls the least needed to show the view with this id, once the action's new layout is in place.
+    /// Scrolls the least needed to show the view with this id, once the action's new layout is in place. It takes over
+    /// from a reveal of the line at the top of the phone layout that is still following the title (#263).
     private func reveal(_ id: String, _ proxy: ScrollViewProxy) {
+        revealsTop = false
+        revealCount &+= 1
         Task { @MainActor in
             withAnimation(.snappy) { proxy.scrollTo(id, anchor: nil) }
         }
@@ -172,11 +180,17 @@ struct LiveScreen: View {
     private func revealMessage(_ proxy: ScrollViewProxy) {
         guard layout == .phone else { return reveal(Self.messageID, proxy) }
         revealsTop = true
+        revealCount &+= 1
         scrollToTop()
     }
 
+    /// The phone layout's page to its top edge, once the action's new layout is in place: only while this reveal is still
+    /// the latest, still follows the title and the layout is still the phone's, so an older request never scrolls a page
+    /// that has moved on (#263).
     private func scrollToTop() {
+        let ticket = revealCount
         Task { @MainActor in
+            guard !Task.isCancelled, revealsTop, ticket == revealCount, layout == .phone else { return }
             withAnimation(.snappy) { scrollPosition.scrollTo(edge: .top) }
         }
     }
