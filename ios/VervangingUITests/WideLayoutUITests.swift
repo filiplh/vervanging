@@ -675,7 +675,7 @@ final class WideLayoutUITests: XCTestCase {
         // down. Decided before the drag, from the screen and where the keyboard is; on every other screen the drag must
         // hide the keyboard.
         let noKeysOnScreen = !keyboard.exists || keyboard.frame.minY >= phoneWindow().frame.maxY
-        try XCTSkipIf(isDuoOuterScreen() && noKeysOnScreen, "the iPhone Duo's outer screen shows no keyboard on screen "
+        try XCTSkipIf(app.isDuoOuterScreen && noKeysOnScreen, "the iPhone Duo's outer screen shows no keyboard on screen "
                       + "in the simulator (\(keyboard.exists ? "\(keyboard.frame)" : "none")), only Klaar, so there is "
                       + "no keyboard to drag down")
         let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
@@ -977,24 +977,11 @@ final class WideLayoutUITests: XCTestCase {
 
     @MainActor private func window() -> XCUIElement { app.windows.firstMatch }
 
-    /// Whether the app runs on the iPhone Duo simulator's outer screen, decided before any turn or measurement from two
-    /// properties of the screen itself: the simulator's model, iPhone19,4 (`SIMULATOR_MODEL_IDENTIFIER` in the test
-    /// runner's environment; the iPhone 17 Pro is iPhone18,1), and a main window under 600 pt one way (the inner screen
-    /// is 669 × 951 pt). Without the identifier it is not the Duo, so the checks run and fail there rather than skip.
-    /// Mirrors `isDuoOuterScreen` from #263 in TabNavigation.swift (the review of #266).
-    @MainActor private func isDuoOuterScreen() -> Bool {
-        guard ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else { return false }
-        let main = app.windows.matching(NSPredicate(format: "identifier != %@", "debug.canvas")).firstMatch
-        guard main.waitForExistence(timeout: 5) else { return false }
-        let size = main.frame.size
-        return min(size.width, size.height) < 600
-    }
-
     /// Skips where the screen is known not to turn: ⚠ the Duo simulator's outer screen does not turn to landscape (seen
     /// on 24 Nov 2026 and again on 8 Dec 2026, #265). Decided before the turn, never from it: on every other screen a turn
     /// that does not happen fails the test.
     @MainActor private func skipWhereTheScreenDoesNotTurn() throws {
-        try XCTSkipIf(isDuoOuterScreen(),
+        try XCTSkipIf(app.isDuoOuterScreen,
                       "the iPhone Duo's outer screen does not turn to landscape in the simulator; runs on the iPhone 17 Pro")
     }
 
@@ -1033,7 +1020,7 @@ final class WideLayoutUITests: XCTestCase {
     /// #242's shots). Those checks are about the inner screen's room, so they cannot apply there. On the iPhone 17 Pro the
     /// canvas sits clear of the phone's bars, and the checks run.
     @MainActor private func skipWhereTheScreenCutsTheUprightCanvas() throws {
-        try XCTSkipIf(isDuoOuterScreen(), "the iPhone Duo's outer screen takes part of the upright debug canvas with its "
+        try XCTSkipIf(app.isDuoOuterScreen, "the iPhone Duo's outer screen takes part of the upright debug canvas with its "
                       + "own side column, so the canvas does not stand in for the inner screen; runs on the iPhone 17 Pro")
     }
 
