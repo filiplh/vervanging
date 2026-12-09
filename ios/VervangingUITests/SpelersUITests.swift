@@ -716,8 +716,10 @@ final class SpelersUITests: XCTestCase {
         launch()
         expectRow("5", containing: "Marie-Charlotte")
         XCTAssertEqual(row("5").label, "#5 Marie-Charlotte", "VoiceOver reads the number and the name as before")
-        XCTAssertEqual(app.buttons["spelers.edit.5"].label, "Wijzig")
-        XCTAssertEqual(app.buttons["spelers.remove.5"].label, "Verwijder")
+        // Each button names its player for VoiceOver, so ten rows do not give ten buttons called "Wijzig" (#180, as the
+        // web app since #205).
+        XCTAssertEqual(app.buttons["spelers.edit.5"].label, "Wijzig #5 Marie-Charlotte")
+        XCTAssertEqual(app.buttons["spelers.remove.5"].label, "Verwijder #5 Marie-Charlotte")
         XCTAssertEqual(app.staticTexts["spelers.total.5"].label, "speeltijd 0:00 min")
         for id in ["spelers.edit.5", "spelers.remove.5"] {
             let button = app.buttons[id]
@@ -1014,8 +1016,11 @@ final class SpelersUITests: XCTestCase {
     /// keyboard toolbar carries a button with the same label (#145).
     @MainActor private var submitButton: XCUIElement { app.buttons["spelers.submit"] }
 
-    /// The edit sheet (#149), found by its title.
-    @MainActor private var sheet: XCUIElement { app.navigationBars["Speler wijzigen"] }
+    /// The edit sheet (#149): its navigation bar, found by its Bewaren button. At the accessibility sizes the title stands
+    /// over the fields instead of in the bar (#180), so the bar is not looked up by its title.
+    @MainActor private var sheet: XCUIElement {
+        app.navigationBars.containing(.button, identifier: "spelers.sheet.save").firstMatch
+    }
     @MainActor private var saveButton: XCUIElement { app.buttons["spelers.sheet.save"] }
     @MainActor private var cancelButton: XCUIElement { app.buttons["spelers.sheet.cancel"] }
 

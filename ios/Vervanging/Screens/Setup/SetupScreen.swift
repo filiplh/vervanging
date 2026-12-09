@@ -104,6 +104,12 @@ private struct SetupContent: View {
         } else {
             columns
             .measuresWideLayout($layout)
+            // VoiceOver reads a new message, such as "Lotte en Fien geruild." after a swap or why a swap was refused,
+            // while its focus stays on the plan row that was tapped (#180).
+            .onChange(of: model.message) { _, text in Announcer.post(text) }
+            #if DEBUG
+            .background(alignment: .topTrailing) { AnnouncementProbe() }
+            #endif
             // A large title stands over the left column only and would leave an empty band above the plan, so the wide
             // layout has a small title and both columns start right under it (#143).
             .navigationBarTitleDisplayMode(layout.isWide ? .inline : .automatic)
@@ -145,9 +151,10 @@ private struct SetupContent: View {
     /// clear gap sets the two apart (#143). ⚠ Column widths and gap chosen by the agent.
     ///
     /// Both layouts share this one structure, so the setup list is the same list in each and survives a switch between
-    /// them (#253). A switch comes while the system still animates the screen's turn (or unfold); were the list rebuilt
-    /// then, the old one would go with that animation unfinished on its bottom edge effect, the animation would never
-    /// report its end, and the app would never count as idle again for XCTest.
+    /// them (#253). A switch comes while the system still animates the screen's turn (seen in the simulator, where the
+    /// tests turn a phone); were the list rebuilt then, the old one would go with that animation unfinished on its
+    /// bottom edge effect, the animation would never report its end, and the app would never count as idle again for
+    /// XCTest. ⚠ An unfold of a real Duo was not tried; it may switch the layout the same way.
     private var columns: some View {
         GeometryReader { proxy in
             HStack(spacing: 0) {
@@ -452,7 +459,11 @@ private struct SetupContent: View {
                     .accessibilityShowsLargeContentViewer()
                     .accessibilityIdentifier("setup.start")
             }
-            .lineLimit(1)
+            // One line; at the accessibility sizes two where one does not fit, as in the inner screen's narrow plan
+            // column upright, where Ander plan was cut to "Ander pl…" at Accessibility L (#180). Where it fits, as on
+            // the phone, it stays one line.
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            .multilineTextAlignment(.center)
             .controlSize(.large)
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .padding(.horizontal, 16)

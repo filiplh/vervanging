@@ -1110,6 +1110,46 @@
           }
         }
       }
+    },
+    "Blokken": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blokken"
+          }
+        }
+      }
+    },
+    "blok %lld van %lld, kwart %lld": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "blok %lld van %lld, kwart %lld"
+          }
+        }
+      }
+    },
+    "Wijzig %@": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wijzig %@"
+          }
+        }
+      }
+    },
+    "Verwijder %@": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwijder %@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

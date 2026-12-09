@@ -106,6 +106,9 @@ struct PlanGrid: View {
             return (x, segment)
         }
     }
+    /// How much narrower than its segment a block number is laid out at the accessibility sizes, split over its two
+    /// sides: with the 3 pt gap, at least 7 pt between two numbers (#180). ⚠ The value is the agent's choice.
+    nonisolated static let accessibleNumberInset: CGFloat = 4
     /// The board's inner margin, and the corner of the board and of a picked row.
     private static let inset: CGFloat = 10
     private static let corner: CGFloat = 16
@@ -174,8 +177,13 @@ struct PlanGrid: View {
     /// over its block's segments. A number may take its segment's width and the gap to the next one, so two numbers never
     /// meet; where that is narrower than the number (the accessibility sizes, or the Duo's inner screen upright, #179)
     /// it shrinks to fit, down to 40 %, instead of running into its neighbour or being cut to "…".
+    ///
+    /// At the accessibility sizes a number takes its segment's width less ``accessibleNumberInset``, not the gap: taking
+    /// the gap too, the numbers shrank only to the width of segment and gap, so on the inner screen upright at
+    /// Accessibility L "10", "11" and "12" touched and read as "101112" (#180). Now at least the gap and the inset lie
+    /// between two numbers, each still centred over its segments. The usual sizes are as before.
     private var blockNumbers: some View {
-        blockCells(spill: Self.segmentGap) { b in
+        blockCells(spill: stacked ? -Self.accessibleNumberInset : Self.segmentGap) { b in
             Text(verbatim: "\(b + 1)").tracking(0).monospacedDigit().lineLimit(1)
                 .minimumScaleFactor(0.4)
                 .accessibilityIdentifier("setup.block.\(b + 1)")
@@ -287,7 +295,8 @@ struct LEDSegment: Shape {
 }
 
 /// Lays out one cell per block in the slots of ``PlanGrid/segmentSlots(width:blocks:perQuarter:scale:)``: as wide as it
-/// is offered, as tall as its tallest cell. Each cell is offered its slot's width plus `spill` and centred on its slot,
+/// is offered, as tall as its tallest cell. Each cell is offered its slot's width plus `spill` (less, when `spill` is
+/// negative, never below zero) and centred on its slot,
 /// so every segment comes out the same size, whatever the column (#240).
 private struct SegmentLayout: Layout {
     let blocks: Int
@@ -309,7 +318,7 @@ private struct SegmentLayout: Layout {
         let width = width(proposal)
         let slots = PlanGrid.segmentSlots(width: width, blocks: blocks, perQuarter: perQuarter, scale: scale)
         let height = zip(subviews, slots).map { subview, slot in
-            subview.sizeThatFits(ProposedViewSize(width: slot.width + spill, height: proposal.height)).height
+            subview.sizeThatFits(ProposedViewSize(width: max(0, slot.width + spill), height: proposal.height)).height
         }.max() ?? 0
         return CGSize(width: width, height: height)
     }
@@ -318,7 +327,7 @@ private struct SegmentLayout: Layout {
         let slots = PlanGrid.segmentSlots(width: bounds.width, blocks: blocks, perQuarter: perQuarter, scale: scale)
         for (subview, slot) in zip(subviews, slots) {
             subview.place(at: CGPoint(x: bounds.minX + slot.x + slot.width / 2, y: bounds.midY), anchor: .center,
-                          proposal: ProposedViewSize(width: slot.width + spill, height: bounds.height))
+                          proposal: ProposedViewSize(width: max(0, slot.width + spill), height: bounds.height))
         }
     }
 }

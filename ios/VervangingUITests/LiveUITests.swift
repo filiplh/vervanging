@@ -8,6 +8,8 @@ import XCTest
 /// the question before a new Start replaces a running match. The time board and the substitution board at the top
 /// (#174): the coming wissel on them, nothing on them moving on its own, and no rolling numbers with Reduce Motion. The
 /// screen keeping its shape from block to block, at the end of a quarter, in the last block and after the end (#239).
+/// The accessibility pass (#180): VoiceOver labels for the drawn parts and the line read out after each action, and
+/// every screen and action at Accessibility L, or with the settings a screenshot pass gives it.
 ///
 /// Every test gives the app its own storage folder through `VERVANGING_STORAGE_DIR` and a fixed first seed through
 /// `VERVANGING_SEED` (both read by debug builds only). The checks wait for elements instead of reading them at once.
@@ -922,6 +924,540 @@ final class LiveUITests: XCTestCase {
         let row = tableRow(numbers[0])
         guard row.exists, let court = elements("live.court.").first else { return false }
         return row.frame.minX >= court.frame.maxX - 1
+    }
+
+    // MARK: - The accessibility pass (#180)
+
+    /// VoiceOver labels for the drawn parts (#180, plan decision #49), in Dutch with today's terms: each "B" key and
+    /// each LED-strip row of the plan on setup; on the live board the time board's sentence, the LED strip, the Eruit
+    /// and Erin headings and each of their rows. After every action VoiceOver is asked to read the line under it (the
+    /// debug probe of `Announcer`), after the last Wissel "Einde match". And no two per-player buttons share a name, the
+    /// web app's gap in #205: Wijzig and Verwijder on Spelers, the "B" keys, and the rows' menus on the live screen
+    /// each name their player.
+    @MainActor
+    func testVoiceOverReadsTheDrawnPartsInDutchAndTheLineAfterEveryAction() throws {
+        try plantRoster(12)
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        app.waitUntilOnScreen()
+        let roster = Array(zip(numbers.prefix(12), names.prefix(12)))
+
+        // Spelers: Wijzig and Verwijder name their player.
+        for (number, name) in roster {
+            let edit = app.buttons["spelers.edit.\(number)"]
+            reveal(edit)
+            XCTAssertEqual(edit.label, "Wijzig #\(number) \(name)")
+            XCTAssertEqual(app.buttons["spelers.remove.\(number)"].label, "Verwijder #\(number) \(name)")
+        }
+
+        // Setup: the "B" keys, then the plan's rows.
+        app.openTab("Match")
+        for (number, name) in roster {
+            let key = app.buttons["setup.basis.\(number)"]
+            reveal(key)
+            XCTAssertEqual(key.label, "Basis #\(number) \(name)")
+        }
+        for number in numbers.prefix(5) {
+            let key = app.buttons["setup.basis.\(number)"]
+            tapReveal(key)
+            XCTAssertTrue(waitUntil { key.isSelected }, "B for #\(number) is on")
+        }
+        for (number, name) in roster {
+            let row = app.buttons["setup.row.\(number)"]
+            reveal(row)
+            XCTAssertEqual(row.label, "#\(number) \(name)")
+            assertPlanRowValue(row)
+        }
+        // The pick and the swap are each read out.
+        let posts = announcementCount()
+        let swapped = app.staticTexts["setup.message"]
+        tapReveal(app.buttons["setup.row.\(numbers[5])"])
+        reveal(swapped)
+        XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("om mee te ruilen.") }, "the first row is picked")
+        assertAnnounced(swapped.label, after: posts, "the pick")
+        tapReveal(app.buttons["setup.row.\(numbers[6])"])
+        reveal(swapped)
+        XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("geruild.") }, "the two rows swapped")
+        assertAnnounced(swapped.label, after: posts + 1, "the swap")
+
+        // The live board.
+        tapReveal(app.buttons["setup.start"])
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertEqual(subTime(), "Wissel op 6:40")
+        let strip = app.descendants(matching: .any)["live.ledStrip"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 5), "the LED strip is an element for VoiceOver")
+        XCTAssertEqual(strip.label, "Blokken")
+        XCTAssertEqual(strip.value as? String, "blok 1 van 12, kwart 1")
+        XCTAssertTrue(timeBoard().frame.contains(strip.frame), "the strip is on the time board")
+        let board = changeBoard().frame
+        for heading in ["Eruit", "Erin"] {
+            let text = changeBoard().descendants(matching: .any).matching(NSPredicate(format: "label == %@", heading))
+                .firstMatch
+            XCTAssertTrue(text.exists && board.contains(text.frame), "\(heading) is read on the substitution board")
+        }
+        let rowLabels = Set(roster.map { "#\($0.0) \($0.1)" })
+        let changeRows = elements("live.off.") + elements("live.on.")
+        XCTAssertFalse(changeRows.isEmpty)
+        for row in changeRows { XCTAssertTrue(rowLabels.contains(row.label), "\(row.identifier) reads \(row.label)") }
+        // Each row's menu names its player; none shares a name.
+        for (number, name) in roster {
+            let menu = app.buttons["live.menu.\(number)"]
+            reveal(menu)
+            XCTAssertEqual(menu.label, "Uit: #\(number) \(name)")
+        }
+
+        // After each action the line under it is read out.
+        var count = announcementCount()
+        tapWissel(expecting: "Blok 2 van 12")
+        let line = try XCTUnwrap(message(startingWith: "Wissel gedaan: blok 2."))
+        assertAnnounced(line, after: count, "Wissel")
+        XCTAssertTrue(waitFor(strip, value: "blok 2 van 12, kwart 1"))
+        tapWissel(expecting: "Blok 3 van 12")
+        tapWissel(expecting: "Blok 4 van 12")
+        XCTAssertTrue(waitFor(strip, value: "blok 4 van 12, kwart 2"), "a new quarter: \(strip.value ?? "")")
+
+        count = announcementCount()
+        tapReveal(app.buttons["live.undo"])
+        XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
+        assertAnnounced("Ongedaan gemaakt.", after: count, "Ongedaan maken")
+
+        let starter = try XCTUnwrap(elements("live.court.").first?.label)
+        let number = String(starter.dropFirst().prefix { $0 != " " })
+        count = announcementCount()
+        tapReveal(app.buttons["live.menu.\(number)"])
+        let uit = app.buttons["live.uit.\(number)"]
+        XCTAssertTrue(uit.waitForExistence(timeout: 5))
+        uit.tap()
+        XCTAssertTrue(waitUntil { self.app.buttons["live.menu.\(number)"].label.hasPrefix("Terug:") }, "\(starter) uit")
+        let uitLine = try XCTUnwrap(message())
+        assertAnnounced(uitLine, after: count, "Uit")
+
+        for block in 4...12 { tapWissel(expecting: "Blok \(block) van 12") }
+        count = announcementCount()
+        tapWissel(expecting: "Einde match")
+        assertAnnounced("Einde match", after: count, "the last Wissel")
+        XCTAssertTrue(app.buttons["live.newMatch"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["live.wissel"].exists)
+    }
+
+    /// A plan row's value: the blocks the player plays and the planned minutes, "5 blokken: 1, 2, 5, 6, 9 · 16:40",
+    /// with as many blocks listed as counted and the minutes 3:20 a block (the equal schema).
+    @MainActor private func assertPlanRowValue(_ row: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let value = row.value as? String ?? ""
+        let parts = value.components(separatedBy: " · ")
+        let head = parts.first?.components(separatedBy: " blokken: ") ?? []
+        guard parts.count == 2, head.count == 2, let count = Int(head[0]) else {
+            return XCTFail("\(row.identifier) reads \"\(value)\"", file: file, line: line)
+        }
+        let blocks = head[1].components(separatedBy: ", ").compactMap { Int($0) }
+        XCTAssertEqual(blocks.count, count, "\(row.identifier): \(value)", file: file, line: line)
+        XCTAssertTrue(blocks.allSatisfy { (1...12).contains($0) }, "\(row.identifier): \(value)", file: file, line: line)
+        let seconds = count * 200
+        XCTAssertEqual(parts[1], "\(seconds / 60):\(String(format: "%02d", seconds % 60))", "\(row.identifier): \(value)",
+                       file: file, line: line)
+    }
+
+    /// The probe of what VoiceOver was last asked to read: "3: Wissel gedaan: blok 2. …" (debug builds only).
+    @MainActor private func announcementProbe() -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "debug.announcement").firstMatch
+    }
+
+    @MainActor private func announcementCount() -> Int {
+        let probe = announcementProbe()
+        guard probe.waitForExistence(timeout: 5), let value = probe.value as? String else { return -1 }
+        return Int(value.prefix { $0 != ":" }) ?? -1
+    }
+
+    /// Exactly one more post than `before`, and it is `text`.
+    @MainActor private func assertAnnounced(_ text: String, after before: Int, _ context: String,
+                                            file: StaticString = #filePath, line: UInt = #line) {
+        let expected = "\(before + 1): \(text)"
+        XCTAssertTrue(waitFor(announcementProbe(), value: expected),
+                      "\(context): VoiceOver reads \"\(text)\"; the probe has \(announcementProbe().value ?? "nothing")",
+                      file: file, line: line)
+    }
+
+    /// Every screen of the app with its actions done once, and screenshots of each (#180): Spelers (Toevoegen, Bewaren in
+    /// the edit sheet, Verwijder with its question), setup (present off and on, the basisvijf, Ander plan, a swap, Start),
+    /// the live screen (In the zone, Op de bank, Extra minuten, Wissel, Uit and Terug in a row's menu, Ongedaan maken,
+    /// the whole match) and Nieuwe match. At Accessibility L by default, so the Swift check holds that these actions can
+    /// still be done at that size. The accessibility pass runs
+    /// it again with other settings, given to the test runner on the xcodebuild command line:
+    /// - `TEST_RUNNER_VERVANGING_A11Y_PASS`: the screenshots' name prefix (default `ax-l`);
+    /// - `TEST_RUNNER_VERVANGING_A11Y_SIZE`: a content size category (`UICTContentSizeCategoryAccessibilityL` by
+    ///   default), or `default` for the simulator's own size;
+    /// - `TEST_RUNNER_VERVANGING_APPEARANCE=dark` for dark mode;
+    /// - `TEST_RUNNER_VERVANGING_A11Y_EXPECT`: the settings the simulator was given (`contrast`, `transparency`,
+    ///   `motion`, comma-separated): the test fails unless the live screen sees exactly those on, so a screenshot never
+    ///   claims a setting that was not on;
+    /// - `TEST_RUNNER_VERVANGING_A11Y_CANVAS`: `upright` or `turned`, for the setup and the live screen in the inner
+    ///   screen's debug canvas (Spelers has no canvas), with `TEST_RUNNER_VERVANGING_CANVAS_SHOTS` for its full-size
+    ///   pictures;
+    /// - `TEST_RUNNER_VERVANGING_SHOTS`: a folder on the Mac for the screenshots.
+    @MainActor
+    func testEveryScreenAndActionWorksWithTheAccessibilitySettings() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let pass = environment["VERVANGING_A11Y_PASS"] ?? "ax-l"
+        let size = environment["VERVANGING_A11Y_SIZE"] ?? "UICTContentSizeCategoryAccessibilityL"
+        if size != "default" { app.launchArguments += ["-UIPreferredContentSizeCategoryName", size] }
+        if environment["VERVANGING_APPEARANCE"] == "dark" { XCUIDevice.shared.appearance = .dark }
+        // Checked only when the pass names its settings: the Swift check runs on whatever the simulator has.
+        let expected = environment["VERVANGING_A11Y_EXPECT"].map { Set($0.split(separator: ",").map(String.init)) }
+        var roster = Array(names.prefix(12))
+        // One long name, to see where the name gives way (#152).
+        roster[6] = "Anne-Sophie Vermeulen"
+        try plantRoster(12, names: roster)
+        if let canvas = environment["VERVANGING_A11Y_CANVAS"], !canvas.isEmpty {
+            return try canvasPass(pass, turned: canvas == "turned", expected: expected)
+        }
+
+        let accessible = size.hasPrefix("UICTContentSizeCategoryAccessibility")
+
+        // Spelers: a player added with Toevoegen, her name changed with Bewaren, and removed after the question, each
+        // checked in her row (review of PR #268). The planted twelve are as they were afterwards.
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        app.waitUntilOnScreen()
+        save("\(pass)-1-spelers")
+        let add = app.buttons["spelers.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let done = app.buttons["spelers.addSheet.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "the add sheet opens")
+        try assertWholeTitle("Spelers toevoegen", bar: sheetBar(holding: "spelers.addSheet.done"), "the add sheet")
+        replaceText(app.textFields["spelers.name"], with: "Kato")
+        replaceText(app.textFields["spelers.number"], with: "50")
+        save("\(pass)-2-spelers-add")
+        // Toevoegen above the number pad (the form's own button can sit under the keyboard on a short screen).
+        let keyboardAdd = app.buttons["spelers.keyboardSubmit"]
+        if keyboardAdd.waitForExistence(timeout: 2), keyboardAdd.isHittable { keyboardAdd.tap() } else {
+            app.buttons["spelers.submit"].tap()
+        }
+        XCTAssertTrue(waitUntil { (self.app.textFields["spelers.name"].value as? String) == "Voornaam" },
+                      "Toevoegen added the player and emptied the form")
+        done.tap()
+        XCTAssertTrue(waitUntil { !done.exists }, "the add sheet closes")
+        let added = app.descendants(matching: .any)["spelers.player.50"]
+        reveal(added)
+        XCTAssertEqual(added.label, "#50 Kato", "the new player's row")
+
+        tapReveal(app.buttons["spelers.edit.50"])
+        let saveEdit = app.buttons["spelers.sheet.save"]
+        XCTAssertTrue(saveEdit.waitForExistence(timeout: 5), "the edit sheet opens")
+        try assertWholeTitle("Speler wijzigen", bar: sheetBar(holding: "spelers.sheet.save"),
+                             heading: app.staticTexts["spelers.sheet.title"], expectHeading: accessible,
+                             "the edit sheet")
+        replaceText(app.textFields["spelers.sheet.name"], with: "Kaat")
+        save("\(pass)-3-spelers-edit")
+        saveEdit.tap()
+        XCTAssertTrue(waitUntil { !saveEdit.exists }, "Bewaren closes the edit sheet")
+        XCTAssertTrue(waitUntil { added.exists && added.label == "#50 Kaat" }, "the row has the new name: \(added.label)")
+
+        tapReveal(app.buttons["spelers.remove.50"])
+        let question = app.alerts["#50 Kaat verwijderen?"]
+        XCTAssertTrue(question.waitForExistence(timeout: 5), "Verwijder asks first")
+        save("\(pass)-3b-spelers-remove")
+        question.buttons["Verwijder"].tap()
+        XCTAssertTrue(waitUntil { !added.exists }, "the player is removed")
+        // The list is lazy: the first row is brought back into view before it is read.
+        let first = app.descendants(matching: .any)["spelers.player.\(numbers[0])"]
+        reveal(first)
+        XCTAssertEqual(first.label, "#\(numbers[0]) \(roster[0])", "the others stay")
+
+        // Setup: present off and on, the basisvijf, a swap, Start.
+        app.openTab("Match")
+        save("\(pass)-4-setup")
+        let present = app.buttons["setup.present.\(numbers[11])"]
+        tapReveal(present)
+        XCTAssertTrue(waitUntil { (present.value as? String) == "afwezig" }, "#\(numbers[11]) absent")
+        tapReveal(present)
+        XCTAssertTrue(waitUntil { (present.value as? String) == "aanwezig" }, "#\(numbers[11]) present again")
+        for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
+        let row = app.buttons["setup.row.\(numbers[5])"]
+        reveal(row)
+        if accessible { assertBlockNumbersApart(pass) }
+        save("\(pass)-5-setup-plan")
+        // Ander plan with a row picked: the plan is made again, which lets go of the pick and clears its line. (A debug
+        // build takes every seed from VERVANGING_SEED, so here the new plan comes out the same as the old one; run 6
+        // of PR #268 failed on comparing the two.)
+        let swapped = app.staticTexts["setup.message"]
+        row.tap()
+        XCTAssertTrue(waitUntil { row.isSelected }, "the row is picked")
+        tapReveal(app.buttons["setup.anotherPlan"])
+        reveal(row)
+        XCTAssertTrue(waitUntil { !row.isSelected }, "Ander plan lets go of the picked row")
+        XCTAssertFalse(swapped.exists, "Ander plan clears the line under the pick: \(swapped.exists ? swapped.label : "")")
+        row.tap()
+        // The message sits above the plan in the lazy list: brought into view before it is read.
+        reveal(swapped)
+        XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("om mee te ruilen.") }, "the first row is picked")
+        tapReveal(app.buttons["setup.row.\(numbers[6])"])
+        reveal(swapped)
+        XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("geruild.") }, "the two rows swapped")
+        save("\(pass)-6-setup-swapped")
+        tapReveal(app.buttons["setup.start"])
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+
+        // The live screen.
+        assertSettings(expected)
+        save("\(pass)-7-live")
+        let keep = try XCTUnwrap(elements("live.off.").first?.label)
+        let zone = app.buttons["live.zone.keep"]
+        tapReveal(zone)
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
+            .firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(keep) in the In the zone menu")
+        item.tap()
+        let note = app.descendants(matching: .any)["live.zone.note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "In the zone chosen")
+        // Op de bank: another player of the change stays on the bench, where the change has one.
+        let bench = app.buttons["live.zone.bench"]
+        reveal(bench)
+        // Read before the menu opens, while the menu button itself is in reach.
+        let current = bench.value as? String ?? ""
+        bench.tap()
+        // The menu's items: "#14 Hanne"; the screen's other buttons with a player's label carry a `live.` identifier.
+        let others = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '#' AND label != %@ AND NOT (identifier BEGINSWITH 'live.')",
+                                                      current))
+        if others.firstMatch.waitForExistence(timeout: 2) {
+            let other = others.firstMatch.label
+            others.firstMatch.tap()
+            XCTAssertTrue(waitUntil { note.label.contains("\(other) blijft op de bank") }, "Op de bank: \(note.label)")
+        } else {
+            // One player comes on: the menu lists only the one chosen.
+            print("Op de bank: \(current) is the only player coming on; the menu was opened, nothing else to choose")
+            let only = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'live.')", current))
+                .firstMatch
+            if only.exists { only.tap() }
+        }
+        // Extra minuten on.
+        let extra = app.switches["live.zone.extra"]
+        reveal(extra)
+        extra.switches.firstMatch.tap()
+        XCTAssertTrue(waitFor(extra, value: "1"), "Extra minuten on")
+        XCTAssertTrue(waitUntil { note.label.contains("extra blok") }, "Extra minuten: \(note.label)")
+        reveal(note)
+        save("\(pass)-8-live-zone")
+        tapWissel(expecting: "Blok 2 van 12")
+        save("\(pass)-9-live-wissel")
+        let starter = try XCTUnwrap(elements("live.court.").first?.label)
+        let number = String(starter.dropFirst().prefix { $0 != " " })
+        let menu = app.buttons["live.menu.\(number)"]
+        tapReveal(menu)
+        let uit = app.buttons["live.uit.\(number)"]
+        XCTAssertTrue(uit.waitForExistence(timeout: 5), "the row's menu opens")
+        save("\(pass)-10-live-menu")
+        uit.tap()
+        XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
+        reveal(tableRow(number))
+        save("\(pass)-11-live-table-uit")
+        tapReveal(menu)
+        let terug = app.buttons["live.terug.\(number)"]
+        XCTAssertTrue(terug.waitForExistence(timeout: 5))
+        terug.tap()
+        XCTAssertTrue(waitUntil { self.messageLine().label.contains("terug vanaf het volgende blok") }, "Terug for \(starter)")
+        tapReveal(app.buttons["live.undo"])
+        XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
+        for block in 3...12 { tapWissel(expecting: "Blok \(block) van 12") }
+        save("\(pass)-12-live-last-block")
+        tapWissel(expecting: "Einde match")
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        save("\(pass)-13-end")
+        reveal(tableRow(numbers[11]))
+        save("\(pass)-14-end-table")
+        tapReveal(app.buttons["live.newMatch"])
+        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5), "Nieuwe match opens setup")
+    }
+
+    /// The live screen sees exactly the settings the pass gave the simulator.
+    @MainActor private func assertSettings(_ expected: Set<String>?, file: StaticString = #filePath, line: UInt = #line) {
+        guard let expected else { return }
+        let probe = app.descendants(matching: .any).matching(identifier: "debug.accessibility").firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 5), file: file, line: line)
+        let wanted = ["contrast", "transparency", "motion"]
+            .map { "\($0)=\(expected.contains($0) ? "on" : "off")" }.joined(separator: " ")
+        XCTAssertTrue(waitFor(probe, value: wanted), "the settings: \(probe.value ?? "none"), not \(wanted)",
+                      file: file, line: line)
+        if expected.contains("motion") {
+            XCTAssertTrue(waitFor(boardMotionProbe(), value: "swap"), "with Reduce Motion the numbers swap",
+                          file: file, line: line)
+        }
+    }
+
+    /// The setup and the live screen in the inner screen's debug canvas, upright or turned (the turned canvas on a turned
+    /// phone; the Duo simulator's outer screen does not turn, #263). The setup opens with a planted basisvijf, so its
+    /// plan is there without taps in the scaled canvas. Taps go to the middle of an element's frame: `isHittable` says
+    /// no in the scaled canvas window (WideLayoutUITests), so a tap that lands on something else is the failure.
+    @MainActor private func canvasPass(_ pass: String, turned: Bool, expected: Set<String>?) throws {
+        let setup: [String: Any] = ["version": 1, "useHistory": false, "startingFive": [1, 2, 3, 4, 5]]
+        try JSONSerialization.data(withJSONObject: setup).write(to: storageDir.appendingPathComponent("setup.json"))
+        app.launchEnvironment["VERVANGING_CANVAS"] = turned ? "951x669@0,0,31,83" : "669x951@50,0,20,0"
+        app.launchEnvironment["VERVANGING_CANVAS_SETUP"] = "1"
+        if let shots = ProcessInfo.processInfo.environment["VERVANGING_CANVAS_SHOTS"], !shots.isEmpty {
+            app.launchEnvironment["VERVANGING_CANVAS_SHOTS"] = "\(shots)/\(pass)"
+        }
+        app.launch()
+        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        // Decided before the canvas opens, by name, as in WideLayoutUITests (#263, #265): the Duo's outer screen does
+        // not turn, and upright its side column takes part of the canvas, so the canvas does not stand in for the inner
+        // screen there (a tap on Wissel missed in this pass's first run). The iPhone 17 Pro runs both.
+        try XCTSkipIf(app.isDuoOuterScreen, turned ? "the Duo's outer screen does not turn in the simulator"
+                      : "the Duo's outer screen cuts the upright debug canvas with its side column; runs on the iPhone 17 Pro")
+        app.openTab("Match")
+        let canvas = app.windows["debug.canvas.setup"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the setup")
+        if turned {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let phone = app.windows.matching(NSPredicate(format: "NOT (identifier BEGINSWITH %@)", "debug.canvas"))
+                .firstMatch
+            XCTAssertTrue(waitUntil { phone.frame.width > phone.frame.height }, "the phone turns")
+            XCTAssertTrue(waitUntil { canvas.exists && abs(canvas.frame.height - phone.frame.height) < 2 },
+                          "the canvas fills the turned phone's height: \(canvas.frame) in \(phone.frame)")
+        }
+        XCTAssertTrue(app.buttons["setup.row.\(numbers[0])"].waitForExistence(timeout: 5), "the plan is there")
+        let size = ProcessInfo.processInfo.environment["VERVANGING_A11Y_SIZE"] ?? "UICTContentSizeCategoryAccessibilityL"
+        if size.hasPrefix("UICTContentSizeCategoryAccessibility") { assertBlockNumbersApart(pass) }
+        save("\(pass)-1-setup")
+        let first = app.buttons["setup.row.\(numbers[0])"], second = app.buttons["setup.row.\(numbers[1])"]
+        tapMiddle(first)
+        XCTAssertTrue(waitUntil { first.isSelected }, "the first row is picked")
+        tapMiddle(second)
+        let swapped = app.staticTexts["setup.message"]
+        XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("geruild.") }, "the two rows swapped")
+        save("\(pass)-2-setup-swapped")
+        let start = app.buttons["setup.start"]
+        XCTAssertTrue(canvas.frame.insetBy(dx: -0.5, dy: -0.5).contains(start.frame), "Start is in view: \(start.frame)")
+        tapMiddle(start)
+
+        let live = app.windows["debug.canvas"]
+        XCTAssertTrue(live.waitForExistence(timeout: 10), "Start opens the live screen in its canvas")
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        assertSettings(expected)
+        save("\(pass)-3-live")
+        let wissel = app.buttons["live.wissel"]
+        tapMiddle(wissel)
+        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5))
+        lastWissel = Date()
+        save("\(pass)-4-live-wissel")
+        let starter = try XCTUnwrap(elements("live.court.").first?.label)
+        let number = String(starter.dropFirst().prefix { $0 != " " })
+        let menu = app.buttons["live.menu.\(number)"]
+        bringIntoCanvas(menu, live)
+        tapMiddle(menu)
+        let uit = app.buttons["live.uit.\(number)"]
+        XCTAssertTrue(uit.waitForExistence(timeout: 5), "the row's menu opens")
+        save("\(pass)-5-live-menu")
+        tapMiddle(uit)
+        XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
+        save("\(pass)-6-live-uit")
+        let keep = app.buttons["live.zone.keep"]
+        bringIntoCanvas(keep, live)
+        tapMiddle(keep)
+        let candidate = try XCTUnwrap(elements("live.off.").first?.label)
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", candidate, "live.zone.keep"))
+            .firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(candidate) in the In the zone menu")
+        tapMiddle(item)
+        XCTAssertTrue(app.descendants(matching: .any)["live.zone.note"].waitForExistence(timeout: 5), "In the zone chosen")
+        save("\(pass)-7-live-zone")
+        for block in 3...12 {
+            Thread.sleep(forTimeInterval: max(0, 0.7 - Date().timeIntervalSince(lastWissel)))
+            tapMiddle(wissel)
+            lastWissel = Date()
+            XCTAssertTrue(app.staticTexts["Blok \(block) van 12"].waitForExistence(timeout: 5), "Blok \(block) van 12")
+        }
+        save("\(pass)-8-live-last-block")
+        Thread.sleep(forTimeInterval: 0.7)
+        tapMiddle(wissel)
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5), "the end of the match")
+        save("\(pass)-9-end")
+        let newMatch = app.buttons["live.newMatch"]
+        XCTAssertTrue(newMatch.waitForExistence(timeout: 5))
+        tapMiddle(newMatch)
+        XCTAssertTrue(waitUntil(timeout: 10) { !live.exists }, "Nieuwe match closes the live screen")
+    }
+
+    /// The plan's twelve block numbers stand apart: between any two neighbours at least a point of space (#180: at
+    /// Accessibility L on the inner screen upright their frames met, and "10", "11" and "12" read as "101112").
+    @MainActor private func assertBlockNumbersApart(_ context: String, file: StaticString = #filePath, line: UInt = #line) {
+        let blocks = (1...12).map { app.staticTexts["setup.block.\($0)"] }
+        guard blocks.allSatisfy({ $0.waitForExistence(timeout: 5) }) else {
+            return XCTFail("\(context): the twelve block numbers", file: file, line: line)
+        }
+        for (a, b) in zip(blocks, blocks.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(b.frame.minX - a.frame.maxX, 1,
+                                        "\(context): \(a.identifier) and \(b.identifier) touch or overlap: "
+                                        + "\(a.frame), \(b.frame)", file: file, line: line)
+        }
+    }
+
+    /// The navigation bar of the open sheet: the one that holds this button.
+    @MainActor private func sheetBar(holding id: String) -> XCUIElement {
+        app.navigationBars.containing(.button, identifier: id).firstMatch
+    }
+
+    /// The sheet's title is shown whole, as read from the screen (Vision's text recognition; the accessibility label is
+    /// always whole): in the bar, or, where `expectHeading` (the accessibility sizes of the edit sheet, #180), in the
+    /// heading over the fields, with no cut text left in the bar. Fails on "Speler w…" and "Speler…", the cuts of the
+    /// edit sheet's title in the bar at Accessibility L.
+    @MainActor private func assertWholeTitle(_ title: String, bar: XCUIElement, heading: XCUIElement? = nil,
+                                             expectHeading: Bool = false, _ context: String,
+                                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let letters = { (text: String) in text.lowercased().filter(\.isLetter) }
+        let isCut = { (text: String) in text.contains("…") || text.contains("...") }
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "\(context): the bar", file: file, line: line)
+        let inBar = try readText(bar)
+        XCTAssertFalse(isCut(inBar), "\(context): the bar shows a cut text: \(inBar)", file: file, line: line)
+        if expectHeading {
+            let heading = try XCTUnwrap(heading, file: file, line: line)
+            XCTAssertTrue(heading.waitForExistence(timeout: 5), "\(context): the heading", file: file, line: line)
+            let read = try readText(heading)
+            XCTAssertFalse(isCut(read), "\(context): the heading is cut: \(read)", file: file, line: line)
+            XCTAssertEqual(letters(read), letters(title), "\(context): the heading reads \"\(read)\"", file: file,
+                           line: line)
+        } else {
+            XCTAssertTrue(letters(inBar).contains(letters(title)), "\(context): the bar reads \"\(inBar)\", not \"\(title)\"",
+                          file: file, line: line)
+        }
+    }
+
+    /// Replaces a text field's text: taps it and deletes what it holds before typing (a placeholder is not text).
+    @MainActor private func replaceText(_ field: XCUIElement, with text: String) {
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "\(field) is there")
+        field.tap()
+        if let current = field.value as? String, !current.isEmpty, current != field.placeholderValue {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        field.typeText(text)
+    }
+
+    /// A tap on the middle of the element's frame, where it is drawn.
+    @MainActor private func tapMiddle(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(element) is there")
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    /// Drags the canvas's page in slow, held steps until the element lies inside the canvas, between its navigation bar
+    /// and its Wissel bar (at Accessibility L the wide layout scrolls). At most eight drags.
+    @MainActor private func bringIntoCanvas(_ element: XCUIElement, _ canvas: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(element) is there")
+        let bar = app.descendants(matching: .any)["live.actions"]
+        for _ in 0..<8 {
+            let area = canvas.frame
+            let top = (app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame.maxY : area.minY) + 8
+            let bottom = (bar.exists ? bar.frame.minY : area.maxY) - 8
+            let frame = element.frame
+            if frame.minY >= top, frame.maxY <= bottom { return }
+            let shift = frame.maxY > bottom ? -min(frame.maxY - bottom + 24, (bottom - top) / 2)
+                : min(top - frame.minY + 24, (bottom - top) / 2)
+            // 4 pt inside the canvas's leading edge, in the page's side margin, where no control sits.
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: area.minX + 4, dy: (top + bottom) / 2 - shift / 2))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: shift)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+            settle(element)
+        }
+        XCTFail("could not bring \(element) into the canvas: \(element.frame) in \(canvas.frame)")
     }
 
     // MARK: - Helpers
