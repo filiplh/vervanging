@@ -179,10 +179,10 @@ final class SetupUITests: XCTestCase {
         XCTAssertEqual(stored["attendance"] as? [Int], [1, 2, 3, 4, 5, 6, 8])
         XCTAssertEqual(stored["startingFive"] as? [Int], [1, 2, 5, 6, 8])
 
-        // Force-quit and open setup again.
+        // Force-quit and open setup again: the app opens on the running match.
         app.terminate()
         app.launch()
-        openSetupTab()
+        openSetupFromTheRunningMatch()
         XCTAssertTrue(counts().waitForExistence(timeout: 5))
         XCTAssertEqual(countsText(), "Aanwezig: 7 · Basisvijf: 5 van 5")
         XCTAssertFalse(present("13").isSelected, "Elise stays unticked")
@@ -520,6 +520,27 @@ final class SetupUITests: XCTestCase {
         XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
         app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+    }
+
+    /// Back to setup from the live screen the app opens on while a match is running (`VervangingApp`). The live screen
+    /// hides the tab bar by design (`.toolbar(.hidden, for: .tabBar)` in `LiveScreen`): the Wissel bar sits there. On
+    /// the iPhone 17 Pro XCUITest still finds the Match tab's button, and tapping it leads back to setup, as this test
+    /// always did there. On the iPhone Duo's outer screen there is no tab button, only the back button, in a side
+    /// column outside the navigation bar, as the button `BackButton` without a label (#265, seen in the simulator; as
+    /// `goBackToSetup` in LiveUITests, #263). Either way leads to the same setup.
+    @MainActor private func openSetupFromTheRunningMatch() {
+        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 10), "the app opens on the running match")
+        let tab = app.tabButton("Match")
+        let back = app.buttons["BackButton"].firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        while !tab.exists, !back.exists, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+        if tab.exists {
+            openSetupTab()
+        } else {
+            XCTAssertTrue(back.exists, "the Match tab or the back button to setup")
+            back.tap()
+            XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        }
     }
 
     @MainActor private func counts() -> XCUIElement { app.staticTexts["setup.counts"] }
