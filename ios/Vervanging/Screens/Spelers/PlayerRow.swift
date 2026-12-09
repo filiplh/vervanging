@@ -39,7 +39,8 @@ struct PlayerColumnsHeader: View {
 /// muted on the page, the bar in the amber text tint (it shows time). No glass: glass stays in the bars (decision #37).
 ///
 /// The accessibility identifiers and labels are today's (`spelers.player.N`, `spelers.total.N` read as
-/// "speeltijd 16:40 min", `spelers.edit.N`, `spelers.remove.N`), so every UI test and VoiceOver read the same.
+/// "speeltijd 16:40 min", `spelers.edit.N`, `spelers.remove.N`), so every UI test and VoiceOver read the same; the two
+/// buttons' labels also name the player since #180.
 struct PlayerRow: View {
     let player: Player
     let seconds: Int
@@ -138,15 +139,18 @@ struct PlayerRow: View {
     }
 
     /// Wijzig and Verwijder as symbols with today's words as their labels, in ink on the page. Borderless, so each
-    /// button in the row takes its own taps. Not glass (#167).
+    /// button in the row takes its own taps. Not glass (#167). VoiceOver reads the player with the word, "Wijzig #4
+    /// Lotte" and "Verwijder #4 Lotte", as the web app does since #205, so no two buttons share a name (#180).
     private var actions: some View {
-        HStack(spacing: 0) {
+        let label = "#\(player.number) \(player.name)"
+        return HStack(spacing: 0) {
             Button(action: onEdit) {
                 Label("Wijzig", systemImage: "pencil")
                     .labelStyle(.iconOnly)
                     .frame(width: PlayerColumns.button, height: PlayerColumns.button)
                     .contentShape(.rect)
             }
+            .accessibilityLabel(Text("Wijzig \(label)"))
             .accessibilityIdentifier("spelers.edit.\(player.number)")
             Button(action: onRemove) {
                 Label("Verwijder", systemImage: "trash")
@@ -154,6 +158,7 @@ struct PlayerRow: View {
                     .frame(width: PlayerColumns.button, height: PlayerColumns.button)
                     .contentShape(.rect)
             }
+            .accessibilityLabel(Text("Verwijder \(label)"))
             .accessibilityIdentifier("spelers.remove.\(player.number)")
         }
         .buttonStyle(.borderless)

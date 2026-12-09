@@ -716,8 +716,10 @@ final class SpelersUITests: XCTestCase {
         launch()
         expectRow("5", containing: "Marie-Charlotte")
         XCTAssertEqual(row("5").label, "#5 Marie-Charlotte", "VoiceOver reads the number and the name as before")
-        XCTAssertEqual(app.buttons["spelers.edit.5"].label, "Wijzig")
-        XCTAssertEqual(app.buttons["spelers.remove.5"].label, "Verwijder")
+        // Each button names its player for VoiceOver, so ten rows do not give ten buttons called "Wijzig" (#180, as the
+        // web app since #205).
+        XCTAssertEqual(app.buttons["spelers.edit.5"].label, "Wijzig #5 Marie-Charlotte")
+        XCTAssertEqual(app.buttons["spelers.remove.5"].label, "Verwijder #5 Marie-Charlotte")
         XCTAssertEqual(app.staticTexts["spelers.total.5"].label, "speeltijd 0:00 min")
         for id in ["spelers.edit.5", "spelers.remove.5"] {
             let button = app.buttons[id]

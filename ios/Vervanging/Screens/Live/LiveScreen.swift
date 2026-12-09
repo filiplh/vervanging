@@ -118,7 +118,10 @@ struct LiveScreen: View {
                     if phase == .interacting { revealsTop = false }
                 }
                 .onChange(of: layout) { _, kind in if kind != .phone { revealsTop = false } }
-                .onChange(of: model.actions) { revealMessage(proxy) }
+                .onChange(of: model.actions) {
+                    revealMessage(proxy)
+                    announceAction()
+                }
                 .onChange(of: model.zone) { _, zone in if zone != nil { reveal(Self.zoneID, proxy) } }
             }
             // The width the wide layout's columns share: the page's, less its side padding.
@@ -136,6 +139,8 @@ struct LiveScreen: View {
         .sensoryFeedback(.impact(weight: .heavy, intensity: 1), trigger: model.wissels)
         #if DEBUG
         .background(alignment: .topLeading) { BoardMotionProbe(motion: motion) }
+        .background(alignment: .topTrailing) { AnnouncementProbe() }
+        .background(alignment: .bottomLeading) { AccessibilitySettingsProbe() }
         #endif
         .navigationTitle(model.isRunning ? model.blockTitle : String(localized: "Einde match"))
         .navigationSubtitle(subtitle)
@@ -163,12 +168,14 @@ struct LiveScreen: View {
     private static let zoneID = "live.zone"
 
     /// Scrolls the least needed to show the view with this id, once the action's new layout is in place. It takes over
-    /// from a reveal of the line at the top of the phone layout that is still following the title (#263).
+    /// from a reveal of the line at the top of the phone layout that is still following the title (#263). With Reduce
+    /// Motion on, this scroll and the one to the top edge jump at once instead of gliding (#180), as the boards' numbers
+    /// swap instead of rolling (#174).
     private func reveal(_ id: String, _ proxy: ScrollViewProxy) {
         revealsTop = false
         revealCount &+= 1
         Task { @MainActor in
-            withAnimation(.snappy) { proxy.scrollTo(id, anchor: nil) }
+            withAnimation(motion.animation) { proxy.scrollTo(id, anchor: nil) }
         }
     }
 
@@ -184,6 +191,12 @@ struct LiveScreen: View {
         scrollToTop()
     }
 
+    /// VoiceOver reads the line under the action (#180): the confirmation, or why the tap was refused; after the last
+    /// Wissel, which writes no line, "Einde match".
+    private func announceAction() {
+        Announcer.post(model.message.isEmpty ? model.boardText : model.message)
+    }
+
     /// The phone layout's page to its top edge, once the action's new layout is in place: only while this reveal is still
     /// the latest, still follows the title and the layout is still the phone's, so an older request never scrolls a page
     /// that has moved on (#263).
@@ -191,7 +204,7 @@ struct LiveScreen: View {
         let ticket = revealCount
         Task { @MainActor in
             guard !Task.isCancelled, revealsTop, ticket == revealCount, layout == .phone else { return }
-            withAnimation(.snappy) { scrollPosition.scrollTo(edge: .top) }
+            withAnimation(motion.animation) { scrollPosition.scrollTo(edge: .top) }
         }
     }
 
@@ -606,21 +619,22 @@ struct LiveScreen: View {
     /// The one amber action (plan decision #49, the lead's note on #175): LED amber glass with black text, in the board's
     /// label type, like Start on setup (#176). Nieuwe match takes its place after the end, the end screen's one primary
     /// action, so it is amber too. ⚠ Nieuwe match in amber is the agent's choice; the spike drew only Wissel and Start.
-    @ViewBuilder
+    ///
+    /// It is one button that changes its words, action and identifier at the end, not two, so the button VoiceOver's
+    /// focus is on when the coach taps Einde match is still there afterwards, now reading "Nieuwe match" (#180), instead
+    /// of being replaced and the focus going elsewhere (the web app's gap in #203). ⚠ Not tried with VoiceOver itself.
     private var mainButton: some View {
-        if model.isRunning {
-            Button(action: model.tapWissel) {
-                barLabel(Text(model.wisselLabel).wisselLabel(.title2), fill: true)
-            }
-            .amberAction()
-            .accessibilityIdentifier("live.wissel")
-        } else {
-            Button(action: onNewMatch) {
-                barLabel(Text("Nieuwe match").wisselLabel(.title3), fill: true)
-            }
-            .amberAction()
-            .accessibilityIdentifier("live.newMatch")
+        // As drawn: a second tap that comes before the button reads "Nieuwe match" is still a tap on Einde match, which
+        // the double-tap guard ignores, never a new match.
+        let running = model.isRunning
+        return Button {
+            if running { model.tapWissel() } else { onNewMatch() }
+        } label: {
+            barLabel(Text(running ? model.wisselLabel : String(localized: "Nieuwe match"))
+                .wisselLabel(running ? .title2 : .title3), fill: true)
         }
+        .amberAction()
+        .accessibilityIdentifier(running ? "live.wissel" : "live.newMatch")
     }
 
     /// A bar button's label. At the usual text sizes it fills the bar's fixed height (and its width when `fill` is set),
@@ -836,6 +850,11 @@ private struct MinutesTable: View {
     private static let target: CGFloat = 44
     /// The player whose menu is open, if any.
     @State private var menuFor: Int?
+    /// At the accessibility text sizes each row puts the name on its own line under the number and the minutes, and the
+    /// column labels are left out (#180).
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var stacked: Bool { typeSize.isAccessibilitySize }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -849,18 +868,18 @@ private struct MinutesTable: View {
                 let half = (rows.count + 1) / 2
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
-                        columnLabels
+                        if !stacked { columnLabels }
                         rowList(rows.prefix(half))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 0) {
-                        columnLabels
+                        if !stacked { columnLabels }
                         rowList(rows.dropFirst(half))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
-                columnLabels
+                if !stacked { columnLabels }
                 rowList(rows[...])
             }
         }
@@ -887,33 +906,12 @@ private struct MinutesTable: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows) { row in
                 HStack(spacing: 8) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: row.player.number)
-                            .font(WisselType.number(.title3))
-                            .frame(minWidth: numberWidth, alignment: .leading)
-                            .fixedSize()
-                        // Only the name gives way to a narrow column (#152): the number, the tag and the minutes stay
-                        // whole.
-                        Text(verbatim: row.player.name)
-                            .font(WisselType.name())
-                            .fontWeight(row.onCourt ? .semibold : .regular)
-                            .strikethrough(row.out)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if row.out {
-                            Text("uit").wisselLabel(.subheadline).foregroundStyle(WisselColors.ink).fixedSize()
-                        }
-                        Spacer(minLength: 12)
-                        Text(verbatim: formatSeconds(row.seconds))
-                            .font(OnCourtCell.minutesFont(.body, onCourt: row.onCourt))
-                            .strikethrough(row.out)
-                            .fixedSize()
-                    }
-                    .foregroundStyle(row.out ? WisselColors.muted : WisselColors.ink)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: LiveModel.label(row.player)))
-                    .accessibilityValue(minutesValue(row))
-                    .accessibilityIdentifier("live.minutes.\(row.player.number)")
+                    rowText(row)
+                        .foregroundStyle(row.out ? WisselColors.muted : WisselColors.ink)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: LiveModel.label(row.player)))
+                        .accessibilityValue(minutesValue(row))
+                        .accessibilityIdentifier("live.minutes.\(row.player.number)")
                     if model.isRunning { actionMenu(row) }
                 }
                 .padding(.leading, 12)
@@ -928,6 +926,53 @@ private struct MinutesTable: View {
                 }
             }
         }
+    }
+
+    /// A row's number, name, the word "uit" for a player uit, and minutes. Only the name gives way to a narrow column
+    /// (#152): the number, the tag and the minutes stay whole. At the usual text sizes all on one line; at the
+    /// accessibility sizes the name has a line of its own, the row's whole width, under the number and the minutes, so
+    /// in the inner screen's narrow halves it is not cut down to a letter or two (#180). ⚠ The stacked row is the agent's
+    /// choice, after the setup's and Spelers' rows at these sizes (#177, #200).
+    @ViewBuilder
+    private func rowText(_ row: MinutesRow) -> some View {
+        let number = Text(verbatim: row.player.number)
+            .font(WisselType.number(.title3))
+            .frame(minWidth: numberWidth, alignment: .leading)
+            .fixedSize()
+        let name = Text(verbatim: row.player.name)
+            .font(WisselType.name())
+            .fontWeight(row.onCourt ? .semibold : .regular)
+            .strikethrough(row.out)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        let minutes = Text(verbatim: formatSeconds(row.seconds))
+            .font(OnCourtCell.minutesFont(.body, onCourt: row.onCourt))
+            .strikethrough(row.out)
+            .fixedSize()
+        if stacked {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    number
+                    if row.out { outTag }
+                    Spacer(minLength: 12)
+                    minutes
+                }
+                name.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 4)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                number
+                name
+                if row.out { outTag }
+                Spacer(minLength: 12)
+                minutes
+            }
+        }
+    }
+
+    private var outTag: some View {
+        Text("uit").wisselLabel(.subheadline).foregroundStyle(WisselColors.ink).fixedSize()
     }
 
     /// The row's menu with Uit or Terug (``LiveModel/action(for:)``); for a player uit in the last block, where Terug

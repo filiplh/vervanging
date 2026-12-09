@@ -83,9 +83,10 @@ enum BoardSlot: Equatable {
 /// its arrangement from one block to the next either.
 ///
 /// VoiceOver and the UI tests read the board's first part as one text, today's sentence ("Wissel op 6:40", "Einde
-/// kwart", "Laatste blok", after the end "Einde match") with the identifier `live.subTime`. The block is read once,
-/// from the navigation bar's title, so the board's copy of it and the strip are hidden from VoiceOver (a second text
-/// "Blok 2 van 12" would also make the tests' look-up ambiguous).
+/// kwart", "Laatste blok", after the end "Einde match") with the identifier `live.subTime`. The block is read from the
+/// navigation bar's title, so the board's copy of it is hidden from VoiceOver (a second text "Blok 2 van 12" would also
+/// make the tests' look-up ambiguous). The LED strip is one element of its own (#180), "Blokken" with the value
+/// "blok 2 van 12, kwart 1" (`live.ledStrip`).
 struct TimeBoard: View {
     let slot: BoardSlot
     /// The sentence VoiceOver reads for the slot: "Wissel op 6:40", "Einde kwart", "Laatste blok" or "Einde match".
@@ -224,7 +225,18 @@ private struct LEDStrip: View {
             }
         }
         .frame(height: lit)
-        .accessibilityHidden(true)
+        // One element for VoiceOver (#180): "Blokken", then what the strip shows, "blok 2 van 12, kwart 1". In lower
+        // case, so it never reads the same as the title "Blok 2 van 12", which the UI tests look up by its text.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Blokken"))
+        .accessibilityValue(Text(Self.spoken(block: block, blocks: blocks, perQuarter: perQuarter)))
+        .accessibilityIdentifier("live.ledStrip")
+    }
+
+    /// What VoiceOver reads after "Blokken": the lit block, the number of blocks and the lit block's quarter.
+    static func spoken(block: Int, blocks: Int, perQuarter: Int) -> String {
+        let quarter = (max(1, block) - 1) / max(1, perQuarter) + 1
+        return String(localized: "blok \(block) van \(blocks), kwart \(quarter)")
     }
 
     private func colour(_ segment: Int) -> Color {
@@ -261,14 +273,19 @@ struct SubstitutionBoard: View {
     /// and this one fits above it, such as on the iPhone Duo's outer screen (#260). Ignored on the wide layout.
     var compact = false
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var oneLineHeading: Bool { size == .wide && !typeSize.isAccessibilitySize }
+
     var body: some View {
         VStack(alignment: .leading, spacing: size.spacing) {
             Text("Bij de volgende wissel")
                 .wisselLabel(.subheadline)
                 .foregroundStyle(WisselColors.boardText)
-                // The phone keeps the heading as it was (it may wrap at the largest sizes).
-                .lineLimit(size == .wide ? 1 : nil)
-                .minimumScaleFactor(size == .wide ? 0.7 : 1)
+                // The phone keeps the heading as it was (it may wrap at the largest sizes). The wide layout keeps it
+                // on one line, shrunk, up to the accessibility sizes; there it wraps too, so it is not cut (#180).
+                .lineLimit(oneLineHeading ? 1 : nil)
+                .minimumScaleFactor(oneLineHeading ? 0.7 : 1)
                 .accessibilityAddTraits(.isHeader)
             HStack(alignment: .top, spacing: size == .wide ? 10 : 16) {
                 column(.off)
