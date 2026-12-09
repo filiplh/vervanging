@@ -15,6 +15,20 @@ extension XCUIApplication {
         return inTabBar.exists ? inTabBar : buttons[title].firstMatch
     }
 
+    /// The iPhone Duo's outer screen, which does not turn to landscape in the simulator (#263, the same rule as #265):
+    /// the simulator's model identifier is the Duo's, `iPhone19,4` (the iPhone 17 Pro is `iPhone18,1`), and the app's
+    /// main window is phone-sized, under 600 pt in one direction (the Duo's inner screen is at least 600 pt both ways).
+    /// Without a model identifier it is not the Duo. A test that turns the phone decides this before any turn and skips
+    /// on this screen only, by name; on every other screen a turn that does not happen fails. The debug canvas's own
+    /// window is left out.
+    @MainActor var isDuoOuterScreen: Bool {
+        guard ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else { return false }
+        let main = windows.matching(NSPredicate(format: "identifier != %@", "debug.canvas")).firstMatch
+        guard main.waitForExistence(timeout: 5) else { return false }
+        let size = main.frame.size
+        return min(size.width, size.height) < 600
+    }
+
     /// Waits until the tab exists, is hittable and sits in the same place on two reads 0.2 s apart. False when that
     /// does not happen within the timeout.
     @MainActor func waitUntilTabCanBeTapped(_ title: String, timeout: TimeInterval = 10) -> Bool {
