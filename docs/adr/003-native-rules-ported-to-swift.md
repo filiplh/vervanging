@@ -2,7 +2,7 @@
 
 - **Status:** accepted ([phase 3 D6, D7, D24](../grill/2026-11-23-phase-3-native-ios.md#decisions), by the owner;
   D23 is an agent's call, reversible)
-- **Date:** 2026-11-23 (decided) · 2026-11-23 (written)
+- **Date:** 2026-11-23 (decided) · 2026-11-23 (written) · 2026-12-09 (amended, see the note under Decision)
 
 ## Context
 Phase 3 rebuilds vervanging as a native iPhone app (SwiftUI, Liquid Glass, iOS 27) in `ios/`, beside the web app in
@@ -15,17 +15,29 @@ will follow the same native pattern ([phase 3 D2](../grill/2026-11-23-phase-3-na
 ## Decision
 - The rules are ported to a pure Swift package in `ios/`, with its own Swift tests. The app does not run the
   JavaScript (no JavaScriptCore) and does not wrap the web app (no WKWebView).
-- A script exports the JavaScript test cases as **shared examples**: JSON files with inputs and expected outputs in
-  `shared/examples/` (path: agent's call). The JavaScript suite and the Swift suite both run every example, so the
-  two copies of the rules cannot drift while both apps are live.
+- **Shared examples** are JSON files in `shared/examples/` (path: agent's call). The script
+  `scripts/export-examples.mjs` runs the command-line runner `scripts/sim.mjs` (its Swift twin is `vervanging-sim`)
+  over a fixed list of argument sets and stores each run's exact output. The JavaScript suite and the Swift suite both
+  run every example. So the examples referee what the runner prints: the plan, a match's last state (the block, who is
+  on court, the minutes so far, Extra minuten and the minutes overview) and the season totals. On those the two copies
+  of the rules cannot drift while both apps are live.
+- No shared example covers the sub time and the quarter, the played minutes ("Minuten tot nu"), the next change, and
+  the restore checks after a reload or a force-quit. Only twin unit tests in each suite keep those in step.
 - The examples compare **exact** output. The planner's seeded generator (mulberry32 in `seededRandom`) is ported bit
   for bit with 32-bit wrapping arithmetic, so the same seed gives the same plan in both apps.
 - During phase 3 the rules in `public/js` change only for bug fixes; each fix also lands in Swift, in the same PR or
   the next, with an updated example ([phase 3 D8](../grill/2026-11-23-phase-3-native-ios.md#decisions)).
 
+> **Amended 2026-12-09** ([#188](https://github.com/filiplh/vervanging/issues/188), by the owner in
+> [this comment](https://github.com/filiplh/vervanging/issues/188#issuecomment-7566006280)): the second bullet said
+> a script exports the JavaScript test cases and that the copies "cannot drift". The code never did that: the script
+> runs the runner over a fixed list of cases, so the examples cover only what the runner prints. The bullet now says
+> so and names what is left to twin unit tests. Only the wording changed; the runners and the examples did not.
+
 ## Consequences
-- Two copies of the rules while the web app lives: every rule fix is done twice and needs a shared example. The
-  duplication ends if the web app is retired after phase 4.
+- Two copies of the rules while the web app lives: every rule fix is done twice, with a shared example when the
+  runner prints the changed behaviour, otherwise with a unit test in each suite. The duplication ends if the web app is
+  retired after phase 4.
 - A port bug could put an unfair plan in front of the coach; the exact examples and the phase 3 exit test at a real
   match guard against it.
 - The Swift rules package imports only Foundation, so its tests run without a simulator.
