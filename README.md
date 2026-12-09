@@ -25,3 +25,16 @@ simulator the outer screen does not turn, and upright its side column cuts the c
 
 The commits after 8a017897 change only what is drawn at the accessibility text sizes, so the default-size and
 settings shots from 8a017897 still show the head.
+
+## Fix round 1 (`fix-round-1/`)
+
+After the review of 2ef2f055. The app code in these shots is that of 10096854, the same as the head a50db8e8 (the
+commits after it change only `LiveUITests.swift`).
+
+| Folder | What | Run, head |
+| --- | --- | --- |
+| `fix-round-1/accessibility-l/iphone-duo-inner-{upright,turned}-canvas` | the plan's block numbers apart at Accessibility L (`full-size-setup-block-numbers.png`), and the whole canvas pass | run 5, 10096854 |
+| `fix-round-1/accessibility-l/iphone-17-pro-light`, `…/iphone-duo-outer`, `default-size/…` | Spelers: Kato #50 typed in the add sheet, the edit sheet with its title (a heading over the fields at Accessibility L) and the name changed to Kaat, the question before removing her; then setup | run 6, b37f0455 |
+
+Run 6 stopped at setup's Ander plan step (the test compared plans, which a debug build's fixed seed keeps the same), so
+it has no live-screen shots; the live screen at Accessibility L is in the folders above from 2ef2f055.
