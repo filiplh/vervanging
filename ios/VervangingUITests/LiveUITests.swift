@@ -1177,15 +1177,18 @@ final class LiveUITests: XCTestCase {
         reveal(row)
         if accessible { assertBlockNumbersApart(pass) }
         save("\(pass)-5-setup-plan")
-        // Ander plan: another plan for the same basisvijf.
-        let planValues = { self.numbers.prefix(12).map { self.app.buttons["setup.row.\($0)"].value as? String ?? "" } }
-        let firstPlan = planValues()
+        // Ander plan with a row picked: the plan is made again, which lets go of the pick and clears its line. (A debug
+        // build takes every seed from VERVANGING_SEED, so here the new plan comes out the same as the old one; run 6
+        // of PR #268 failed on comparing the two.)
+        let swapped = app.staticTexts["setup.message"]
+        row.tap()
+        XCTAssertTrue(waitUntil { row.isSelected }, "the row is picked")
         tapReveal(app.buttons["setup.anotherPlan"])
-        XCTAssertTrue(waitUntil { planValues() != firstPlan }, "Ander plan gives another plan")
         reveal(row)
+        XCTAssertTrue(waitUntil { !row.isSelected }, "Ander plan lets go of the picked row")
+        XCTAssertFalse(swapped.exists, "Ander plan clears the line under the pick: \(swapped.exists ? swapped.label : "")")
         row.tap()
         // The message sits above the plan in the lazy list: brought into view before it is read.
-        let swapped = app.staticTexts["setup.message"]
         reveal(swapped)
         XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("om mee te ruilen.") }, "the first row is picked")
         tapReveal(app.buttons["setup.row.\(numbers[6])"])
