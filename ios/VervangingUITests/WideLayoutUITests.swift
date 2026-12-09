@@ -770,6 +770,7 @@ final class WideLayoutUITests: XCTestCase {
             app.launchEnvironment["VERVANGING_CANVAS_SHOTS"] = "\(shots)/setup-\(name)"
         }
         launchOnSetup()
+        if canvasSpec == Self.uprightCanvas { try skipWhereTheScreenCutsTheUprightCanvas() }
         let canvas = app.windows["debug.canvas.setup"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the setup")
         let width = Double(canvasSpec.prefix { $0 != "x" })!
@@ -784,7 +785,6 @@ final class WideLayoutUITests: XCTestCase {
         }
         let grid = app.descendants(matching: .any)["setup.grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5), "the plan is there with a basisvijf")
-        try skipIfTheScreenCutsTheCanvas(canvas, spec: canvasSpec, scale: scale, grid: grid)
         XCTAssertTrue(waitUntil { self.planRows().count == players }, "a row for each of the \(players) players")
         let bar = app.descendants(matching: .any)["setup.actions"]
         let start = app.buttons["setup.start"]
@@ -968,12 +968,34 @@ final class WideLayoutUITests: XCTestCase {
 
     @MainActor private func window() -> XCUIElement { app.windows.firstMatch }
 
-    /// Turns the phone to landscape and waits for the window to follow. ⚠ The Duo simulator's outer screen does not
-    /// turn (seen on 24 Nov 2026), so there the test skips: it runs on a phone that turns, such as the iPhone 17 Pro.
+    /// Whether the app runs on the iPhone Duo simulator's outer screen, decided before any turn or measurement from two
+    /// properties of the screen itself: the simulator's model, iPhone19,4 (`SIMULATOR_MODEL_IDENTIFIER` in the test
+    /// runner's environment; the iPhone 17 Pro is iPhone18,1), and a main window under 600 pt one way (the inner screen
+    /// is 669 × 951 pt). Without the identifier it is not the Duo, so the checks run and fail there rather than skip.
+    /// Mirrors `isDuoOuterScreen` from #263 in TabNavigation.swift (the review of #266).
+    @MainActor private func isDuoOuterScreen() -> Bool {
+        guard ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else { return false }
+        let main = app.windows.matching(NSPredicate(format: "identifier != %@", "debug.canvas")).firstMatch
+        guard main.waitForExistence(timeout: 5) else { return false }
+        let size = main.frame.size
+        return min(size.width, size.height) < 600
+    }
+
+    /// Skips where the screen is known not to turn: ⚠ the Duo simulator's outer screen does not turn to landscape (seen
+    /// on 24 Nov 2026 and again on 8 Dec 2026, #265). Decided before the turn, never from it: on every other screen a turn
+    /// that does not happen fails the test.
+    @MainActor private func skipWhereTheScreenDoesNotTurn() throws {
+        try XCTSkipIf(isDuoOuterScreen(),
+                      "the iPhone Duo's outer screen does not turn to landscape in the simulator; runs on the iPhone 17 Pro")
+    }
+
+    /// Turns the phone to landscape and waits for the window to follow; fails when it does not. Skips on the Duo's outer
+    /// screen, which does not turn (`skipWhereTheScreenDoesNotTurn`): the test runs on a phone that turns, such as the
+    /// iPhone 17 Pro.
     @MainActor private func turnToLandscape() throws {
+        try skipWhereTheScreenDoesNotTurn()
         XCUIDevice.shared.orientation = .landscapeLeft
-        let turned = waitUntil { self.window().frame.width > self.window().frame.height }
-        try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
+        XCTAssertTrue(waitUntil { self.window().frame.width > self.window().frame.height }, "the screen turns to landscape")
     }
 
     /// The app's own window, not one of the debug canvas windows over it.
@@ -981,43 +1003,29 @@ final class WideLayoutUITests: XCTestCase {
         app.windows.matching(NSPredicate(format: "NOT (identifier BEGINSWITH %@)", "debug.canvas")).firstMatch
     }
 
-    /// For the turned canvas: turns the phone, and waits until the canvas fills the turned phone's height (874 × 402 pt
-    /// on the iPhone 17 Pro, so the canvas is scaled to 402 / 669 of its size). ⚠ The Duo simulator's outer screen does
-    /// not turn (#265, as #263 found for LiveUITests): there the test skips, as `turnToLandscape` does, and runs on a
-    /// phone that turns, such as the iPhone 17 Pro. The turned canvas on an upright phone would sit under the phone's
-    /// status bar, which the turned inner screen does not have (see `DebugCanvas`).
+    /// For the turned canvas: turns the phone, and checks that it turns and that the canvas fills the turned phone's
+    /// height (874 × 402 pt on the iPhone 17 Pro, so the canvas is scaled to 402 / 669 of its size). Skips on the Duo's
+    /// outer screen, which does not turn (#265, as #263 found for LiveUITests): the turned canvas on an upright phone
+    /// would sit under the phone's status bar, which the turned inner screen does not have (see `DebugCanvas`).
     @MainActor private func turnForTheCanvas(_ canvas: XCUIElement) throws {
+        try skipWhereTheScreenDoesNotTurn()
         XCUIDevice.shared.orientation = .landscapeLeft
         let phone = phoneWindow()
-        let turned = waitUntil { phone.frame.width > phone.frame.height }
-        try XCTSkipUnless(turned, "this screen does not turn to landscape in the simulator (the Duo's outer screen)")
+        XCTAssertTrue(waitUntil { phone.frame.width > phone.frame.height }, "the screen turns to landscape")
         XCTAssertTrue(waitUntil { abs(canvas.frame.height - phone.frame.height) < 2 },
                       "the canvas fills the turned phone's height: \(canvas.frame) in \(phone.frame)")
     }
 
-    /// The room between the plan grid and the plan column's right edge: the column's `.padding(.trailing, 16)`
-    /// (`SetupScreen.planColumn`) and the board's inner margin of 10 pt around the grid (`PlanGrid.inset`). Measured on
-    /// the iPhone 17 Pro, turned and upright: the grid's right edge sits 26 pt (to the whole point) inside the set safe
-    /// area (#265).
-    private static let planColumnTrailingPadding: CGFloat = 16 + 10
-
-    /// Skips the inner screen's setup checks where the simulator's own screen takes part of the canvas. The canvas keeps
-    /// the phone's safe area where it is larger than the one it was given (`DebugCanvas`). On the iPhone Duo's outer
-    /// screen the upright canvas fills the whole width, so the outer screen's side column on the right takes about 100 pt
-    /// of it, and its bottom inset a few more points: the plan column is narrower and shorter than on the inner screen,
-    /// and 15 rows came 43 pt apart instead of 44 (#265, measured in the simulator). Those checks are about the inner
-    /// screen's room, so they cannot apply there; on the iPhone 17 Pro the canvas sits clear of the phone's bars.
-    /// Measured from the plan grid's right edge, which sits `planColumnTrailingPadding` inside the canvas's set trailing
-    /// inset when nothing cuts the canvas.
-    @MainActor private func skipIfTheScreenCutsTheCanvas(_ canvas: XCUIElement, spec: String, scale: CGFloat,
-                                                       grid: XCUIElement) throws {
-        let insets = spec.split(separator: "@").dropFirst().first?.split(separator: ",").compactMap { Double($0) } ?? []
-        let trailing = insets.count == 4 ? CGFloat(insets[3]) : 0
-        func cut() -> CGFloat { (canvas.frame.maxX - grid.frame.maxX) / scale - trailing - Self.planColumnTrailingPadding }
-        // Given 5 s to settle, so a plan still moving into place is not taken for a cut canvas.
-        let clear = waitUntil { cut() <= 8 }
-        try XCTSkipUnless(clear, "the simulator's own safe area takes \(Int(cut().rounded())) pt on the right of the "
-                          + "\(spec) canvas (the iPhone Duo's outer screen), so it does not stand in for the inner screen")
+    /// Skips the inner screen's setup checks in the upright canvas on the Duo's outer screen, decided before the canvas
+    /// opens. The canvas keeps the phone's safe area where it is larger than the one it was given (`DebugCanvas`). On the
+    /// Duo's outer screen (466 × 678 pt) the upright canvas fills the whole width, so the outer screen's side column on
+    /// the right takes about 84 pt of it, and its bottom inset about 8 pt more: the plan column is narrower and shorter
+    /// than on the inner screen, and 15 rows came 43 pt apart instead of 44 (#265, measured in the simulator against
+    /// #242's shots). Those checks are about the inner screen's room, so they cannot apply there. On the iPhone 17 Pro the
+    /// canvas sits clear of the phone's bars, and the checks run.
+    @MainActor private func skipWhereTheScreenCutsTheUprightCanvas() throws {
+        try XCTSkipIf(isDuoOuterScreen(), "the iPhone Duo's outer screen takes part of the upright debug canvas with its "
+                      + "own side column, so the canvas does not stand in for the inner screen; runs on the iPhone 17 Pro")
     }
 
     /// Fifteen players with names of about 20 letters (#150, #152).
