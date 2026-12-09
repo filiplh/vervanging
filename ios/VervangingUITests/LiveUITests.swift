@@ -968,13 +968,17 @@ final class LiveUITests: XCTestCase {
             XCTAssertEqual(row.label, "#\(number) \(name)")
             assertPlanRowValue(row)
         }
-        // A swap is read out, and the focus stays on the row (the message is not a new element taking it).
+        // The pick and the swap are each read out.
         let posts = announcementCount()
-        tapReveal(app.buttons["setup.row.\(numbers[5])"])
-        tapReveal(app.buttons["setup.row.\(numbers[6])"])
         let swapped = app.staticTexts["setup.message"]
+        tapReveal(app.buttons["setup.row.\(numbers[5])"])
+        reveal(swapped)
+        XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("om mee te ruilen.") }, "the first row is picked")
+        assertAnnounced(swapped.label, after: posts, "the pick")
+        tapReveal(app.buttons["setup.row.\(numbers[6])"])
+        reveal(swapped)
         XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("geruild.") }, "the two rows swapped")
-        assertAnnounced(swapped.label, after: posts, "the swap")
+        assertAnnounced(swapped.label, after: posts + 1, "the swap")
 
         // The live board.
         tapReveal(app.buttons["setup.start"])
@@ -1137,8 +1141,12 @@ final class LiveUITests: XCTestCase {
         reveal(row)
         save("\(pass)-5-setup-plan")
         row.tap()
-        tapReveal(app.buttons["setup.row.\(numbers[6])"])
+        // The message sits above the plan in the lazy list: brought into view before it is read.
         let swapped = app.staticTexts["setup.message"]
+        reveal(swapped)
+        XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("om mee te ruilen.") }, "the first row is picked")
+        tapReveal(app.buttons["setup.row.\(numbers[6])"])
+        reveal(swapped)
         XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("geruild.") }, "the two rows swapped")
         save("\(pass)-6-setup-swapped")
         tapReveal(app.buttons["setup.start"])
@@ -1218,7 +1226,11 @@ final class LiveUITests: XCTestCase {
         }
         app.launch()
         XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
-        if turned { try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn in the simulator") }
+        // Decided before the canvas opens, by name, as in WideLayoutUITests (#263, #265): the Duo's outer screen does
+        // not turn, and upright its side column takes part of the canvas, so the canvas does not stand in for the inner
+        // screen there (a tap on Wissel missed in this pass's first run). The iPhone 17 Pro runs both.
+        try XCTSkipIf(app.isDuoOuterScreen, turned ? "the Duo's outer screen does not turn in the simulator"
+                      : "the Duo's outer screen cuts the upright debug canvas with its side column; runs on the iPhone 17 Pro")
         app.openTab("Match")
         let canvas = app.windows["debug.canvas.setup"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the setup")

@@ -327,12 +327,23 @@ struct LiveScreen: View {
     }
 
     /// Eruit, Erin and Op het veld in three equal columns, in a column this wide. After the end the board keeps its
-    /// place and Op het veld goes.
+    /// place and Op het veld goes. At the accessibility text sizes Op het veld sits under the board instead, each the
+    /// column's whole width: in a third of the column the names on court were cut down to "#12 …", and the board's
+    /// names to a letter, with "Eruit" and "Erin" broken mid-word (#180, the debug canvas at Accessibility L).
+    /// ⚠ The arrangement at those sizes is the agent's choice.
+    @ViewBuilder
     private func changeAndCourt(width: CGFloat?) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            nextChange(size: .wide).frame(width: width.map { ($0 - 24) / 3 * 2 + 12 })
-            if model.isRunning {
-                courtList.frame(width: width.map { ($0 - 24) / 3 }, alignment: .leading)
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                nextChange(size: .wide)
+                if model.isRunning { courtList }
+            }
+        } else {
+            HStack(alignment: .top, spacing: 12) {
+                nextChange(size: .wide).frame(width: width.map { ($0 - 24) / 3 * 2 + 12 })
+                if model.isRunning {
+                    courtList.frame(width: width.map { ($0 - 24) / 3 }, alignment: .leading)
+                }
             }
         }
     }
@@ -374,7 +385,7 @@ struct LiveScreen: View {
     /// Erin rows keep their full width and long names stay above the Wissel bar (#77). ⚠ Control choice by the agent.
     private func zoneChoice(_ change: (off: [Player], on: [Player])) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            LabeledContent {
+            zoneRow {
                 let keep = model.zone.flatMap { zone in model.players.first { $0.id == zone.keep } }
                 ZoneMenu(title: Text("In the zone"),
                          chosen: keep.map { Text(verbatim: LiveModel.label($0)) } ?? Text("Niemand")) {
@@ -394,7 +405,7 @@ struct LiveScreen: View {
                 Text("In the zone").font(.subheadline.weight(.semibold)).fixedSize()
             }
             if let zone = model.zone {
-                LabeledContent {
+                zoneRow {
                     let bench = model.players.first { $0.id == zone.bench }
                     ZoneMenu(title: Text("Op de bank"),
                              chosen: Text(verbatim: bench.map(LiveModel.label) ?? "")) {
@@ -435,6 +446,30 @@ struct LiveScreen: View {
                 .allowsHitTesting(false)
         }
         .id(Self.zoneID)
+    }
+
+    /// One of the zone's two choices: its label on the left and the menu on the right. At the accessibility text sizes,
+    /// where the two do not fit one line, the menu goes under its label, so the choice is not cut to "Niem…" (#180, the
+    /// inner screen's column at Accessibility L); where they fit, and at the usual sizes, as before.
+    @ViewBuilder
+    private func zoneRow<Choice: View, Title: View>(@ViewBuilder content: () -> Choice,
+                                                    @ViewBuilder label: () -> Title) -> some View {
+        let choice = content(), title = label()
+        if typeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    title
+                    Spacer(minLength: 8)
+                    choice.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                    choice
+                }
+            }
+        } else {
+            LabeledContent { choice } label: { title }
+        }
     }
 
     /// The substitution board on the phone (#260). Where the board with the numbers over the names would reach under
