@@ -41,6 +41,11 @@ struct LiveScreen: View {
     /// Counts the page's programmatic reveals; a queued scroll to the top goes ahead only while it belongs to the latest
     /// one (#263).
     @State private var revealCount = 0
+    /// The page's top inset now, and the largest it has been: less than the largest while the title in the page is
+    /// hidden on the Duo's outer screen (#270). On the iPhone 17 Pro the title sits in the navigation bar and the inset
+    /// does not change.
+    @State private var topInset: CGFloat = 0
+    @State private var fullTopInset: CGFloat = 0
     /// Reduce Motion: the boards' numbers then swap without rolling (#174).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -111,7 +116,9 @@ struct LiveScreen: View {
                 // nears its top, and the page's top inset follows it (measured in the simulator: 82 pt at scroll 0, 24 pt
                 // scrolled down, back up step by step on the way to the top). After a reveal the page follows each step
                 // to its new top edge, so the line is not left under the title; the coach's own scroll ends that (#263).
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, _ in
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { old, new in
+                    topInset = new
+                    fullTopInset = max(fullTopInset, old, new)
                     if revealsTop { scrollToTop() }
                 }
                 .onScrollPhaseChange { _, phase in
@@ -204,9 +211,22 @@ struct LiveScreen: View {
         let ticket = revealCount
         Task { @MainActor in
             guard !Task.isCancelled, revealsTop, ticket == revealCount, layout == .phone else { return }
-            withAnimation(motion.animation) { scrollPosition.scrollTo(edge: .top) }
+            withAnimation(topScrollAnimation) { scrollPosition.scrollTo(edge: .top) }
         }
     }
+
+    /// How the page goes to its top edge. With Reduce Motion it jumps (#180), except while the title in the page is
+    /// hidden on the Duo's outer screen: the system brings that title back only during a scroll that moves, and after a
+    /// jump the page sat at its top with the block's title and the quarter still hidden (#270, simulator). There it takes
+    /// a scroll so short that it reads as a jump.
+    private var topScrollAnimation: Animation? {
+        guard motion.animation == nil, topInset < fullTopInset - 1 else { return motion.animation }
+        return .linear(duration: Self.titleReturnDuration)
+    }
+
+    /// 0.08 s: about five frames. 0.15, 0.08 and 0.04 s each brought the title back on the Duo simulator (#270); the
+    /// middle one leaves room for a busy phone that draws fewer frames. ⚠ Not seen on a real Duo.
+    private static let titleReturnDuration: Double = 0.08
 
     /// "kwart 1 · Tegen Ajax" while playing; "Tegen Ajax" after the end.
     private var subtitle: Text {

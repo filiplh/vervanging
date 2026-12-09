@@ -644,6 +644,36 @@ final class LiveUITests: XCTestCase {
         save("phone-live-boards-reduce-motion")
     }
 
+    /// With Reduce Motion, an action taken lower down the page brings the page back to its top with the block's title in
+    /// view (#270). On the iPhone Duo's outer screen the title sits in the page and hides as the page scrolls down; after
+    /// the jump to the top it stayed hidden, so the coach saw no "Blok 2 van 12" and no quarter above the line. On the
+    /// iPhone 17 Pro the title stays in the navigation bar.
+    @MainActor
+    func testWithReduceMotionAnActionLowerDownBringsBackTheBlockTitle() throws {
+        app.launchEnvironment["VERVANGING_REDUCE_MOTION"] = "1"
+        try plantRoster(12)
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        XCTAssertTrue(waitFor(boardMotionProbe(), value: "swap"), "Reduce Motion is on")
+        tapWissel(expecting: "Blok 2 van 12")
+        // Down to the end of the minutes table, where the title in the page is hidden, then Uit in a row's menu.
+        reveal(tableRow(numbers[11]))
+        let starter = try XCTUnwrap(elements("live.court.").first?.label)
+        let number = String(starter.dropFirst().prefix { $0 != " " })
+        let menu = app.buttons["live.menu.\(number)"]
+        tapReveal(menu)
+        let uit = app.buttons["live.uit.\(number)"]
+        XCTAssertTrue(uit.waitForExistence(timeout: 5), "the row's menu opens")
+        uit.tap()
+        XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
+        let title = app.staticTexts["Blok 2 van 12"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "the block's title is in view after the action")
+        XCTAssertTrue(title.isHittable, "the block's title is on screen: \(title.frame)")
+        let line = messageLine()
+        XCTAssertTrue(line.waitForExistence(timeout: 5) && line.isHittable, "the line under the action is in view")
+        XCTAssertGreaterThanOrEqual(line.frame.minY, title.frame.maxY, "the line sits below the title")
+        save("phone-reduce-motion-title-after-action")
+    }
+
     // MARK: - One shape through the match (#239)
 
     /// The live screen keeps its shape (#239): from block 1 through the end of a quarter, the last block and the end,
