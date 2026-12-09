@@ -19,20 +19,24 @@ will follow the same native pattern ([phase 3 D2](../grill/2026-11-23-phase-3-na
   `scripts/export-examples.mjs` runs the command-line runner `scripts/sim.mjs` (its Swift twin is `vervanging-sim`)
   over a fixed list of argument sets and stores each run's exact output. The JavaScript suite and the Swift suite both
   run every example. So the examples referee what the runner prints: the plan, a match's last state (the block, who is
-  on court, the minutes so far, Extra minuten and the minutes overview) and the season totals. On those the two copies
-  of the rules cannot drift while both apps are live.
-- No shared example covers the sub time and the quarter, the played minutes ("Minuten tot nu"), the next change, and
-  the restore checks after a reload or a force-quit. Only twin unit tests in each suite keep those in step.
+  on court, the minutes so far, Extra minuten and the minutes overview), the season totals, and the runner's refusals
+  of invalid input. On those the two copies of the rules cannot drift while both apps are live.
+- No shared example covers the sub time and the quarter, the played minutes ("Minuten tot nu"), the next change, the
+  restore checks after a reload or a force-quit, and the team history's writes (recording an ended match, removing it
+  after an undo of the end, "Wis geschiedenis" and the check that keeps a cleared history from being filled again).
+  Only twin unit tests in each suite keep those in step.
 - The examples compare **exact** output. The planner's seeded generator (mulberry32 in `seededRandom`) is ported bit
   for bit with 32-bit wrapping arithmetic, so the same seed gives the same plan in both apps.
 - During phase 3 the rules in `public/js` change only for bug fixes; each fix also lands in Swift, in the same PR or
-  the next, with an updated example ([phase 3 D8](../grill/2026-11-23-phase-3-native-ios.md#decisions)).
+  the next, with an updated example when the runner prints the changed behaviour, otherwise with a unit test in each
+  suite ([phase 3 D8](../grill/2026-11-23-phase-3-native-ios.md#decisions)).
 
 > **Amended 2026-12-09** ([#188](https://github.com/filiplh/vervanging/issues/188), by the owner in
 > [this comment](https://github.com/filiplh/vervanging/issues/188#issuecomment-7566006280)): the second bullet said
 > a script exports the JavaScript test cases and that the copies "cannot drift". The code never did that: the script
 > runs the runner over a fixed list of cases, so the examples cover only what the runner prints. The bullet now says
-> so and names what is left to twin unit tests. Only the wording changed; the runners and the examples did not.
+> so and names what is left to twin unit tests, and the last bullet says a fix gets an updated example only when the
+> runner prints what it changes. Only the wording changed; the runners and the examples did not.
 
 ## Consequences
 - Two copies of the rules while the web app lives: every rule fix is done twice, with a shared example when the
