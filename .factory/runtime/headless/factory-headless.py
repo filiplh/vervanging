@@ -69,7 +69,10 @@ NEEDS = {"claude": ("--model", "--effort", "--output-format", "--verbose", "--in
          "codex": ("--model", "--cd", "--json", "--output-last-message", "--config")}
 # Codex runs without the factory's Claude Code hooks, so it runs only roles that never push or merge.
 CODEX_ROLES = ("reviewer", "validator", "hunter", "process_hunter", "domain_hunter")
-REVIEW_ROLES = ("reviewer",)
+# The roles that take a slot of the reviewer pool, as the core's slot table has it (core/skills/factory-lead/references/
+# slots.md: first review, re-review, cross-check, validator, with the dash and underscore spellings); every other role
+# takes a builder slot. The dashboard's limits source keeps the same list (ROLE_CAP).
+REVIEW_ROLES = ("reviewer", "review", "re_review", "re-review", "cross_check", "cross-check", "validator")
 
 ROLE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -317,7 +320,7 @@ def read_settings():
         base = None
     if not isinstance(base, dict) or set(base) != TUNING:
         raise Stop("defaults.yaml next to factory-headless is missing or broken; restore the core files with "
-                   "factory-update")
+                   "factory update")
     for k, v in base.items():
         check_tuning("defaults.yaml", k, v)
     text = read_state_file(SETTINGS)
@@ -524,7 +527,7 @@ def merge_denial(run_dir):
     the user's and the project's own hooks), and a bin folder whose gh refuses merges. (settings path, bin folder)."""
     guard = os.path.join(HERE, "merge-guard.py")
     if not os.path.isfile(guard):
-        raise Stop("merge-guard.py next to factory-headless is missing; restore the core files with factory-update")
+        raise Stop("merge-guard.py next to factory-headless is missing; restore the core files with factory update")
     settings = os.path.join(run_dir, "headless-settings.json")
     with open(settings, "w", encoding="utf-8") as f:
         json.dump({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "timeout": 30,
@@ -796,7 +799,7 @@ def compose_brief(req, run, branch, sha, state):
         text = req["brief_text"].strip()
     if not send or (req["kind"] == "hunt" and "<<" in text):
         raise Stop("send-report.txt or hunt-brief.txt next to factory-headless is missing or broken; restore the core "
-                   "files with factory-update")
+                   "files with factory update")
     path = os.path.join(run["dir"], "brief.md")
     with open(path, "w", encoding="utf-8") as f:
         f.write(text + "\n\n" + send + "\n")
@@ -930,6 +933,9 @@ def execute(req, state):
         why = paused(project)
         if why:
             return finish(run, req, "refused: " + why)
+        # No --claude-logs here, on purpose: this runtime keeps no Claude log folder the reader can use. A run's
+        # out.log is bare stream-json (undated events: observe-claude-logs drops those) in runs/<run>/, one folder
+        # deeper than the reader looks. The refresh below is this runtime's way to a live figure.
         args = ["may-start", provider] + (["--urgent"] if req.get("urgent") else [])
         rc, out, err = core("factory-usage", *args, timeout=60)
         after = ""
@@ -1558,7 +1564,7 @@ def usage_text():
 def main(argv):
     if doc is None or paths is None:
         sys.stderr.write("%s: the core's tools are not next to the runtime (.factory/bin or core/bin); restore the "
-                         "core files with factory-update\n" % PROG)
+                         "core files with factory update\n" % PROG)
         return 1
     if not argv or argv[0] in ("-h", "--help", "help"):
         say(usage_text())

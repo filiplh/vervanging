@@ -6,7 +6,7 @@
 #
 # The existing tools run by name, unchanged: `factory gc --dry-run` runs `factory-gc --dry-run` next to this file,
 # with the same arguments, input, output and exit code (doctor, gc, pause, settings, update, install, metrics,
-# release-check).
+# usage, release-check).
 # Every other subcommand is the factory tool's own, in factory.py next to this file (python3, standard library only);
 # `factory help` lists them. A part that adds a subcommand adds it to factory.py's COMMANDS table only.
 #
@@ -45,6 +45,7 @@ Tools:
   install        write the factory into a project (used by factory-init)
   release-check  release checks and release notes for a range of commits
   metrics        merged work per tier: fix rounds, findings, model fit, usage; --post on the status issue
+  usage          the machine-wide usage ledger and the weekly allowance reserve
 
 Board:
 EOF
@@ -63,7 +64,7 @@ EOF
 sub=$1
 shift
 case $sub in
-  doctor | gc | pause | settings | update | install | metrics) tool "$sub"; exec sh "$here/factory-$sub" "$@" ;;
+  doctor | gc | pause | settings | update | install | metrics | usage) tool "$sub"; exec sh "$here/factory-$sub" "$@" ;;
   release-check)
     tool "$sub"; needs_python
     # The checker loads nothing beside it (it also runs as an isolated copy read from git), so its one progress line
@@ -72,7 +73,7 @@ case $sub in
       if [ -f "$here/factory-progress.sh" ]; then . "$here/factory-progress.sh"
         progress_step "running the release checks on the range (git, and GitHub with --prove or --holds)"; fi ;;
     esac
-    exec python3 "$here/factory-$sub" "$@" ;;
+    exec python3 -I -B "$here/factory-$sub" "$@" ;;
   help | -h | --help) [ $# -eq 0 ] || { echo "factory: help takes no arguments" >&2; exit 64; }; help; exit ;;
   -*) echo "factory: unknown option (not shown); run factory help" >&2; exit 64 ;;
   *)

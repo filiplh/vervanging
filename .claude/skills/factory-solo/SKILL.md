@@ -144,6 +144,9 @@ lead's (`factory-lead` › Picking work › Usage reserve), with you in the lead
 - **Before every start,** right after the emergency stop check and the same way: each build or fix round (yours or a
   child's) and each review, run `sh .factory/bin/factory-usage may-start <provider of the spec>`, with `--urgent` for
   urgent work (a review, a fix round of a PR in review, a `priority:P0` fix, work for a gate the person waits on).
+  When the runtime adapter names a Claude log folder (its `refresh-usage` section), add `--claude-logs <folder>` to
+  every `may-start` and `estimate` here: they then read the newest weekly Claude figure from the streams the runtime
+  keeps, before they judge, at no cost, and the paid refresh stays the fallback. A runtime with no such folder: no option.
   Exit 0: go on. Exit 3 or 1 without `--urgent` (the reserve reached, or it cannot tell): show the person the
   printed line and ask whether to start anyway; the person in the session decides for their own allowance, and their
   "go" makes that start urgent. With `--urgent`, nothing starts on exit 3 or 1 whatever the person says: exit 3 is a

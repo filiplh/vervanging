@@ -1,5 +1,6 @@
-"""Safe paths for the machine state under ~/.factory: one copy, loaded by the tools that keep such state (factory-usage
-for the usage ledger, factory.py for the machine's slots) with importlib, as they load factory-doctor.py.
+"""Safe paths for the machine state under ~/.factory: one copy, loaded with importlib by every tool that reads or keeps
+such state (factory-usage for the usage ledger, factory.py for the machine's slots, and factory.py, factory-doctor.py
+and factory-settings.py for ~/.factory/machine.yaml), as they load factory-doctor.py.
 
 The rule: every folder and file of the state must be a real folder or a regular file (no symbolic link, no hard-linked
 file), owned by you, and writable by nobody else (no group or other write bit). Each is opened below the one before by
@@ -15,9 +16,20 @@ number of times).
             write=False, exclusive=False)            and not created. exclusive: create it new (O_EXCL), and let
                                                      FileExistsError through when the name is taken
     check_fd(fd, where, folder)                     the checks on an open descriptor
+    open_machine_file()                             ~/.factory/machine.yaml for reading, checked; None when HOME is not
+                                                     an absolute folder, or ~/.factory or the file is missing
 
-Every refusal is Unsafe(message): `where` is how the message names the path (such as "~/.factory/usage"). Standard
-library only; Python 3.8 and later, macOS and Linux. It never reads a credential and prints nothing.
+Every refusal is Unsafe(message): `where` is how the message names the path (such as "~/.factory/usage"). A tool that
+reports a refusal shows this message as it is, so every tool gives the same reason for the same file. Standard library
+only; Python 3.8 and later, macOS and Linux. It never reads a credential and prints nothing.
+
+One exception, on purpose: the private folders of `factory deploy` (~/.factory/deploy/, and its log and build folders
+outside ~/.factory) are checked by factory.py's home_folder() and folder_problem() instead, by path. Deploy does not
+trust HOME, since it runs its commands in an environment it rebuilds: it takes the account's home from the password
+database and also checks every folder above it, up to / (root's or yours, and writable by others only when sticky
+and root's). And it hands those folders by path to the commands it runs (git, a recipe's build), so a descriptor walk
+here could not cover their use; what covers it is that no other account can change any folder on the way, and that
+the agents' sandbox denies them writes to ~/.factory/deploy. State that a tool reads or writes only itself stays here.
 """
 
 import errno
@@ -114,3 +126,24 @@ def open_at(parent, name, where, folder, create, write=False, exclusive=False):
         os.close(fd)
         raise
     return fd
+
+
+def open_machine_file():
+    """~/.factory/machine.yaml for reading, as a file descriptor the caller closes. HOME is trusted as your home and
+    opened as it is (open_home); ~/.factory and the file are each opened below it without following a link and checked
+    as above (yours, not writable by others), nothing created. None when HOME is not an absolute path to a folder, or
+    when ~/.factory or the file is missing (the core defaults then apply). Unsafe when one of them breaks the rule."""
+    home = os.environ.get("HOME") or ""
+    if not os.path.isabs(home) or not os.path.isdir(home):
+        return None
+    fds = []
+    try:
+        fds.append(open_home("the machine settings (~/.factory/machine.yaml)"))
+        fds.append(open_at(fds[-1], ".factory", "~/.factory", True, False))
+        if fds[-1] is None:
+            return None
+        return open_at(fds[-1], "machine.yaml", "~/.factory/machine.yaml", False, False)
+    finally:
+        for f in fds:
+            if f is not None:
+                os.close(f)

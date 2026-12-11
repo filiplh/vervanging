@@ -1,11 +1,11 @@
 # Handoff to a fresh lead
 
-When to hand off is the lead skill's rule (L23: factory-lead › Handoff and resuming). How, in T3:
+When to hand off is the lead skill's rule (factory-lead › Handoff and resuming). How, in T3:
 
 ## 1. Write the handoff record
 
 One comment on the status issue (the open issue labelled `factory:status`; see the lead skill's handoff-and-status reference), headed `Lead handoff <YYYY-MM-DD HH:MM> UTC`. It keeps
-what the board cannot rebuild (L24):
+what the board cannot rebuild:
 
 - **Outgoing lead:** thread link and id.
 - **New lead:** thread link and id; added by editing this comment after step 2.
@@ -16,6 +16,8 @@ what the board cannot rebuild (L24):
 - **Open questions** for the user.
 - **Temporary rules:** a link to each open back-off record (see
   [back-off across a handoff](back-off.md#across-a-handoff)), the local gate while CI is blocked, anything else in force.
+- **Follow-up tasks** the lead owns besides the back-off and night wakes ([`follow-up`](../t3.md#follow-up)): per task
+  its `scheduledTaskId`, schedule, what it does, its end, continues or ends with the session.
 - **Scripts** the next lead needs: each in its own comment, linked from here; the lead's scratchpad dies with its
   session.
 
@@ -23,6 +25,7 @@ what the board cannot rebuild (L24):
 
 Before launching, the outgoing lead releases every back-off wake it owns ([back-off across a
 handoff](back-off.md#across-a-handoff)) and its night wake ([`night-wake`](../t3.md#night-wake)): this must be finished before the new lead exists, so the two never race over one wake.
+It deletes each follow-up task that ends with its session; the others stay, bound to its thread, and the new lead rebinds them first ([`follow-up`](../t3.md#follow-up)).
 Then it launches the new lead:
 
 ```
@@ -51,8 +54,9 @@ A timely handoff is a standing rule of the lead skill, so the lead does not ask 
    new lead watches them again at its session start (`watch_pull_request` on every open PR from `gh pr list`).
 2. Its back-off wakes and night wake were already released before the launch (step 2). It never deletes, moves or edits a wake it
    does not own; from now on the new lead owns them all.
-3. From then on it takes no action on the board: no labels, merges, comments, starts or gates (L27).
-4. `relay`: on each child completion that wakes it, `task_status` for the summary, then:
+3. From then on it takes no action on the board: no labels, merges, comments, starts or gates.
+4. `relay`: on each child completion that wakes it, `task_status` for the summary (for a follow-up task that fires before
+   the new lead rebinds it, the task's prompt is the message), then:
 
 ```
 t3_thread_send  threadId: <new lead id>  mode: "queue"
@@ -64,7 +68,7 @@ the outgoing lead, it stays relay-only and skips the session start.
 
 ## Can T3 redirect a child's completion to the new lead? No
 
-Checked on 14 Nov 2026 (lesson L25). A `delegate_task` child's completion wakes only the thread that started it, and
+Checked on 14 Nov 2026. A `delegate_task` child's completion wakes only the thread that started it, and
 no T3 tool moves a running child to another parent:
 
 | Tool | Why it does not redirect |
@@ -83,7 +87,7 @@ So the plan's fix stays the main path, and the adapter keeps a minimal relay as 
 3. **Relay:** the outgoing lead forwards completions, as above. It is no longer the only path, so a settled outgoing
    lead (the 2.5-hour gap of 13 Nov) loses nothing.
 
-Two T3 behaviours may let the new lead take over children directly. Neither is relied on until the test bench (#21)
+Two T3 behaviours may let the new lead take over children directly. Neither is relied on until the test bench
 exercises it:
 
 - `continue` (`t3_thread_send` to a finished child) returns a new task id to the sender, so the new lead seems to own

@@ -1,7 +1,7 @@
 # Headless adapter
 
 Unattended runs: a night hunt, or any other run that needs no person, started by the machine's scheduler while nobody
-is at the keyboard. Issue #37, owner's choice of 17 Nov 2026: the adapter runs the CLIs that are **already logged in on
+is at the keyboard. The owner's choice of 17 Nov 2026: the adapter runs the CLIs that are **already logged in on
 the machine**, `claude -p` (Claude Code's headless mode) and `codex exec`, and macOS's launchd starts them. No GitHub
 Actions, no self-hosted runner, no new account, no new secret and no API billing.
 
@@ -46,12 +46,14 @@ Each run's files are under `~/.factory/headless/runs/<run>/`: `run.json`, the br
 | `send-report` | The brief ends with [`headless/send-report.txt`](headless/send-report.txt) ([below](#send-report)) |
 | `back-off` | [below](#back-off) |
 | `night-wake` | The launchd schedule of a job ([Scheduling](#scheduling-night-wake)) |
+| `follow-up` | None: no lead runs headless, so nothing is promised for later. A run's follow-up is a job of `~/.factory/headless.yaml` |
 | `refresh-usage` | At a Claude run's start, when `factory-usage may-start claude` answers 1 (cannot tell), the runner calls `factory-usage refresh claude --model <model id of models.helpers.search>` once (read with `factory-settings`, the project's overrides included), then asks `may-start` once more and starts only on a yes. Never a second refresh in the same start, never a loop: the refresh's own once-an-hour guard (machine-wide) is the only rate limit. A refresh that answers 3 (a limit, or one taken this hour) refuses the start like a no; one that fails (exit 1 or 64, the runner's 150 s timeout, a missing program) or a search helper that is not a Claude model refuses it with the reason. The refresh's exit code and line go into the refusal, or into the run's record and report (`Usage refresh`) when the start goes ahead. Not for Codex (`may-start codex` reads its session logs), and not on a no or a usage error. A finished run's own output is not fed to `observe-claude-stream`: that input is recorded undated, after the run, and the refresh already gives a figure read live |
 | `link-pr`, `watch-pr`, `unwatch-pr` | None: there is no thread to show a PR in and no lead to wake. They become **a gate run at the end**: a run whose report names a PR gets `factory gate <P>` (no `--record`), and the verdict goes into the run's report |
 | `check-home` | Not needed: a run's worktree is made from a fresh `origin/<default>`, so the root checkout's branch and state never matter and are never touched |
 | `read-child` | `factory-headless result` and `runs`, and the run's files |
 | `continue`, `notify` | None: a headless run takes no message once started. The emergency stop rests on the run's own checks at its checkpoints and on the hooks, as it does everywhere; a person who wants it stopped now runs `cancel` |
 | `watch-run` | None: no lead waits on a CI run |
+| `heavy-gate` | None: the queue-first, run-second recipe exists for a runtime whose background command is stopped at a time limit that the wait for the slot counts toward, and no lead runs headless. What a headless run does instead: a job with `heavy: true` is started by the runner under `factory lock heavy --`, so the whole run holds one heavy slot, waiting in line for it before the CLI starts, and a heavy command inside that run goes through `factory lock heavy` as well, which is meant to take over the slot the run already holds, not a second one. That take-over needs the agent's shell to pass on both `FACTORY_LOCK_HEAVY` and the open descriptor, and it has not been exercised in a live headless run: unconfirmed, so a brief that runs a heavy command should not count on it. A job without `heavy: true` holds no heavy slot (the runner still holds the concurrency slot for every run): a brief that runs a heavy check wraps it in `factory lock heavy -- <command>` itself (`factory verify` takes the slot on its own for a heavy check it runs), and the wait for the slot counts toward the run's `timeout_minutes` ([Caps](#caps)). A `--wait-only` claim is not used: nothing in a run waits between a queue step and a gate step |
 | `launch-lead`, `relay` | Do not apply: there is no lead thread to hand off |
 | `recover-403` | None: a run that dies on a transient error ends as `failed`, with its report; it is not resumed |
 | `record` | None: the acceptance demo is the lead's, and no lead runs headless. A lead that finds no `record` says so and the milestone waits |
@@ -315,7 +317,7 @@ rm ~/Library/LaunchAgents/"local.factory-headless.<job>.plist"
 - **Logged in:** a `gui/<uid>` job runs while you are logged in (the screen may be locked). Unconfirmed: whether the
   CLIs reach their stored logins (the keychain) when you are logged out; keep the machine logged in.
 - **The night window.** A job without a `window` of its own takes the machine settings' `shifts.night`
-  (`~/.factory/machine.yaml`, checked by `factory doctor`; `docs/factory-yaml.md` › Shifts in the factory repo): `run`
+  (`~/.factory/machine.yaml`, checked by `factory doctor`; factory repo, `docs/factory-yaml.md` › Shifts): `run`
   refuses outside it and `plist` starts the job at its start. A job's own `window` wins; with neither, the job is run by
   hand only. The launchd job holds the start time it was rendered with, so render it again after changing
   `shifts.night`.
@@ -380,7 +382,7 @@ jobs:
   for credential shapes, everything printed passes factory-doctor's redaction, and the CLI's environment leaves out
   credential-named variables. The runner never reads, asks for or prints a credential; it never runs `gh auth`, `git
   credential` or a keychain query.
-- **Agent-token mode** (`docs/agent-tokens.md`) must be `off`: the runner refuses otherwise. A headless run in that
+- **Agent-token mode** (factory repo, `docs/agent-tokens.md`) must be `off`: the runner refuses otherwise. A headless run in that
   mode, with the broker and its sandbox checks, is a follow-up.
 - **Permissions** are your CLIs' own settings unless `claude_permission_mode` or `codex_sandbox` say otherwise. With
   `--permission-prompts none`, anything that would ask is denied, so a run never hangs on a prompt.

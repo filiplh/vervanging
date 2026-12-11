@@ -117,7 +117,9 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   - a change to a persisted shape (stored data, a file format, a config schema) gets a migration or compatibility
     path and a test that old data still loads, unless the issue says otherwise.
   - a guard that reads structured input (YAML, source, arguments, paths) follows the reviewer's
-    [structured-input rule](../../agents/factory-reviewer.md#core-protocol);
+    [structured-input rule](../../agents/factory-reviewer.md#core-protocol); test it against the plausible
+    mistakes it exists to stop, and when it keeps missing new spellings of one mistake, make it a fail-closed
+    allowlist (the reviewer's guard-purpose rule, same link);
   - code that reads back state the application stored earlier (rows, records, state files) decodes every field
     totally along the whole read path and fails closed per record, as the reviewer's stored-state rule says (same
     link), with tests that seed each wrong type and an oversized value into each field.
@@ -176,8 +178,9 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
    - Your partial run of a `heavy` check takes the machine's heavy slot too, or it runs beside a gate's full run and
      timing-sensitive tests fail for no reason: with the factory tool, run it as `factory lock heavy -- <command>`
      (`factory verify` takes the slot on its own for a heavy check it runs). The wait for the slot counts toward your
-     shell call's time limit, so start that run as a background command (the long-run rule at the end of your brief),
-     never in the foreground; when the slot may be busy, the runtime's `heavy-gate` recipe queues first and runs second.
+     shell call's time limit, and the [long-run rule](#7-report) holds here too: run it in the foreground within one
+     call. When the slot is busy or the run would not fit in one call, don't run it: leave it to the gate and say so
+     in your report.
    - Never run load or performance experiments, and never the full end-to-end suite, on your own initiative.
 3. **Honest evidence.** Never call the work done or review-ready while verify or a required check you ran failed, or
    while one that you should have run did not run. Fix what your change caused. If something outside your change
@@ -207,13 +210,12 @@ Run the [pause check](#emergency-stop) right before each push and before `gh pr 
 
 A command you started (a test run, a check) must finish before you push and report. The report names every command
 it depends on with its finished result; a run still going has no result yet, so there is no report yet, not even one
-that says "still running". Run it in the foreground when it fits in one call. A longer run starts in the background
-the way your brief says (the runtime adapter's `send-report` block: the shell tool's own background option, never a
-detached `&`, nohup or setsid run; a `&` inside a background call is detached too, because that call ends at once and
-its end says nothing about the run); you may then
-end your turn with one line naming the run you wait for, because its end wakes you. On waking, read its result, then
-push and report. Ending your turn on a detached run, or with "I'll report when it finishes" and no run that wakes you,
-is not an end state: nothing wakes you.
+that says "still running". **The long-run rule:** run every check in the foreground, split a check longer than one
+call over several foreground calls, and never end your turn while a run of yours is going: nothing promises that its
+end wakes you, and the runtime may stop it once your turn ends. Never start a run detached (`&`, nohup, setsid, a
+subshell). How, on your runtime, is in your brief (the runtime adapter's `send-report` block). A run that cannot be
+split that way is left to the gate, named in your report. Ending your turn with "Waiting for <run>" or "I'll report
+when it finishes" is not an end state: nothing wakes you.
 
 Write the report with [references/report.md](references/report.md). Then:
 

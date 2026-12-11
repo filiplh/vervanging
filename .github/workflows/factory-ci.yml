@@ -57,7 +57,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FACTORY_TEST_WORKERS: '2'
+  FACTORY_TEST_WORKERS: '4'
   SETUP: ''
   CI_PR_VERIFY: 'true'   # 'true' when ci.pr lists verify
 

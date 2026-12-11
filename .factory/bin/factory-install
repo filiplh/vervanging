@@ -93,7 +93,7 @@
 # Needs: a POSIX shell, cp, find, awk, sort, sha256sum or shasum; python3 (standard library only) to check the action
 # pins in rendered workflows, to merge .claude/settings.json and the rules file and to write diffs, and Python 3.11+
 # for .codex/config.toml; gh for labels, status-issue and pin; git, gh and python3 for the machine-* commands.
-# Exit codes: 0 done; 1 error, nothing half-written; 2 bad usage; 3 done, but some core files differ from the core
+# Exit codes: 0 done; 1 error, nothing half-written; 64 bad usage; 3 done, but some core files differ from the core
 # or need a person (listed as "differs"); 4 the project pins another core version (that is factory-update's job), or
 # the lock does not record the --update-from version; 5 the source changed since the dry run (--source-stamp) or
 # during the run: nothing was written in the target, the dry run is run again.
@@ -106,7 +106,7 @@ newline='
 '
 
 die() { printf '%s\n' "$prog: $*" >&2; exit 1; }
-usage() { sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
 hash_file() {
   if command -v sha256sum > /dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1
@@ -285,7 +285,7 @@ render() {
 # several lines, unbalanced quotes or brackets, tabs used for indentation, document markers and directives, and line
 # breaks other than \n. Prints the reason or the offending lines on stderr and fails.
 check_pins() {
-  python3 - "$1" <<'PY'
+  python3 -I -B - "$1" <<'PY'
 import re, sys
 
 # Every mapping key in a rendered workflow, decoded as YAML decodes it; a key that decodes to "uses" (any case) is an
@@ -726,7 +726,7 @@ safe_dest() {
 #   FACTORY_INSTALL_TEST_HOOK=before-write runs FACTORY_INSTALL_TEST_HOOK_CMD (with KIND and rel as $1 and $2) after
 #   the last check of each write or removal and before it happens: for the tests only.
 fs_tool() {
-  python3 - "$@" <<'PY'
+  python3 -I -B - "$@" <<'PY'
 import os, secrets, stat, subprocess, sys
 
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -1065,7 +1065,7 @@ install_file() {
 # exactly true or false; PR_CHECKS is a list of objects with a non-empty string "name" and "run" and an optional
 # "when" (null or a list of non-empty strings), no other key and no key twice; NIGHTLY_CHECKS the same without "when".
 ci_answers() {
-  python3 - "$VALUES" <<'PY'
+  python3 -I -B - "$VALUES" <<'PY'
 import json, os, sys
 
 vals = sys.argv[1]
@@ -1245,7 +1245,7 @@ PY
 #   imports FILE: exit 0 when FILE imports AGENTS.md the way Claude Code reads it: an `@AGENTS.md` or `@./AGENTS.md`
 #     token between white space or line ends, outside fenced code blocks and inline code spans.
 md_tool() {
-  python3 - "$@" <<'PY'
+  python3 -I -B - "$@" <<'PY'
 import difflib, re, sys
 
 MARK = "<!-- factory-init: the sections below come from the factory's AGENTS.md template."
@@ -1470,7 +1470,7 @@ brownfield_snapshot() {
 # CLAUDE.md from being written as a pointer to itself.
 agents_links_claude() {
   [ -L "$TARGET/AGENTS.md" ] || return 1
-  python3 - "$TARGET/AGENTS.md" "$TARGET/CLAUDE.md" <<'PY'
+  python3 -I -B - "$TARGET/AGENTS.md" "$TARGET/CLAUDE.md" <<'PY'
 import os, sys
 a, c = sys.argv[1:3]
 if os.path.exists(a) and os.path.exists(c):
@@ -1662,16 +1662,16 @@ update_plan() {
     printf '%s\t%s\n' "$_up_p" "$_up_k" >> "$WORK/edited"
   done < "$WORK/old"
   _up_both=$(grep -xF -f "$WORK/discard" "$WORK/keep" || true)
-  if [ -n "$_up_both" ]; then printf '%s\n' "$prog: both --keep and --discard for: $(words "$_up_both")" >&2; exit 2; fi
+  if [ -n "$_up_both" ]; then printf '%s\n' "$prog: both --keep and --discard for: $(words "$_up_both")" >&2; exit 64; fi
   cut -f1 "$WORK/edited" > "$WORK/edited.paths"
   _up_bad=$(cat "$WORK/keep" "$WORK/discard" | grep -vxF -f "$WORK/edited.paths" || true)
   if [ -n "$_up_bad" ]; then
-    printf '%s\n' "$prog: --keep/--discard name files that are not edited core files: $(words "$_up_bad")" >&2; exit 2
+    printf '%s\n' "$prog: --keep/--discard name files that are not edited core files: $(words "$_up_bad")" >&2; exit 64
   fi
   # FILENAME, not NR == FNR: an empty first file must not turn the second into the list.
   _up_bad=$(awk -F '\t' 'FILENAME == ARGV[1] { k[$0] = 1; next } ($1 in k) && $2 != "edited" { print $1 }' "$WORK/keep" "$WORK/edited")
   if [ -n "$_up_bad" ]; then
-    printf '%s\n' "$prog: only an edited file can be kept; a missing file or a symlink can only be discarded: $(words "$_up_bad")" >&2; exit 2
+    printf '%s\n' "$prog: only an edited file can be kept; a missing file or a symlink can only be discarded: $(words "$_up_bad")" >&2; exit 64
   fi
   cat "$WORK/keep" "$WORK/discard" > "$WORK/decided"
   _up_bad=$(awk -F '\t' 'FILENAME == ARGV[1] { d[$0] = 1; next } !($1 in d) { print $1 " (" $2 ")" }' "$WORK/decided" "$WORK/edited")
@@ -1788,7 +1788,7 @@ source_digest() {
   {
     [ ! -e "$SOURCE/.claude-plugin/plugin.json" ] || echo .claude-plugin/plugin.json
     for _sd_d in core runtime recipes packs; do source_files "$_sd_d" | sed "s|^\./|$_sd_d/|"; done
-  } | python3 -c '
+  } | python3 -I -B -c '
 import hashlib, os, sys
 root = sys.argv[1]
 digest = hashlib.sha256()
@@ -1839,7 +1839,6 @@ core_map() {
   emit_tree core/hooks .factory/hooks
   emit_tree core/reference .factory/reference
   [ ! -f "$SOURCE/core/defaults.yaml" ] || echo 'core/defaults.yaml|.factory/defaults.yaml'
-  [ ! -f "$SOURCE/core/factory.schema.json" ] || echo 'core/factory.schema.json|.factory/factory.schema.json'
   # The label template, so factory-doctor's labels check works in a project without the factory source.
   [ ! -f "$SOURCE/core/templates/labels.yaml" ] || echo 'core/templates/labels.yaml|.factory/templates/labels.yaml'
   # The ticket template: factory-tickets writes issue bodies from it, and the merge gate reads its contract heading.
@@ -1948,7 +1947,7 @@ sandbox() {
   else
     _tpy=
     for _c in python3 python3.14 python3.13 python3.12 python3.11; do
-      if command -v "$_c" > /dev/null 2>&1 && "$_c" -c 'import tomllib' 2> /dev/null; then _tpy=$_c; break; fi
+      if command -v "$_c" > /dev/null 2>&1 && "$_c" -I -c 'import tomllib' 2> /dev/null; then _tpy=$_c; break; fi
     done
   fi
   for _pair in "$_ct|.claude/settings.json|json" "$_xt|.codex/config.toml|toml"; do
@@ -1966,7 +1965,7 @@ sandbox() {
     : > "$WORK/merge.out"
     _mrc=0
     rm -f "$WORK/merge.file"
-    "$_py" - "$_kind" "$_t" "$TARGET/$_rel" "$VALUES/SANDBOX_DOMAINS" "$VALUES/SANDBOX_WRITE" "$DRY" "$WORK/merge.file" \
+    "$_py" -I -B - "$_kind" "$_t" "$TARGET/$_rel" "$VALUES/SANDBOX_DOMAINS" "$VALUES/SANDBOX_WRITE" "$DRY" "$WORK/merge.file" \
       > "$WORK/merge.out" <<'PY' || _mrc=$?
 
 import json, os, re, sys

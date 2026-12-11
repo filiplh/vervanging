@@ -455,7 +455,7 @@ A deploy waits for your OK, whatever `approve` says, when any of these holds:
   - such a release is never rolled back automatically (its range could not be shown), and the checker is never
     asked to accept anything: it still prints the line, and the recipe's release step decides;
 - it needs **an account, money or a signing key** that is not set up yet;
-- it is **a store submission** (every one, decision 24; test builds go out after a green gate without waiting).
+- it is **a store submission** (every one; test builds go out after a green gate without waiting).
 
 How waiting works:
 
@@ -476,7 +476,7 @@ How waiting works:
   is never rolled back automatically (rule 3): a rollback would not undo the data, and the held issue says so. Past
   a client-side stored-data version bump, a rollback would also lock out every client that opened the release
   (rule 4), so a bad release there is fixed forward.
-- You give the OK yourself, in the native tool (decision 13): on GitHub (Actions → the deploy workflow → Run workflow,
+- You give the OK yourself, in the native tool: on GitHub (Actions → the deploy workflow → Run workflow,
   with the SHA in its approve field), with your own `gh workflow run <workflow> --ref <default branch> -f
   approve=<sha>`, or, for a `runs_on: machine` recipe, with the recipe's own command in your own terminal, as its
   README says.
@@ -488,15 +488,15 @@ How waiting works:
   with a word that names an approval; in agent-token mode the broker forwards no workflow input named like one, in
   any command. This is a standing decision, not a gap a later change fills, because nothing in the factory proves
   that an approval came from a person.
-  The agents share your GitHub identity (decision 31), so GitHub cannot tell your OK from an agent's. An interactive
+  The agents share your GitHub identity, so GitHub cannot tell your OK from an agent's. An interactive
   terminal proves a terminal, not a person: an agent acting as you can open one. The `PreToolUse` hook that blocks an
-  agent command carrying an approval guards against mistakes, not against deliberate circumvention (decision 17). In
+  agent command carrying an approval guards against mistakes, not against deliberate circumvention. In
   agent-token mode, and only while the project's isolation record passes, the agents' sandbox keeps them from the
   ssh-agent, the keychain, the deploy hosts and your own login, so an approval that went through did not come from a
   sandboxed agent. That says where it came from, not who gave it, and it does not cover tools outside the sandbox that
   an agent can call (an MCP server that runs commands, an extension driving your logged-in browser). In mode off the
   agents run as you, unsandboxed, and nothing tells their actions from yours. The decision is revisited only if
-  agents get an identity of their own (decision 31's deferred option).
+  agents get an identity of their own, the option the factory deferred.
 - **D2. A machine deploy or rollback through `factory deploy` runs only in agent-token mode.** In mode off the agents
   run as you, outside any sandbox, so no boundary this command draws would hold against them. There it refuses every
   deploy and rollback of a `runs_on: machine` recipe for good, and you run the recipe's own command by hand (its
@@ -512,7 +512,7 @@ What `factory deploy` does today, and what each later step opens (each one is a 
 
 | Step | What `factory deploy` then runs |
 | --- | --- |
-| **Today** | A `runs_on: ci` recipe: deploy, rollback and status start or read its workflows and follow the run, in either mode. A `runs_on: machine` recipe that lists no secrets: **`--status` in either mode, and deploy and rollback only in agent-token mode on (step 4)**; status runs through the fixed status verb of step 2 (the core's installed copy runs, its answer is re-parsed to a fixed shape, its log goes to the log folder only you can read). A recipe that lists secrets refuses every action, `--status` included. Deploy and rollback of a machine recipe (step 4) run only in agent-token mode on (D2), from your own terminal, with a passing isolation record that says `apply: pass` for the macOS version now running; in mode off they refuse for good. No keychain item is read. `--approve` refuses everywhere. The deploy escape stays disabled until you open it, in your own settings, for the status verb alone, through `factory-machine-status` (D3); you keep it open only once the control, the escape probe and the record have passed, and take it out otherwise (`docs/agent-tokens.md`, step 10). |
+| **Today** | A `runs_on: ci` recipe: deploy, rollback and status start or read its workflows and follow the run, in either mode. A `runs_on: machine` recipe that lists no secrets: **`--status` in either mode, and deploy and rollback only in agent-token mode on (step 4)**; status runs through the fixed status verb of step 2 (the core's installed copy runs, its answer is re-parsed to a fixed shape, its log goes to the log folder only you can read). A recipe that lists secrets refuses every action, `--status` included. Deploy and rollback of a machine recipe (step 4) run only in agent-token mode on (D2), from your own terminal, with a passing isolation record that says `apply: pass` for the macOS version now running; in mode off they refuse for good. No keychain item is read. `--approve` refuses everywhere. The deploy escape stays disabled until you open it, in your own settings, for the status verb alone, through `factory-machine-status` (D3); you keep it open only once the control, the escape probe and the record have passed, and take it out otherwise (factory repo, `docs/agent-tokens.md`, step 10). |
 | 1. A contained output boundary | Opens no machine action. Everything a machine action prints goes to a log that only you can read; the agent sees one fixed line that the command builds from its own inputs and a result it has checked. Replacing secret values in the output is not such a boundary: fragments, values split across lines and encodings pass. |
 | 2. The fixed, read-only machine status | `--status` for a machine recipe that lists no secrets, in either mode: a verb the command builds itself, never a word from the manifest, run from the installed, reviewed core copy, its output re-parsed to a fixed shape. In agent-token mode the sandbox keeps it from the ssh-agent until you open the escape for it (D3), once the isolation probe shows that an escaped command cannot run anything else unsandboxed. |
 | 3. A sandboxed build | Opens no deploy. A machine recipe's build runs before any credential is reached, in a sandbox without the keychain, the ssh-agent or the network, and only while the isolation probe shows that sandbox holds on this machine's operating system version. |
@@ -545,7 +545,7 @@ Terms, for a store target:
   - **`testflight`** uploads a build of one commit to the store's test track, where the app's internal testers can
     install it. Triggers: those the recipe lists from `manual`, `merge` and `nightly`; rule 1's limit for a
     `runs_on: machine` recipe (`manual` only) still holds. Test builds go out after a green gate without waiting
-    (decision 24), within rule 7.
+    within rule 7.
   - **`app-store`** submits a build that is already processed on `testflight` for the store's review, and nothing
     else. Trigger `manual` only, and `approve: always`: `factory doctor` refuses any other value, since every
     submission waits for a person (S7). A target with `app-store` also has `testflight`.
@@ -594,7 +594,7 @@ Terms, for a store target:
   Client-side stored data needs no extra rule: a roll-forward keeps the newer stored-data version (rule 4).
 - **The factory may, on its own:** upload the fix to `testflight` under the usual rules, holds included; report the
   state of both steps (`status`); prepare the held submission with its release notes.
-- **Only a person may**, in the store's own tool (App Store Connect, decision 13): expire a build in TestFlight, so
+- **Only a person may**, in the store's own tool (App Store Connect): expire a build in TestFlight, so
   testers can no longer install it; withdraw a submission from review, or swap its build; pause or resume a phased
   release; ask for an expedited review; remove a version from sale (new downloads stop; phones that have it keep it).
   The recipe never calls these actions on the platform, and its README says how to do each one.
@@ -671,7 +671,7 @@ confirms it). Both are secrets under rule 6, and setting them up is a person's (
   2's gate-chain proof, its trusted checker and every hold of rule 7 apply to that SHA unchanged. It must be a later
   commit on the default branch's first-parent line than the one the store sells (any commit, while the store sells
   nothing yet), and its build one the factory uploaded.
-- **Nothing goes to the store's review before a person approves it** (rule 7, decision 24). The `app-store` deploy
+- **Nothing goes to the store's review before a person approves it** (rule 7). The `app-store` deploy
   reads its range, from the commit the store sells to the submission's commit, with every check of rules 2 and 7,
   and with the checker that rule 2 picks when the commit the store sells is taken as the live one. Then it holds:
   one issue with the reasons, the store's notes and the store's text, and nothing changed on the platform. You
@@ -705,7 +705,7 @@ Each recipe folder holds:
 ```yaml
 recipe: <name>                 # same as the folder name
 contract: 2                    # the version of this contract the recipe meets
-summary: <one line>
+summary: <one line>           # descriptive: for people and agents only; no code reads it
 runs_on: ci                    # ci | machine: where deploy, smoke check and rollback run, so where secrets live
 store: false                   # true only for a store target (the store-app variant); leaving it out means false
 environments:                  # the environments it supports, with the triggers each supports
@@ -716,29 +716,40 @@ with:                          # its settings: a small JSON Schema subset (type,
   <key>: { type: string, required: true, description: ... }
 secrets:                       # names only, never values
   - { name: <NAME>, where: github-actions | keychain, why: <what it allows> }
-migrations_key: <with key>     # the `with` key that lists migration paths (rule 7), if the platform has stored data
 actions:                       # what `factory deploy` runs; for `ci`, workflow dispatches
   deploy: <command>
   approve: <command>           # the deploy with an approval; only you run it (rule 7)
   rollback: <command>          # none for a store target (S4)
   status: <command>
   preview: <command>           # when it supports preview
+  submit: <command>            # a store recipe: the app-store submission, in place of deploy for app-store (S1)
+  approve_submission: <command>  # a store recipe: the submission with an approval; only you run it (S7)
 build:                         # a `runs_on: machine` recipe with a build step only (see "The build of a machine recipe")
   command: <settings key>      # the key of .factory/deploy/<target>.yml that holds the build command
   files: <settings key>        # the key that holds the JSON list of paths the build hands over
   network: false               # whether the build needs the network; true refuses every build (v1 builds offline)
 templates:                     # what factory-init renders, and where
   - { from: templates/<file>, to: <path in the project>, for: <environment> }
-ci_jobs: [<job name>, ...]     # deploy jobs in CI: never required checks (what each reader does with them: below)
-human_steps: [<one-time step only you can do>, ...]
+ci_jobs: [<job name>, ...]     # deploy jobs in CI: never required checks; read by the recipe's own tests (below)
+render:                        # descriptive: every template placeholder and where factory-init takes its value (see
+                               # "Rendering rules for templates"); a recipe's own tests may check it
+  values:
+    <NAME>: { from: <factory.yaml key or a fixed source>, as: <json | true or false>, default: <value> }
+  blocks:
+    <NAME>: { <choice>: <block text>, ... }   # or { from: <factory.yaml key>, as: <block text> }
+human_steps: [<one-time step only you can do>, ...]   # descriptive: factory-init lists them in its PR
 ```
 
 What each reader does with it:
 
-- **`factory doctor`** validates the target's `with` against `with`, checks that every environment and trigger is in
-  `environments` (for a store recipe, the environments are `testflight` and `app-store`, and `app-store` has
-  `approve: always`, S1), that every environment in `needs_url` has a `url`, that the rendered templates match the current
-  `factory.yaml` (a drifted workflow is a finding), and that no value looks like a secret.
+- **`factory doctor`** validates the target's `with` against `with` (each `required` key set, no key the recipe does
+  not list, each value of its `type`, and of its `pattern` for a string), checks that `recipe` is the folder's name and
+  `contract` the version above, that every environment and trigger is in `environments`, and `manual` only for a
+  `runs_on: machine` recipe (rule 1; for a store recipe, the environments are `testflight` and `app-store`, and
+  `app-store` has `approve: always`, S1), that every environment in `needs_url` has a `url`, that the rendered templates
+  match the current `factory.yaml` (a drifted workflow is a finding), and that no value looks like a secret. It judges
+  these against the installed manifest, `.factory/recipes/<recipe>/recipe.yaml`; a manifest it cannot read refuses a
+  store environment and leaves the plain ones unjudged.
 - **`factory-init` and `factory-update`** render `templates` for each target that uses the recipe, and list
   `human_steps` and `secrets` for you to do once. Re-rendering after a `factory.yaml` change is a normal PR.
 - **`factory deploy <target> <env> [--rollback [<version>] | --status]`** runs the matching action of a `runs_on: ci`
@@ -750,6 +761,9 @@ What each reader does with it:
   hand, as its README says. A recipe that lists secrets refuses every action. It refuses a store target's rollback
   (S4) and anything while the factory is paused. `factory machine-status <target> <env>` (and the machine tool
   `factory-machine-status`, the deploy escape's one command) runs the machine status verb and nothing else.
+- **The recipe's own tests** read `ci_jobs`: every job of every rendered workflow must be named there
+  (cloudflare-workers `test_job_split.py`, ios-app-store `test_job_split.py`), and a recipe with no CI deploy lists
+  none (device `test_device.py`). No core code reads it.
 - **The merge gate** never reads `ci_jobs`. A deploy job is never a required check, and its workflow is in no
   `ci.external` list, so the gate judges it as a job of a workflow no list names (merge-gate.md rule 2):
   - skipped on the pull request's head, it needs no evidence while the pull request leaves its workflow's one file
@@ -809,7 +823,7 @@ The build runs in three steps, before any credential is reached:
    (3600 seconds). Its output goes to a log in `~/Library/Logs/factory-deploy/<owner>__<repo>/`; the agent sees one
    line with the outcome and the log's path. The sandbox denies by default and allows reads of the system folders, of
    the toolchain folders you list on the machine (`build.read` in `~/.factory/github.json`, never from a project, see
-   `docs/agent-tokens.md`) and of its own three folders; it writes only to those three and `/dev/null`; it has no
+   the factory repo's `docs/agent-tokens.md`) and of its own three folders; it writes only to those three and `/dev/null`; it has no
    network, unix sockets included. **Six folders are denied last, so that they win over every allow before them**
    (their contents, extended attributes and every write; their metadata stays readable, so the build's own stdout and
    stderr, a log in the sixth, still work): `~/Library/Keychains`, `~/.ssh`, `~/.config/gh`, `~/.factory`,
@@ -829,7 +843,7 @@ from `src/`.
 - A platform other than macOS, when the target has a build command: there is no sandbox profile for it yet.
 - A project whose isolation record (`~/.factory/isolation/<owner>__<repo>.json`, written by you) does not say
   `build: pass` for the macOS version now running, or says `pass` for another version. The message names the reason.
-  The record comes from the isolation check's `build` mode and `record --build pass` (`docs/agent-tokens.md`); an
+  The record comes from the isolation check's `build` mode and `record --build pass` (factory repo, `docs/agent-tokens.md`); an
   update of macOS voids it until you run the probe again.
 - A `build.read` entry that is the home folder or holds it, or that holds or sits in a denied folder or the build
   folder.
@@ -851,7 +865,7 @@ So that one renderer serves every recipe, and the templates stay valid YAML befo
   (`uses: owner/action@<40-char SHA> # v1.2.3`), so a moved tag never changes what runs next to the secrets. Updating
   a pin is a reviewed change to the recipe; adding a new action is gate H2.
 - Rendered values are part of the workflow file, so changing them needs the `workflow` permission that agents do not
-  get by default (decision 17). A pull request cannot redirect a deploy by editing `factory.yaml` alone.
+  get by default. A pull request cannot redirect a deploy by editing `factory.yaml` alone.
 
 ## Changing this contract
 

@@ -195,7 +195,9 @@ the lead's and solo session's starts, claims, label moves, gates and merges) run
 3. **Never** chain the action to the check (`check; gh pr comment …` runs the post whatever the check said), never put
    the check in a pipe or a substitution that hides its exit status (`factory-pause status | tail -1`), and never act
    when the check failed, timed out or could not tell: that counts as paused. Try once more as its own command; if
-   that does not exit 0 either, take the paused path of your step.
+   that does not exit 0 either, take the paused path of your step. A paused answer (exit 3) is not tried again. Every
+   `factory` subcommand that checks it itself (a claim, a gate record, a status post, ...) and the hook make this
+   one extra try on their own.
 
 ## Follow-ups
 

@@ -41,7 +41,7 @@ new lead reads it from the latest status comment.
 3. **Gates wait.** A human gate found at night waits for the morning: the issue gets its label and comment as usual,
    but the user is not called; it goes into the morning status. Nothing that needs the user merges. Merges that need
    no one go through the merge gate as by day.
-4. **After the night's runs,** run `factory gc` once.
+4. **After the night's runs,** run `factory gc` once (in mode on it refuses: leave it to the user).
 5. **Before the window ends,** arm the next night's wake whenever night work is still queued, including when every
    start was refused (the reserve, the emergency stop, the caps); the runtime's `night-wake` says how. Starting this
    window's work and arming the next night's wake are separate steps: being inside the window never skips the second.

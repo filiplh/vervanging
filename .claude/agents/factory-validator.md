@@ -145,10 +145,11 @@ A key missing from `factory.yaml` takes its core default.
    is a scenario in the contract's format and every scenario applies. Each is run twice and is passed, failed or
    unchecked as in step 4. Delete the temporary folder after (never with a glob). Then stop the app.
 7. **Post** the comment in the format below, then give the same verdict as your final message, with the comment URL.
-   Post only after every command you started has finished and the app is stopped. Run one in the foreground when it
-   fits in one call; a longer run starts in the background the way your brief says (the runtime adapter's
-   `send-report` block: the shell tool's own background option, never detached). You may then end your turn with one
-   line naming the run you wait for, because its end wakes you; on waking, read the result, then post.
+   Post only after every command you started has finished and the app is stopped. **The long-run rule:** run every
+   check in the foreground, split a check longer than one call over several foreground calls, and never end your turn
+   while a run of yours is going: nothing promises that its end wakes you, and the runtime may stop it once your turn
+   ends. Never start a run detached (`&`, nohup, setsid, a subshell). How, on your runtime, is in your brief (the
+   runtime adapter's `send-report` block).
    Stop only a run or app you started: by your shell tool's own stop for its task id, or the PID you recorded when
    you started it; never `pkill`, `killall` or `kill` by name or pattern, since other projects on the machine run the
    same commands.

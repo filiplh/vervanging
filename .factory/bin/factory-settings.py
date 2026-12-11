@@ -11,6 +11,7 @@ valid (nothing printed); 4 no setting matches --prefix (nothing printed); 64 bad
 
 Shared with factory-doctor, not copied: this file loads factory-doctor.py (next to it) as a module and uses its YAML
 subset reader (load_yaml), its validation of factory.yaml and the machine file (check_factory_yaml, check_machine),
+the safe open of ~/.factory/machine.yaml that factory verify uses too (open_machine),
 its merge rule (merge: maps merge per key, lists and scalars replace) and its redaction (redact, deep_redact). A
 factory.yaml the doctor fails is never resolved: no value is guessed from a file the doctor would refuse.
 
@@ -124,11 +125,19 @@ def valid_factory_yaml(target, defaults):
 
 
 def read_machine(path):
-    """("missing" | "invalid" | "ok", parsed machine file or {}), validated by the doctor's machine check."""
-    if not os.path.lexists(path):
+    """("missing" | "unsafe" | "invalid" | "ok", parsed machine file or {}, or the refusal's reason when "unsafe"):
+    opened as factory verify opens it (the doctor's open_machine(), factory-safe-paths.py's descriptor walk) and
+    validated by the doctor's machine check. "unsafe" carries the same reason factory verify stops with."""
+    fd, why = doc_mod.open_machine(path)
+    if why:
+        return "unsafe", why
+    if fd is None:
         return "missing", {}
     del doc_mod.OUT[:]
-    m = doc_mod.check_machine(path)
+    try:
+        m = doc_mod.check_machine(path, fd)
+    finally:
+        os.close(fd)
     bad = m is None or failed("machine")
     del doc_mod.OUT[:]
     return ("invalid", {}) if bad else ("ok", m)
@@ -203,11 +212,18 @@ def resolve(doc, defaults, machine_state, machine, lock_version):
 
     mcore = d.get("machine") if isinstance(d.get("machine"), dict) else None
     mrows = []
-    if machine_state == "invalid":
+    if machine_state == "unsafe":
+        # The refusal's reason once, as the value of `machine`, word for word as factory verify gives it; every machine
+        # key is unknown, since nothing of the file was read.
+        mrows.append({"key": "machine", "value": machine, "source": "machine.yaml (not safe to use: run factory doctor)"})
         for r in leaf_keys(mcore or {}, ["machine"]):
-            mrows.append({"key": r, "value": "unknown", "source": "machine.yaml (not valid: run factory-doctor)"})
+            if r != "machine":
+                mrows.append({"key": r, "value": "unknown", "source": "machine.yaml (not safe to use: run factory doctor)"})
+    elif machine_state == "invalid":
+        for r in leaf_keys(mcore or {}, ["machine"]):
+            mrows.append({"key": r, "value": "unknown", "source": "machine.yaml (not valid: run factory doctor)"})
         if not mrows:
-            mrows.append({"key": "machine", "value": "unknown", "source": "machine.yaml (not valid: run factory-doctor)"})
+            mrows.append({"key": "machine", "value": "unknown", "source": "machine.yaml (not valid: run factory doctor)"})
     elif mcore is None:
         flatten(machine or {}, {}, machine or {}, ["machine"], "machine.yaml", "machine default", mrows, [])
         mrows = [r for r in mrows if r["key"] != "machine"]

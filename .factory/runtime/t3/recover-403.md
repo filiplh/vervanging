@@ -2,7 +2,7 @@
 
 **What it is:** a child dies with "Failed to authenticate. API Error: 403" and an "Attention Required" page. It is the
 bot protection in front of the model API, not a real authentication problem, and it passes. In the incident that
-taught this (L28), one child thread failed on every resume, even with a fresh context, while new children worked.
+taught this, one child thread failed on every resume, even with a fresh context, while new children worked.
 
 Recover at once, without asking the user and without halting the board:
 

@@ -16,26 +16,49 @@ children in the project's repo.
 
 ### `send-report`
 
-**Why (tested 15 Nov 2026):** a background command started with the shell tool's own option wakes its agent when it
-ends, in a `delegate_task` child as in a top-level thread (after 95 and 92 seconds, with or without a Monitor). A
-detached run (`&`, nohup, setsid) wakes nobody. `t3_background_wait` only keeps the thread marked working: a child
-that called it and ended its turn sat idle until its lead continued it. A turn cannot stay open past one foreground
-call of about ten minutes, so a longer run always ends the turn.
+**Current finding (T3 0.1.15, 8 and 10 Dec 2026): a background run does not survive the end of a child's turn.**
+T3 closes a session (`query.close` in its provider log, `~/.t3/userdata/logs/provider/`) some time after its turn
+ends. Measured from each turn's end to the next close, over every provider log from 7 Dec 2026 on (451 closes):
 
-**Seen again (18 Nov 2026, issue #294):** three children on another project ended a turn "waiting for" a run and
-were each steered by their lead. Read back from their threads:
+| Session kind | Typical gap | Closes |
+| --- | --- | --- |
+| Delegated child | under 5 s, mostly 0.2 s | 84 |
+| Lead (top-level thread) | 120 s | 16 |
+| Any session left idle | 1800 s | 249 |
+
+Only three child turns in those logs ended with a background run still going:
+- **7 Dec:** the run finished within a minute and woke the child before any close. It does not show a run surviving
+  a close.
+- **8 Dec, turn end 08:02:51 UTC:** `query.close` 18 s later, while the run was still going. The run died.
+- **10 Dec, turn end 09:21:16 UTC:** `query.close` 44 s later (09:22:00 UTC), with no input in between, while four
+  browser checks were running. The run died in the middle of a check, and nothing woke the child until T3 reopened
+  its session about four hours later.
+
+No run that was still going at a close survived it. Both early closes came within about a minute of the lead's
+session opening on the child's completion notice, though the lead made no call to the child; what sets the 18 s and
+44 s is not known. T3's adapter tracks the SDK's background task events, yet `t3_background_wait` returned `matched`
+for the 10 Dec run while the child thread's `pendingBackgroundTasks` stayed `[]`, and it only marks the thread as
+working: it does not keep the session open. Running the same four checks again in the foreground, inside one turn
+(about four minutes), finished. Hence the foreground-only rule in `send-report`.
+
+**No longer true on T3 0.1.15** (kept for the record; the rules no longer rest on it):
+
+**Tested 15 Nov 2026:** a background command started with the shell tool's own option woke its agent when it ended,
+in a `delegate_task` child as in a top-level thread (after 95 and 92 seconds, with or without a Monitor). A detached
+run (`&`, nohup, setsid) woke nobody. `t3_background_wait` only kept the thread marked working: a child that called it
+and ended its turn sat idle until its lead continued it. A turn cannot stay open past one foreground call of about
+ten minutes, so a longer run always ended the turn.
+
+**Seen again 18 Nov 2026:** three children on another project ended a turn "waiting for" a run and were each steered
+by their lead. Read back from their threads:
 - Two builders started their end-to-end run with the shell tool's own background option and ended their turn on it.
   The run's end woke each of them (after about 4 and 25 minutes): the "finished" notice and the child's new turn
-  have the same timestamp. The lead's "your turn ended while the run was still going" message arrived 15 and 20
+  had the same timestamp. The lead's "your turn ended while the run was still going" message arrived 15 and 20
   seconds after that, while the child was already working again.
 - A re-reviewer started verify as `( … ) &` inside a background call. That call's "finished" notice came at once
-  and said nothing about verify (the child noticed this itself). It then ended its turn on a Monitor that watched
-  the log for an exit line. The lead steered it 6 seconds after its turn ended, on the turn's completion notice,
-  without checking the run. Whether that Monitor would have woken it is not shown.
-
-So the background wake works as the rule says, and nothing here calls for a foreground-only rule. The steers came
-from the lead acting on a "waiting" completion notice
-([t3.md › result](../t3.md#result), [late-child.md](late-child.md)); the one real defect was a detached run.
+  and said nothing about verify. It then ended its turn on a Monitor that watched the log for an exit line. The lead
+  steered it 6 seconds after its turn ended, without checking the run. Whether that Monitor would have woken it is
+  not shown.
 
 ## The table
 
@@ -50,9 +73,9 @@ from the lead acting on a "waiting" completion notice
 | A lead thread with a merged linked PR stays unsettled | Seen on 14 Nov 2026 |
 | `watch_pull_request` wakes on checks, comments, reviews and conflicts; one watch per PR | Used in daily lead work before the factory existed; tool description |
 | No tool re-parents a running child | All T3 tool descriptions read on 14 Nov 2026 |
-| `continue` on a finished child returns a new task id; `t3_thread_wait` wakes on a timeout with `next` | Tool descriptions only; to exercise on the test bench (#21) |
-| `notify`: `steer` reaches a running child's turn, a refused steer is an error the lead sees, and what a steer to an idle thread or a finished child does | Tool description only (the four modes, and "a send to a finished child thread starts a fresh task"); the description does not say what `steer` does without a running turn, so `notify` never steers an idle or finished child. To exercise on the bench (#21) |
+| `continue` on a finished child returns a new task id; `t3_thread_wait` wakes on a timeout with `next` | Tool descriptions only; to exercise on the test bench |
+| `notify`: `steer` reaches a running child's turn, a refused steer is an error the lead sees, and what a steer to an idle thread or a finished child does | Tool description only (the four modes, and "a send to a finished child thread starts a fresh task"); the description does not say what `steer` does without a running turn, so `notify` never steers an idle or finished child. To exercise on the bench |
 | `task_cancel` on a task started by an earlier lead | Not known; the description does not say. To exercise on the bench |
 | `recover-403` | From the incident; a 403 cannot be triggered on demand, so it is documented, not exercised |
 | `back-off` | From the model policy; a usage limit cannot be triggered on demand, so it is documented, not exercised |
-| `schedule_task` with `type: "once"` and `bindToCurrentThread: true` posts into the lead thread at `runAt`; an update by `scheduledTaskId` moves it; `list_scheduled_tasks` shows the whole project's tasks | Tool descriptions only; to exercise on the test bench (#21) |
+| `schedule_task` with `type: "once"` and `bindToCurrentThread: true` posts into the lead thread at `runAt`; an update by `scheduledTaskId` moves it; `list_scheduled_tasks` shows the whole project's tasks | Tool descriptions only; to exercise on the test bench |

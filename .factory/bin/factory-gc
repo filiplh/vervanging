@@ -19,7 +19,7 @@
 #   --include-detached    also consider worktrees without a branch (skipped by default; see below)
 #   --no-fetch            dry run without git fetch: uses the commits already here, so results may be stale
 #                         (gh is still asked for PR and issue state). Not allowed with --apply.
-#   --dirs "LIST"         dependency folder names to free (default: $FACTORY_GC_DIRS or the list below)
+#   --dirs "LIST"         folder names to free, space-separated (default: $FACTORY_GC_DIRS when set, else below)
 #   --depth N             how deep to look for them inside a worktree (default 3, so monorepo packages count)
 #   --min-age MIN         skip worktrees changed in the last MIN minutes; with --purge-quarantine, the minutes a
 #                         worktree must have rested in quarantine (default 90)
@@ -105,12 +105,23 @@
 #   - File systems mounted inside a folder: rm stays on one file system (rm -x or --one-file-system); without
 #     either, nothing is removed when the mount table shows a mount inside.
 #
+# Agent-token mode. Every run except --purge-quarantine (which needs no network) first asks `factory-github mode`
+# (found on PATH, else in ~/.factory/bin; none installed means off). An answer other than off, staged or on, or a
+# failure, stops it with exit 1. When the mode is on or staged and this shell holds the agent placeholder token
+# (GH_TOKEN or GITHUB_TOKEN is factory-no-agent-token), it stops with exit 1, nothing changed, and this one line:
+#   factory-gc: refused in agent-token mode: this shell has no GitHub login, so pull requests and issues cannot be
+#   read and nothing was changed; run factory gc in your own terminal, from a checkout of the repository
+# (one line on screen). The broker is not used instead: gc needs every PR without a cut, and its pr-list is capped
+# (at most 9,999, with no pagination and no sign that the list is complete); and inside the sandbox the broker
+# restricts calls made by scripts. In the person's own
+# terminal there is no placeholder, plain gh uses their login, and gc runs as described above.
+#
 # Needs: a POSIX shell, git 2.17 or later (files ref storage for --apply), gh (authenticated; not for
 # --purge-quarantine), find with -maxdepth and -mmin, test -ef, and stat -c or stat -f for device and inode
 # (dependency folders fall back to ls -di and df -P). --remove-worktrees and --purge-quarantine need a stat that
 # prints change times with fractions of a second (GNU stat -c %.9Z or BSD stat -f %Fc) and refuse to run without.
 # Optional: lsof or /proc, to see running processes; without them it relies on locks and --min-age.
-# Exit codes: 0 done, 1 stopped on an error before changing anything (or some changes refused), 2 bad usage.
+# Exit codes: 0 done, 1 stopped on an error before changing anything (or some changes refused), 64 bad usage.
 set -eu
 export LC_ALL=C
 # git and cd must act on the paths given here, not on the caller's environment.
@@ -134,10 +145,11 @@ DEPTH=3
 MIN_AGE=90
 ROOT_IN=
 REMOTE=origin
-DIRS="${FACTORY_GC_DIRS:-$DEFAULT_DIRS}"
+# Unset means the built-in list; set, even to an empty string, it is the list (and an empty one is refused below).
+if [ -n "${FACTORY_GC_DIRS+x}" ]; then DIRS=$FACTORY_GC_DIRS; else DIRS=$DEFAULT_DIRS; fi
 
 usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; }
-bad() { printf '%s\n' "$prog: $*" >&2; exit 2; }
+bad() { printf '%s\n' "$prog: $*" >&2; exit 64; }
 die() { printf '%s\n' "$prog: $*; stopping, nothing was changed" >&2; exit 1; }
 is_num() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
 
@@ -160,14 +172,45 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# Each name is matched by find -name and its folders are removed with rm -rf, so only plain names pass: no path, no
+# option, no pattern (globbing is off while they are split, so a pattern reaches the check as typed), and at least one.
+set -f
+n_dirs=0
 for d in $DIRS; do
-  case $d in '' | . | .. | */* | *[[:cntrl:]]* | -*) bad "--dirs takes plain folder names, not \"$d\"" ;; esac
+  case $d in
+    '' | . | .. | */* | *[[:cntrl:]]* | -* | *[*?[\\]*) set +f; bad "--dirs takes plain folder names, not \"$d\"" ;;
+  esac
+  n_dirs=$((n_dirs + 1))
 done
+set +f
+[ "$n_dirs" -ge 1 ] || bad "--dirs (or FACTORY_GC_DIRS when set) needs at least one folder name"
 [ "$DEPTH" -ge 1 ] || bad "--depth must be 1 or more"
 [ "$NO_FETCH" = 0 ] || [ "$APPLY" = 0 ] || bad "--no-fetch is for dry runs only; --apply needs fresh commits"
 if [ "$PURGE" = 1 ]; then
   [ "$REMOVE" = 0 ] || bad "--purge-quarantine is a run of its own; do not combine it with --remove-worktrees"
   [ "$NO_FETCH" = 0 ] || bad "--purge-quarantine never fetches; leave --no-fetch out"
+fi
+
+# Agent-token mode (see the header): the broker is found as factory-pause finds it. A shell that holds the agent
+# placeholder token has no GitHub login, so every other run refuses before it reads or changes anything.
+if [ "$PURGE" = 0 ]; then
+  fg=$(command -v factory-github 2> /dev/null) || fg=''
+  if [ -z "$fg" ] && [ -n "${HOME:-}" ] && [ -x "$HOME/.factory/bin/factory-github" ]; then
+    fg=$HOME/.factory/bin/factory-github
+  fi
+  token_mode=off
+  if [ -n "$fg" ]; then
+    token_mode=$("$fg" mode 2> /dev/null) || die "factory-github mode failed: cannot tell whether agent-token mode is on"
+    case $token_mode in
+      off | staged | on) ;;
+      *) die "factory-github mode gave an answer that is not off, staged or on" ;;
+    esac
+  fi
+  if [ "$token_mode" != off ] \
+    && { [ "${GH_TOKEN:-}" = factory-no-agent-token ] || [ "${GITHUB_TOKEN:-}" = factory-no-agent-token ]; }; then
+    printf '%s\n' "$prog: refused in agent-token mode: this shell has no GitHub login, so pull requests and issues cannot be read and nothing was changed; run factory gc in your own terminal, from a checkout of the repository" >&2
+    exit 1
+  fi
 fi
 
 # ====================================================================================================================

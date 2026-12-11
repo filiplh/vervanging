@@ -14,8 +14,8 @@
 | `unwatch_pull_request` | `unwatch-pr` | `url` |
 | `list_thread_pull_requests` | handoff | `threadId` |
 | `t3_background_wait` | `watch-run`; optional in `send-report` (it only marks a thread as working) | `taskIds` |
-| `schedule_task` | `back-off` wake: arm, and move by `scheduledTaskId`; `night-wake`: arm | `title`, `schedule` (`type: "once"`, `runAt`), `bindToCurrentThread`, `prompt`, `clientRequestId`, `scheduledTaskId` |
-| `list_scheduled_tasks`, `delete_scheduled_task` | `back-off`, `night-wake`: remove a wake, clean up at a handoff | `scheduledTaskId` |
+| `schedule_task` | `back-off` wake: arm, and move by `scheduledTaskId`; `night-wake`: arm; `follow-up`: create, and rebind by `scheduledTaskId` from the new lead's thread | `title`, `schedule` (`type: "once"`, `runAt`; or `type: "fixed_time"`, `timeOfDay`, `weekdays` for a follow-up), `bindToCurrentThread`, `prompt`, `clientRequestId`, `scheduledTaskId` |
+| `list_scheduled_tasks`, `delete_scheduled_task` | `back-off`, `night-wake`, `follow-up`: list, remove a wake or task, clean up at a handoff | `scheduledTaskId` |
 | `preview_open`, `preview_recording_start`, `preview_recording_stop`, `t3_preview_close` | `record` (a `ui` flow) | `target` (`kind: "environment-port"`, `port`, `path`), `reuseExistingTab: false`, `tabId` |
 | `preview_navigate`, `preview_snapshot`, `preview_act`, `preview_wait_for` | `record`: the flow's steps, inside the recorded tab | `tabId` and each step's own parameters |
 | none: the lead's own shell | `refresh-usage` | `factory-usage refresh claude --model <model id>`, as [`t3.md`](../t3.md#refresh-usage) says |
