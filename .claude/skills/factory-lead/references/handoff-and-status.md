@@ -1,8 +1,8 @@
 # Handoff, relay and the status issue
 
 The runtime adapter holds the mechanics (its "Handoff to a fresh lead" section): the handoff record's fields, the
-launch, how the outgoing lead unwatches its PRs and relays, and how back-off wakes change owner. This file says what
-the lead decides and writes.
+launch, how the outgoing lead unwatches its PRs and relays, and how back-off wakes and follow-up tasks change owner.
+This file says what the lead decides and writes.
 
 ## When to hand off
 
@@ -36,8 +36,14 @@ evidence comments, back-off records. The record keeps only what the board cannot
    - temporary rules in force, after the compound run above ("local gate while CI is refused", a lower slot count
      while the machine struggles, an open back-off record), each marked as continuing or ending with your session;
    - calls you made that a child is waiting on;
+   - every follow-up task you own, apart from the back-off and night wakes (a scheduled task you created for a promised
+     later check, see [Keeping the user informed](../SKILL.md#keeping-the-user-informed)): its id, schedule, what it
+     does, when it ends, and whether it continues or ends with your session;
    - scripts the next lead needs, each in its own comment, linked from the record.
-3. **Release your back-off wakes**, then runtime: `launch-lead` on `models.agents.lead`, with the adapter's prompt.
+3. **Release your back-off wakes and night wake**, and delete each follow-up task that ends with your session
+   (runtime: `follow-up`). A task that continues stays, listed in the record: it can only be bound to a thread from that
+   thread, so the new lead rebinds it. Never leave one out of the record. Then runtime: `launch-lead` on
+   `models.agents.lead`, with the adapter's prompt.
 4. Edit the record with the new lead's link, and tell the user in one line with that link.
 5. **Become relay-only** (below).
 
@@ -46,6 +52,7 @@ evidence comments, back-off records. The record keeps only what the board cannot
 An outgoing lead does only this, until the user closes the thread:
 
 - unwatch its open PRs (the new lead watches them again);
+- on a follow-up task that fires before the new lead has rebound it: runtime: `relay`, its prompt, to the new lead;
 - on each child completion that wakes it: runtime: `relay`, the child's summary verbatim, to the new lead;
 - nothing else: no labels, comments, merges, gates or starts.
 
@@ -54,14 +61,16 @@ outgoing lead, it stays relay-only and runs no session start.
 
 ## Taking over
 
-The new lead runs the skill's session start. The record speeds it up but the board stays the source: a "started"
-comment, a review marker or an evidence comment wins over a line in the record. A child whose report is late: read
+The new lead's first step, before the session start's other steps: rebind each follow-up task of the record to its own
+thread, or delete it and create it again (runtime: `follow-up`), and delete one that has ended; a task still bound to
+the outgoing, relay-only thread is a task nobody acts on. It then runs the skill's session start. The record speeds
+it up but the board stays the source: a "started" comment, a review marker or an evidence comment wins over a line in the record. A child whose report is late: read
 its thread once (runtime: `read-child`) with the ids from its "started" comment.
 
 ## Status issue
 
 The open, pinned issue labelled `factory:status`. The user reads it on a phone, so each update is short and current.
-**The body belongs to the lead** (decision 29), and **the lead never rewrites it** (decision 30: not until
+**The body belongs to the lead**, and **the lead never rewrites it** (not until
 `factory status` takes the body over with tests, and today it posts comments only): the body is a short fixed note,
 and every status update is a **new comment**. Comments are
 append-only, so no update can overwrite or lose anything the user wrote, and the user can comment freely to reach the
@@ -250,4 +259,4 @@ posting status comments on it (above), and make the first one begin with: "From 
 comment headed Status; the body above is frozen as of <date>." Then ask the user once whether they want to replace the
 old body with the fixed note themselves. That is a person editing their own issue, with no agent writing at the same
 time; the lead never does it. From then on no status body is written by an agent until `factory status` takes the
-body over (decision 30); today it posts comments only.
+body over; today it posts comments only.

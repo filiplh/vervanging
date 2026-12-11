@@ -80,7 +80,7 @@ main() {
 
   if ! command -v python3 > /dev/null 2>&1 || [ ! -f "$here/factory-settings.py" ] || [ ! -f "$here/factory-doctor.py" ]; then
     fixed "needs python3 (standard library only) and factory-settings.py and factory-doctor.py next to it"
-    fixed "install Python 3, or restore the core files with factory-update"
+    fixed "install Python 3, or restore the core files with factory update"
     exit 1
   fi
   DEFAULTS=$TARGET/.factory/defaults.yaml
@@ -118,7 +118,7 @@ main() {
     ${CHANGED:+--changed} ${JSON:+--json} > "$W/report" 2> /dev/null < /dev/null || _rc=$?
   case $_rc in
     0) cat "$W/report" > "$OUT" ;;   # out: the redacted report
-    3) fixed "factory.yaml is missing or not valid, so no setting is shown; run factory-doctor (sh .factory/bin/factory-doctor) for what to fix"
+    3) fixed "factory.yaml is missing or not valid, so no setting is shown; run factory doctor (sh .factory/bin/factory-doctor) for what to fix"
        exit 1 ;;
     4) fixed "no setting matches the key prefix (not shown); run without it to list every key"; exit 1 ;;
     *) fixed "the report could not be made (an internal error); report this to the factory repo"; exit 1 ;;

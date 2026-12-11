@@ -6,7 +6,7 @@ says which tool calls carry it out. No runtime tool name appears anywhere else i
 
 | Adapter | Runtime | Status |
 | --- | --- | --- |
-| [`t3.md`](t3.md), with on-demand references in [`t3/`](t3/) | T3 Code | the interactive runtime (decision 2) |
+| [`t3.md`](t3.md), with on-demand references in [`t3/`](t3/) | T3 Code | the interactive runtime |
 | [`headless.md`](headless.md), with its runner in [`headless/`](headless/) | the logged-in `claude -p` and `codex exec` CLIs, started by launchd | unattended runs (night hunts); it says which operations it has no use for |
 
 The headless adapter implements the operations an unattended run uses, so no skill changed when it arrived.
@@ -14,8 +14,8 @@ The headless adapter implements the operations an unattended run uses, so no ski
 ## Operations
 
 Every adapter implements each of these, or states in its own file that it does not provide one and what happens
-instead when a skill names it (the headless adapter has no `continue` and no `record`, and its `watch-pr` becomes a gate run at the end
-of the run: there is no thread to send to and no lead to wake). A skill refers to them by name, for example "runtime:
+instead when a skill names it (the headless adapter has no `continue`, no `record` and no `heavy-gate`, and its `watch-pr` becomes a gate run at
+the end of the run: there is no thread to send to and no lead to wake). A skill refers to them by name, for example "runtime:
 `start`".
 
 | Operation | What it does |
@@ -31,13 +31,15 @@ of the run: there is no thread to send to and no lead to wake). A skill refers t
 | `cancel` | Stop a child that is replaced or no longer needed |
 | `link-pr`, `watch-pr`, `unwatch-pr` | Show a PR in the thread, wake on its checks and reviews, stop after merge |
 | `watch-run` | Wake on one CI run the runtime cannot watch itself |
+| `heavy-gate` | Run a gate whose local evidence includes a heavy check, on a machine whose heavy slot may be busy, without the wait for the slot using up the time a background command may run: queue for the slot first, run the gate second, with the place in line kept between the two (`factory lock heavy --wait-only`, then `factory verify` with the claim it printed) |
 | `launch-lead` | Start a fresh lead thread in the same project, for a handoff |
 | `relay` | An outgoing lead forwards a child's completion to the new lead |
 | `send-report` | A child's final report: on the issue or PR, and to its parent |
 | `recover-403` | Recover a child killed by a transient 403 from the model API |
 | `back-off` | Run fewer children for a while after a usage-limit error |
-| `refresh-usage` | Put a real Claude weekly figure into the usage ledger when it is missing or stale: `factory-usage refresh claude --model <model id of models.helpers.search>`, which decides under the ledger's lock (at most once an hour on the machine, never under a recorded limit), asks the claude CLI one tiny prompt (one turn, no tools) in an empty temporary folder it makes and removes, and records the figure it read live. Not a start; reads no credential; its one line says what was recorded or why nothing was. Codex needs none: `factory-usage` reads its session logs |
+| `refresh-usage` | Put a real Claude weekly figure into the usage ledger when it is missing or stale. Read the runtime's own logs first: when the adapter names a Claude log folder, it is passed as `--claude-logs <folder>` to every `factory-usage may-start` and `estimate`, which read the newest weekly figure from the streams it keeps, at no cost. Only when that still says "cannot tell", the fallback: `factory-usage refresh claude --model <model id of models.helpers.search>`, which decides under the ledger's lock (at most once an hour on the machine, never under a recorded limit), asks the claude CLI one tiny prompt (one turn, no tools) in an empty temporary folder it makes and removes, and records the figure it read live. Not a start; reads no credential; its one line says what was recorded or why nothing was. Codex needs none: `factory-usage` reads its session logs |
 | `night-wake` | Wake the lead at the start of the machine's night window when night work is queued; released at a handoff |
+| `follow-up` | A wake the lead promised for later work: create a scheduled task bound to the lead's thread, list the tasks, rebind one to a new lead's thread, delete one. Rebinding and the handoff are the lead skill's steps; a runtime with no scheduled task says so, and the lead then tells the user the work waits for their next message |
 | `record` | Record one flow of the acceptance demo as it runs, in one take, into a local file the lead uploads: a screen recording for a `ui` flow, a transcript (each command or request, its full output and exit status or response) for a `command` or `http` flow. Never edited; when it cannot record, it says so and returns no file |
 
 ## `notify`
@@ -62,7 +64,7 @@ provides it, with this contract (a headless run takes none once started, so that
 ## Rules for every adapter
 
 - **Model and effort are explicit on every start.** A start without a resolved model and effort is refused, never
-  filled in from the parent. See `docs/factory-yaml.md` (`models`) for where they come from.
+  filled in from the parent. See `docs/factory-yaml.md` (`models`, in the factory repo) for where they come from.
 - **No silent model switch.** If a configured provider or model is unavailable, say so and wait. Never pick another
   model, provider or tier on your own.
 - **No polling.** Waiting is event-driven: a completion, a PR watch or one background watcher per CI run wakes the

@@ -39,6 +39,7 @@ The YAML reader accepts a strict, documented subset and refuses everything else,
     this subset does not read); a value with a comment on its first line, or on a comment line, ends there.
 """
 
+import importlib.util
 import json
 import os
 import plistlib
@@ -50,6 +51,7 @@ import sys
 import warnings
 
 warnings.simplefilter("ignore")   # a warning would print a source line and a path; nothing is printed unasked
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 # --- credentials: detected in one place, never shown ----------------------------------------------------------------
@@ -1002,6 +1004,7 @@ def hosted_ci_facts(target):
 # --- deploy targets: the plain environments and a store recipe's (reference/deploy-contract.md, rule 1 and S1) ----------
 PLAIN_ENVS = ("preview", "staging", "production")
 STORE_ENVS = ("testflight", "app-store")
+DEPLOY_CONTRACT = 2     # the version of reference/deploy-contract.md this core judges recipes against
 RECIPE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
@@ -1044,26 +1047,104 @@ def recipe_store(target, recipe):
     return manifest_store(recipe_manifest(target, recipe))
 
 
-def store_trigger_errors(manifest, env_name, w, pe):
-    """A store environment's trigger against its recipe (deploy contract S1, which keeps rule 1's limits): one the
-    manifest lists for that environment, and `manual` only for a recipe that runs_on: machine."""
+def manifest_env_errors(manifest, env_name, e, w, pe, store):
+    """An environment against its recipe's manifest (deploy contract rule 1; S1 keeps its limits for a store
+    environment): its trigger is one the manifest lists for that environment, `manual` only for a recipe that
+    runs_on: machine, and it has a `url` when the manifest lists it in `needs_url`."""
+    rules, nolist = ("rule 1 and S1", "S1") if store else ("rule 1", "rule 1")
     errs = []
     runs_on = manifest.get("runs_on")
     if runs_on == "machine":
         if w != "manual":
-            errs.append("%s.when: manual only, since its recipe runs_on: machine (deploy contract rule 1 and S1)" % pe)
+            errs.append("%s.when: manual only, since its recipe runs_on: machine (deploy contract %s)" % (pe, rules))
     elif runs_on != "ci":
         errs.append("%s.when: cannot be judged: its recipe's runs_on is not ci or machine" % pe)
     envs = manifest.get("environments")
     listed = envs.get(env_name) if isinstance(envs, dict) else None
     kind = "pr-label" if w.startswith("pr-label:") else w
     if not str_list(listed):
-        errs.append("%s: its recipe's manifest lists no triggers for %s (deploy contract S1)" % (pe, env_name))
+        errs.append("%s: its recipe's manifest lists no triggers for %s (deploy contract %s)" % (pe, env_name, nolist))
     elif kind not in listed:
-        errs.append("%s.when: %s is not a trigger its recipe lists for %s (it lists %s; deploy contract rule 1 and S1)"
+        errs.append("%s.when: %s is not a trigger its recipe lists for %s (it lists %s; deploy contract %s)"
                     % (pe, shown(kind, quote=False), env_name, ", ".join(shown(x, quote=False) for x in listed)
-                       or "none"))
+                       or "none", rules))
+    needs = manifest.get("needs_url", [])
+    if not str_list(needs):
+        errs.append("%s.url: cannot be judged: its recipe's needs_url is not a list of environments" % pe)
+    elif env_name in needs and "url" not in e:
+        errs.append("%s.url: required, since its recipe lists %s in needs_url: its smoke check reads the url (deploy "
+                    "contract rule 1)" % (pe, env_name))
     return errs
+
+
+# The `with` schema subset a recipe manifest uses (deploy contract, "How a recipe declares itself"): each type and
+# what a value of it is. A string with a line break never matches a pattern: Python's `$` would accept one before a
+# final line break, which JSON Schema's does not.
+WITH_TYPES = {"string": ("a string", lambda v: isinstance(v, str)), "integer": ("an integer", is_int),
+              "boolean": ("true or false", lambda v: isinstance(v, bool)), "array": ("a list", lambda v: isinstance(v, list)),
+              "object": ("a map", lambda v: isinstance(v, dict))}
+
+
+def with_value_errors(spec, v, pv):
+    """One `with` value against its schema entry in the recipe's manifest: type, pattern (strings) and items (lists)."""
+    t = spec.get("type") if isinstance(spec, dict) else None
+    if not isinstance(t, str) or t not in WITH_TYPES:     # a list or map type is unhashable: never looked up
+        return ["%s: cannot be judged: its recipe's manifest gives it no type of string, integer, boolean, array or "
+                "object" % pv]
+    what, ok = WITH_TYPES[spec["type"]]
+    if not ok(v):
+        return ["%s: %s, as its recipe's manifest says" % (pv, what)]
+    errs = []
+    if spec["type"] == "string" and "pattern" in spec:
+        pat = spec["pattern"]
+        try:
+            rx = re.compile(pat) if is_str(pat) else None
+        except re.error:
+            rx = None
+        if rx is None:
+            errs.append("%s: cannot be judged: its recipe's pattern is not a regular expression" % pv)
+        elif "\n" in v or "\r" in v or not rx.search(v):
+            errs.append("%s: %s does not match its recipe's pattern %s" % (pv, shown(v), shown(pat, quote=False)))
+    if spec["type"] == "array" and "items" in spec:
+        for i, x in enumerate(v):
+            errs.extend(with_value_errors(spec["items"], x, "%s[%d]" % (pv, i)))
+    return errs
+
+
+def with_errors(manifest, w, p):
+    """A target's `with` against its recipe's manifest `with`: every required key set, no key the recipe does not
+    list, and each value of the type and pattern the manifest gives (deploy contract, "What each reader does")."""
+    schema = manifest.get("with", {})
+    if not isinstance(schema, dict):
+        return ["%s.with: cannot be judged: its recipe's manifest has no with map" % p]
+    errs = []
+    for k, v in w.items():
+        pk = "%s.with.%s" % (p, key(k))
+        if k not in schema:
+            errs.append("%s: not a setting its recipe knows (its manifest's with lists %s)"
+                        % (pk, ", ".join(key(x) for x in schema) or "none"))
+        else:
+            errs.extend(with_value_errors(schema[k], v, pk))
+    for k, spec in schema.items():
+        if k not in w and isinstance(spec, dict) and spec.get("required") is True:
+            errs.append("%s.with.%s: required by its recipe" % (p, key(k)))
+    return errs
+
+
+def pack_shipped(target, pack):
+    """True when the pack is installed: its files are under .factory/packs/<pack>/. Limit: a pack made only of a
+    skills/ folder would install nothing there and count as not installed; no such pack exists today."""
+    return SLUG.fullmatch(pack) is not None and os.path.isdir(os.path.join(target, ".factory", "packs", pack))
+
+
+def pack_hunter_areas(target, doc):
+    """The hunter areas the listed packs add, as the installer does (factory-install labels): a listed pack that ships
+    .factory/packs/<pack>/hunt-area.md adds an area named after the pack."""
+    packs = (doc or {}).get("packs")
+    if not str_list(packs):
+        return []
+    return [p for p in packs
+            if SLUG.fullmatch(p) and os.path.isfile(os.path.join(target, ".factory", "packs", p, "hunt-area.md"))]
 
 
 def check_factory_yaml(target, defaults):
@@ -1265,6 +1346,15 @@ def check_factory_yaml(target, defaults):
         errs.append("human_gates: a list of sentences")
     if "packs" in doc and not (str_list(doc["packs"]) and all(SLUG.fullmatch(x) for x in doc["packs"])):
         errs.append("packs: a list of pack names")
+    else:
+        # A listed pack is installed under .factory/packs/<pack>/ (factory-install emit_pack). The project holds no
+        # list of the packs its core ships, so a missing folder is either a pack not installed yet or a name no core
+        # ships (which the installer refuses: "pack <name> is not in this core version"); the message names both.
+        for pk in doc.get("packs") or []:
+            if not pack_shipped(target, pk):
+                errs.append("packs: '%s' is not installed (no .factory/packs/%s/): a pack the core ships is installed "
+                            "by /factory-init or the next factory update, and a name the core does not ship is refused "
+                            "there (see docs/factory-yaml.md > packs for the packs that exist)" % (pk, pk))
 
     demo = doc.get("demo", {})
     if not isinstance(demo, dict):
@@ -1315,6 +1405,18 @@ def check_factory_yaml(target, defaults):
         # plain three as they were before store targets existed, and refuses the store ones.
         manifest = recipe_manifest(target, t["recipe"])
         store = manifest_store(manifest)
+        # Judged against the manifest only when it can be read: a recipe that is not installed leaves `with` and the
+        # plain environments as they were before these checks (the store ones are refused above all the same).
+        judged = isinstance(manifest, dict) and store in (True, False)
+        if judged:
+            if manifest.get("recipe") != t["recipe"]:
+                errs.append("%s.recipe: its manifest's recipe is %s, not its folder name (deploy contract, \"How a "
+                            "recipe declares itself\")" % (p, shown(manifest.get("recipe"))))
+            if not is_int(manifest.get("contract")) or manifest["contract"] != DEPLOY_CONTRACT:
+                errs.append("%s.recipe: its manifest meets deploy contract %s, and this core judges contract %d"
+                            % (p, shown(manifest.get("contract")), DEPLOY_CONTRACT))
+            if isinstance(t.get("with", {}), dict):
+                errs.extend(with_errors(manifest, t.get("with", {}), p))
         for env_name, e in envs.items():
             pe = "%s.environments.%s" % (p, key(env_name))
             if env_name in STORE_ENVS:
@@ -1344,8 +1446,8 @@ def check_factory_yaml(target, defaults):
                             "contract S1)" % pe)
             if env_name == "app-store" and w != "manual":
                 errs.append("%s.when: manual only for app-store (deploy contract S1)" % pe)
-            if store is True and env_name in STORE_ENVS and is_str(w):
-                errs.extend(store_trigger_errors(manifest, env_name, w, pe))
+            if judged and is_str(w) and env_name in (STORE_ENVS if store else PLAIN_ENVS):
+                errs.extend(manifest_env_errors(manifest, env_name, e, w, pe, store))
             if env_name == "app-store" and e.get("approve", "first") != "always":
                 errs.append("%s.approve: always for app-store, so every submission waits for a person (deploy "
                             "contract S1 and S7); first and every other value are refused" % pe)
@@ -2350,15 +2452,64 @@ def read_machine_fd(fd):
         size += len(b)
 
 
+MACHINE_OTHER_FILE = "the machine check reads only ~/.factory/machine.yaml, and was given another file"
+MACHINE_UNSAFE_FIX = ("make ~/.factory a real folder and machine.yaml a regular file of yours, neither a link, that only "
+                      "you can write (chmod 700 ~/.factory; chmod 600 ~/.factory/machine.yaml); factory verify and "
+                      "factory lock refuse it until then")
+
+
+def open_machine(path):
+    """The machine file named by path (the shell passes $HOME/.factory/machine.yaml), opened as factory verify and
+    factory lock open it: factory-safe-paths.py's open_machine_file(), next to this file, opens HOME, which it trusts
+    as your home, then ~/.factory and the file by descriptor below it, never following a link there, and refuses
+    either when it is not yours alone. Returns (fd, None), which
+    the caller closes; (None, None) when there is no file; (None, reason) when it is refused, the reason being the
+    same text factory verify stops with. A path other than that file is refused: the rule starts at HOME."""
+    home = os.environ.get("HOME") or ""
+    if not os.path.isabs(home) or not os.path.isdir(home):
+        return None, None   # as factory verify: without a home there is no machine file, and the defaults apply
+    if os.path.normpath(path) != os.path.normpath(os.path.join(home, ".factory", "machine.yaml")):
+        return None, MACHINE_OTHER_FILE
+    sys.dont_write_bytecode = True   # loading the helper must not leave a bytecode cache next to it
+    try:
+        spec = importlib.util.spec_from_file_location("factory_safe_paths", os.path.join(HERE, "factory-safe-paths.py"))
+        paths = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(paths)
+    except BaseException:  # noqa: B036 (one fixed refusal)
+        return None, "factory-safe-paths.py is missing or broken next to factory-doctor.py; restore the core files " \
+                     "with factory update"
+    try:
+        return paths.open_machine_file(), None
+    except paths.Unsafe as e:
+        return None, str(e)
+
+
 def check_machine(path, fd=None):
     """The machine file's check; returns the parsed file when it passes. With fd, the file is read from that open
-    descriptor (the caller opened and checked it) and path only names it."""
+    descriptor (the caller opened and checked it) and path only names it. Without one, it is opened by open_machine(),
+    so the doctor holds the file to the rule factory verify does, and a refusal is this check's fail with its reason."""
     name = "machine"
-    if fd is None and not os.path.lexists(path):
-        result(name, "n/a", "no ~/.factory/machine.yaml; the core defaults apply until a factory command writes it")
-        return None
+    own = fd is None
+    if own:
+        fd, why = open_machine(path)
+        if why:
+            result(name, "fail", why, "run it through the factory-doctor script, which names that file"
+                   if why == MACHINE_OTHER_FILE else MACHINE_UNSAFE_FIX)
+            return None
+        if fd is None:
+            result(name, "n/a", "no ~/.factory/machine.yaml; the core defaults apply until a factory command writes it")
+            return None
     try:
-        doc = load_yaml(path) if fd is None else Reader(read_machine_fd(fd)).parse()
+        return machine_from_fd(name, fd)
+    finally:
+        if own:
+            os.close(fd)
+
+
+def machine_from_fd(name, fd):
+    """The machine check on the text of an open, already checked file; the parsed file when it passes."""
+    try:
+        doc = Reader(read_machine_fd(fd)).parse()
     except Refused as e:
         result(name, "fail", "~/.factory/machine.yaml cannot be read: %s" % e, "fix that line; you edit this file by hand")
         return None
@@ -2411,6 +2562,7 @@ def wanted_labels(labels_path, doc, target):
                     detail("labels", "skipped a heading in .factory/hunters.md that is not an area slug")
     else:
         areas = roles
+    areas = areas + [p for p in pack_hunter_areas(target, doc) if p not in areas]
     previews = []
     for t in ((doc or {}).get("deploy") or {}).values() if isinstance((doc or {}).get("deploy"), dict) else []:
         envs = t.get("environments") if isinstance(t, dict) else None

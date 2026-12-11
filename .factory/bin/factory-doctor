@@ -135,7 +135,7 @@ main() {
   else
     _why="python3 is not on PATH"; [ -f "$here/factory-doctor.py" ] || _why="factory-doctor.py is missing next to factory-doctor"
     for _c in factory.yaml verify hooks machine; do
-      result "$_c" fail "not checked: $_why" "install Python 3 (standard library only), or restore the core files with factory-update"
+      result "$_c" fail "not checked: $_why" "install Python 3 (standard library only), or restore the core files with factory update"
     done
   fi
   fact() { awk -F '\t' -v k="$1" '$1 == "F" && $2 == k { print $3; exit }' "$W/py"; }
@@ -148,7 +148,7 @@ main() {
   if [ -z "$MINGB" ]; then
     MINGB=20
     MINGB_NOTE=$(fact min_free_gb_why); [ -n "$MINGB_NOTE" ] || MINGB_NOTE="the core defaults could not be read here (see the factory.yaml check)"
-    MINGB_NOTE="free-space minimum: $MINGB_NOTE; using the built-in 20 GB (restore the core files with factory-update)"
+    MINGB_NOTE="free-space minimum: $MINGB_NOTE; using the built-in 20 GB (restore the core files with factory update)"
   fi
 
   # --- core.lock --------------------------------------------------------------------------------------------------------
@@ -187,12 +187,12 @@ main() {
     fi
     if [ $((_edited + _missing)) -gt 0 ]; then
       result core.lock fail "$_edited edited and $_missing missing of $_n core files (listed below)" \
-        "never edit a core file in place: restore it with factory-update (or /factory-init at core ${_ver:-its version}); a change the core needs goes upstream to ${_up:-the factory repo} as a PR"
+        "never edit a core file in place: restore it with factory update (or /factory-init at core ${_ver:-its version}); a change the core needs goes upstream to ${_up:-the factory repo} as a PR"
     elif [ "$_bad" -gt 0 ]; then
       result core.lock fail "the lock is not well-formed (listed below)" \
-        "never edit .factory/core.lock by hand: re-run factory-update or /factory-init, which write it"
+        "never edit .factory/core.lock by hand: re-run factory update or /factory-init, which write it"
     elif [ -n "$_vdiff" ]; then
-      result core.lock fail "$_vdiff" "factory-update moves factory.yaml and the core files to one version in one PR"
+      result core.lock fail "$_vdiff" "factory update moves factory.yaml and the core files to one version in one PR"
     else
       result core.lock ok "$_ok core files match (core $_ver from $_up)"
     fi
@@ -274,7 +274,7 @@ main() {
     if [ -z "$REPO" ]; then
       result "$1" warn "not checked: no repository (factory.yaml › project.repo is missing or invalid)" "fix factory.yaml first, or pass --repo OWNER/NAME"
     elif [ -n "$AGENT_SHELL" ]; then
-      result "$1" n/a "not checked from an agent shell in agent-token mode (gh has no login here); run factory-doctor in your own terminal"
+      result "$1" n/a "not checked from an agent shell in agent-token mode (gh has no login here); run factory doctor in your own terminal"
     elif [ "$GH_LOGIN" != yes ]; then
       result "$1" warn "not checked: gh is $(gh_word)" "$LOGIN_FIX"
     else return 0; fi
@@ -287,7 +287,7 @@ main() {
   if ! grep -q '^L	' "$W/py"; then
     _why=$(fact labels_unknown)
     result labels warn "not checked: ${_why:-the wanted label list could not be made}" \
-      "run factory-doctor with --source <factory source> (the folder that holds core/templates/labels.yaml)"
+      "run factory doctor with --source <factory source> (the folder that holds core/templates/labels.yaml)"
   elif gh_ready labels; then
     sed -n 's/^L	//p' "$W/py" > "$W/want"
     if gh label list --repo "$REPO" --limit 1000 --json name --jq '.[].name' > "$W/have" 2> "$W/have.err" < /dev/null; then
@@ -315,7 +315,7 @@ main() {
       off) gh_ready status-issue ;;
       on)
         if [ -n "$AGENT_SHELL" ]; then
-          result status-issue n/a "not checked from an agent shell in agent-token mode (the broker refuses calls from scripts there); run factory-doctor in your own terminal, or the two steps in factory-pause --help"
+          result status-issue n/a "not checked from an agent shell in agent-token mode (the broker refuses calls from scripts there); run factory doctor in your own terminal, or the two steps in factory-pause --help"
           return 1
         fi ;;
       staged) result status-issue n/a "not checkable while agent-token mode is staged: the broker serves nothing until the mode is on"; return 1 ;;
@@ -323,7 +323,7 @@ main() {
     esac
   }
   if [ ! -f "$here/factory-pause" ]; then
-    result status-issue fail "factory-pause is missing next to factory-doctor" "restore the core files with factory-update"
+    result status-issue fail "factory-pause is missing next to factory-doctor" "restore the core files with factory update"
   elif pause_ready; then
     _rc=0
     if [ "$MODE" = off ]; then
@@ -355,7 +355,7 @@ main() {
   step "checking which workflows spend hosted minutes"
   awk -F '\t' '$1 == "F" && $2 == "hosted_wf" { print $3 }' "$W/py" > "$W/hosted"
   awk -F '\t' '$1 == "F" && $2 == "hosted_wf_unread" { print $3 }' "$W/py" > "$W/unread"
-  HOSTED_FIX="start it only by hand (workflow_dispatch); for Factory CI set ci.hosted: manual in factory.yaml (H4) and re-render it with factory-update; or keep it as an opt-in that spends the account's shared minutes (the factory core's templates README › The CI workflows and the minute budget)"
+  HOSTED_FIX="start it only by hand (workflow_dispatch); for Factory CI set ci.hosted: manual in factory.yaml (H4) and re-render it with factory update; or keep it as an opt-in that spends the account's shared minutes (the factory core's templates README › The CI workflows and the minute budget)"
   hosted_list() { awk 'NR <= 3 { printf "%s%s", s, $0; s = "; " } END { if (NR > 3) printf "; and %d more", NR - 3 }' "$1"; }
   if [ ! -s "$W/hosted" ] && [ ! -s "$W/unread" ]; then
     result hosted-ci ok "no workflow runs on a GitHub-hosted runner by itself on a pull request or a push"

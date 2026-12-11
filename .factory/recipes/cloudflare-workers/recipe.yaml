@@ -79,8 +79,6 @@ secrets:
     where: github-actions
     why: Which account wrangler talks to. Not secret in itself, kept with the token so no file names the account.
 
-migrations_key: migrations
-
 actions:
   deploy: gh workflow run factory-deploy-__FACTORY_TARGET__-production.yml --ref __FACTORY_DEFAULT_BRANCH__
   approve: gh workflow run factory-deploy-__FACTORY_TARGET__-production.yml --ref __FACTORY_DEFAULT_BRANCH__ -f approve=<full 40-character sha>

@@ -1,6 +1,6 @@
 # The merge gate by hand
 
-The factory's merge gate rules (the `factory.yaml` schema, "Merge gate rules"), and how to check each one with `gh`
+The factory's merge gate rules (the `factory.yaml` schema, in the factory repo's `docs/factory-yaml.md`, "Merge gate rules"), and how to check each one with `gh`
 and `git`. Stop at the first rule that fails, say which and why, and do not merge.
 
 Contents:

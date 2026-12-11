@@ -1,11 +1,12 @@
 #!/bin/sh
 # factory-metrics: what merged work cost, per tier, from GitHub and the machine's usage ledger; one short table.
 #
-#   factory-metrics [--days N] [--repo OWNER/NAME] [--project NAME] [--post]
+#   factory-metrics [--days N] [--repo OWNER/NAME] [--project NAME] [--post | --json]
 #   factory-metrics --help                                   what each number is and where it comes from
 #
-# Read-only on GitHub except one comment on the status issue, with --post only; it reads the usage ledger through
-# factory-usage's own reader and never writes it. Everything else is in factory-metrics.py next to this file (python3,
+# Read-only on GitHub except one comment on the status issue, with --post only (--json prints the same numbers as one
+# JSON document for a program, and never posts); it reads the usage ledger through factory-usage's own reader and
+# never writes it. Everything else is in factory-metrics.py next to this file (python3,
 # standard library only), which uses factory.py's GitHub access (both agent-token modes) and factory-usage.py's ledger
 # reader. Exit codes: 0 printed (and posted); 1 a read could not finish (the table says cannot tell) or the post
 # failed; 3 refused (paused, no single status issue); 64 bad usage.

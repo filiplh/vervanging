@@ -1,7 +1,6 @@
 # Security
 
-Decision 17 and the plan's "Least privilege", with the user's choice of 15 Nov 2026 ("own account for now", to be
-recorded as decision 31). Agents get least privilege through **agent-token mode**: sandboxed agents that never hold
+The factory's least-privilege rule, with the user's choice of 15 Nov 2026 ("own account for now"). Agents get least privilege through **agent-token mode**: sandboxed agents that never hold
 a GitHub credential. Each project has one fine-grained token for its repository, on the user's own account, which only
 `factory-github`, a broker installed on the machine, ever reads. The person's steps are in the factory repo's
 `docs/agent-tokens.md`; the files and every rule are in `core/templates/agent-tokens/README.md`. Facts checked on
@@ -54,7 +53,7 @@ Everything below applies only when the mode is on or staged.
 | A Codex child | none | it does not: no network; the lead posts its report | the project's Codex `factory-child` profile |
 | The user | the user's own login, kept out of the sandbox's reach (guide, step 6) | GitHub, or the user's own terminal | none |
 
-Agent and user share one GitHub identity (decision 31): GitHub cannot tell their actions apart, so no approval may come
+Agent and user share one GitHub identity (a separate bot identity is deferred): GitHub cannot tell their actions apart, so no approval may come
 out of an agent's session (see [what stays with the user](#what-stays-with-the-user)).
 
 ## Why a broker with fixed operations
@@ -351,7 +350,7 @@ is `factory-install machine-install` (the machine copy of the core under `~/.fac
 and 2 hold on a machine, the user may make `<bin>/factory-machine-status *` the second excluded command, in their
 own settings (D3); the escape then reaches status only, since that tool runs nothing else. A user who added `<bin>/factory deploy *` under an earlier version of these steps takes it out: since machine
 deploys exist, it reaches them. The steps are in the guide
-(`docs/agent-tokens.md`, step 10): make the command excluded, run the control, have the escape probe run, read its
+(factory repo, `docs/agent-tokens.md`, step 10): make the command excluded, run the control, have the escape probe run, read its
 output, and record `--escape pass`. D3 covers that status verb and nothing more. A later verb
 (deploy and rollback, in agent-token mode only, then keychain secrets) is a separate change: the core version that
 builds its boundary must keep the escape from reaching it until the user has approved extending the escape to that
@@ -365,7 +364,7 @@ repository secrets are unaffected.
 
 - **Approvals.** Every human gate, deploy and release approval is the user's own action: on GitHub, in the user's own
   terminal, or the user's words quoted verbatim by the lead or the solo session. The broker has no approval or review
-  verb, and its workflow inputs refuse any name with "approv" in it. GitHub cannot tell agent from user (decision 31),
+  verb, and its workflow inputs refuse any name with "approv" in it. GitHub cannot tell agent from user,
   so the author of an approval proves nothing.
 - **Tokens, the user's own login, and the isolation record.** Creating, storing, rotating and revoking tokens; keeping
   the user's login out of reach; running the control, reading the probe's output and writing the record.
@@ -385,11 +384,6 @@ repository secrets are unaffected.
   merge gate passed is still the gate's own judgement (`factory gate`).
 - **The session temp folder** is shared by every session on the machine. At worst, an agent posts another session's
   temp file to its own repository.
-- **Follow-ups for the lead after this merges:**
-  - the allowlist's home in `docs/factory-yaml.md` › "Not in version 0";
-  - decision 31 in `docs/PLAN.md`;
-  - factory-init's opt-in step that installs `core/templates/agent-tokens/` (#80 needs no change to keep the default
-    off).
 
 ## What was checked
 

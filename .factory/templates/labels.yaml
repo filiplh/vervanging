@@ -5,7 +5,8 @@
 # `labels` are created in every project. The other lists are templates expanded from the overlay:
 #   per_role            __FACTORY_ROLE__           each key of factory.yaml › `roles` (none in solo mode without roles)
 #   per_hunter_area     __FACTORY_HUNTER_AREA__    each area slug in `.factory/hunters.md`; without that file, each key
-#                                                  of `roles`. `process` is a core area, always present (below), and
+#                                                  of `roles`; plus the name of each pack in `packs` that ships a
+#                                                  `hunt-area.md`. `process` is a core area, always present (below), and
 #                                                  never generated again
 #   per_preview_label   __FACTORY_PREVIEW_LABEL__  each label named by a `pr-label:<label>` deploy trigger, when it is not
 #                                                  `preview`

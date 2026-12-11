@@ -95,11 +95,11 @@ Read the GitHub mode first ([GitHub access](#leading-the-build)); every GitHub s
    clean and current: the root checkout on the default branch with `git pull --ff-only` succeeding, or the home
    worktree at `origin/<default>`. `gh auth status` passes (in mode on,
    the adapter's preflight). Read the machine settings. Check the [emergency stop](#emergency-stop). Free disk with
-   `factory gc` when it exists.
+   `factory gc` (in mode on it refuses; the user runs it in their own terminal).
 4. **Rebuild the state** from GitHub with [reference/board.md](../../../.factory/reference/board.md) › Rebuild: open issues and PRs,
    milestones, "started" comments, the latest review marker per PR, open back-off records and the latest handoff
    record. Then runtime: `link-pr` and `watch-pr` for every open PR, and the adapter's new-lead steps for back-off
-   wakes and the night wake.
+   wakes, the night wake and the record's follow-up tasks.
 5. **Reconcile children.** For each `status:in-progress` or `status:in-review` issue:
    - a final report on the PR or issue that nobody acted on: act on it now ([when a child reports](#when-a-child-reports));
      a paused report: resume it ([paused.md › Resuming](references/paused.md#resuming)), never back to `status:ready`;
@@ -158,7 +158,7 @@ fewer for a while. Never a weaker model instead.
 
 The subscriptions' weekly allowances are shared by every project on the machine and by the user's own chats, so the
 factory keeps a reserve of each (machine settings › `usage`). `factory-usage` below is
-`sh .factory/bin/factory-usage` (`factory usage` once the `factory` tool has it).
+`sh .factory/bin/factory-usage`, or `factory usage` with the same arguments.
 
 - **Before every start,** together with the [emergency stop](#emergency-stop) check, and run the same way (its own
   command, the start only after it): every runtime: `start` and every `continue` that starts work (builder, reviewer,
@@ -178,8 +178,12 @@ factory keeps a reserve of each (machine settings › `usage`). `factory-usage` 
   restarted lead can end it. When the child reports, is parked on a limit or is cancelled: `factory-usage end <id>`.
   A run you lost track of is ended when you find it in "Reconcile children". A usage-limit error goes into the ledger
   as the runtime's `back-off` says.
+- **The runtime's Claude logs.** When the runtime adapter names a Claude log folder (its `refresh-usage` section),
+  pass it as `--claude-logs <folder>` to every `factory-usage may-start` and `estimate` above and below: they then
+  read the newest weekly Claude figure from the streams the runtime keeps, before they judge, at no cost.
 - **A Claude figure that cannot tell.** Claude's weekly figure reaches the ledger only through a reader (a statusline,
-  which not every runtime runs, or Claude Code's stream), so it can be missing or stale. At session start, and
+  which not every runtime runs, Claude Code's stream, or the runtime's Claude logs), so it can be missing or stale.
+  The refresh below is the fallback when the logs hold no recent figure. At session start, and
   whenever `may-start claude` or `estimate` says "cannot tell" for Claude (no figure, or only stale ones), before you
   act on that answer, run runtime: `refresh-usage` once (its own command), then ask `may-start` (or `estimate`) again
   and act on the new answer. It decides for itself, under the ledger's lock: it does nothing when a figure is already
@@ -237,7 +241,8 @@ and the weekly maintenance lane are due and how to start them, with or without `
 
 On the completion: runtime: `result`, and check that the model it ran on is the one you asked for (a different one is
 a silent switch: tell the user). A completion whose summary says the child is waiting for a run is not its report:
-keep its slot, act on nothing, and wait for the continuation notice (runtime: `result`). Otherwise give its slot back.
+act on nothing, and handle the child as in [Idle children](#never-idle) at once (runtime: `result`). Otherwise give
+its slot back.
 The report is also on the PR or issue, which is what you act on: a report the [wake scan](#never-idle) finds there
 counts as the completion, also when no notice came.
 
@@ -340,7 +345,7 @@ Check the [emergency stop](#emergency-stop) before the gate and again right befo
 nothing merges. Merge only through the gate: `factory gate <PR>` checks rules 1 to 5 on the head and says which
 fails and why; where it cannot judge, gate by hand with
 [reference/merge-gate.md](../../../.factory/reference/merge-gate.md), which follows the merge gate rules in the factory's schema
-exactly and names those cases. In short, all of these hold:
+(factory repo, `docs/factory-yaml.md`) exactly and names those cases. In short, all of these hold:
 
 1. The PR head is up to date with the default branch, and the default branch is green.
 2. Every required check (`commands.verify` plus each `commands.checks` entry whose `when` selects a changed file and
@@ -378,7 +383,7 @@ before they start.
 
 1. Check the issue closed (a `Refs` PR leaves it open: say what is left). Remove its `status:*` labels.
 2. runtime: `unwatch-pr`; bring your home up to date (`git pull --ff-only` in the root checkout, or a home worktree
-   moved to `origin/<default>`); `factory gc` when it exists.
+   moved to `origin/<default>`); `factory gc` (in mode on, left to the user).
 3. **Release checker changed?** When the merge changed the release checker (`.factory/bin/factory-release-check`; a
    `factory-update` PR is the usual case: `git diff --name-only <merge>^ <merge> -- .factory/bin/factory-release-check`
    prints its path), run `factory markers` from the updated home before the next gate. It reads every open PR's
@@ -474,10 +479,11 @@ is merging #X, and its required run is still going". "Waiting for CI" is not a r
   `watch-run` per CI run the runtime cannot watch. Never a loop, a poll or one watcher over several runs.
 - **Idle children.** At every wake, and at least once per check interval while children run, look for a child whose
   thread is idle (its last run completed) with no report on its PR or issue, and read its last message (runtime:
-  `read-child`). A child whose last turn ended "waiting for <run>" is not idle while that run goes on: check the run,
-  and continue the child only when the run has finished and no new turn followed within a few minutes. Any other
-  idle child is continued at once. Never count an idle child as a busy slot; a child waiting on a running run is
-  one.
+  `read-child`). A child whose last turn ended "waiting for <run>" broke the long-run rule, and its run's end will
+  not wake it: at every wake, check that the run and the child are still alive (runtime: `read-child`, the late-child
+  check). When the run is gone and no newer turn of the child followed, continue the child at once, telling it to
+  run the check again in the foreground. Any other idle child is continued at once. Never count an idle child as a
+  busy slot; a "waiting" child counts as one only while its run is still alive.
 - **Wake scan,** at every wake, whatever woke you (a completion, a PR watch, a run, the user), once, never in a loop.
   A completion notice can be lost (runtime: `result`), and the PR or issue is where every final report and review
   lands, so read them, not only what woke you:
@@ -499,7 +505,7 @@ is merging #X, and its required run is still going". "Waiting for CI" is not a r
   (a job's time rounded up to whole minutes first): a 6-minute macOS check on one push spends 60 of the budget, so a
   PR whose diff selects a macOS check (`ci.runners`) gets one complete push. Standard runners in a public repo, and a
   runner of your own, spend none. A larger runner (a `-large` or `-xlarge` label) is billed in every repo, public
-  ones included, at its own rate: count its minutes at that rate divided by the Linux rate (docs/factory-yaml.md ›
+  ones included, at its own rate: count its minutes at that rate divided by the Linux rate (factory repo, docs/factory-yaml.md ›
   Runners and macOS minutes).
 
 ## Handoff and resuming
@@ -517,7 +523,8 @@ late. A timely handoff is a standing rule, so you do not ask first; you tell the
 
 How: run
 `factory-compound` on your temporary rules and calls (lead-handoff trigger; see the reference), write the handoff
-record, release your back-off wakes and night wake, runtime: `launch-lead`, tell the user in one line with the new thread's link,
+record (it lists your follow-up tasks), release your back-off wakes and night wake, delete the follow-up tasks that
+end with your session, runtime: `launch-lead`, tell the user in one line with the new thread's link,
 then become relay-only. Details, what the record holds and how the outgoing lead relays:
 [references/handoff-and-status.md](references/handoff-and-status.md).
 
@@ -533,6 +540,10 @@ relay-only and runs no session start. Otherwise run the [session start](#session
 - At session start: 3–5 lines. After each merge or batch: one short line. No long logs.
 - Every status update shows the week per provider and its reserve line, one line each, as `factory-usage estimate`
   prints them ([usage reserve](#usage-reserve)).
+- A promise of later work ("in the morning", "after CI") is backed by a wake the runtime delivers, made when you
+  promise it: a watched PR, a child's completion, or a follow-up task bound to your thread (runtime: `follow-up`).
+  With none of those, say plainly that it happens when the user next writes. A follow-up task is listed in the
+  handoff record and deleted when it ends.
 - The status is current at all times, with "Waiting on you" at the top; upstream drafts from `factory-compound` that
   wait for gate H9 are one line there, asked about once per status update, never one question per lesson. Each update is a **new comment** on the status issue, never a
   rewrite of the body: `factory status` builds, validates and posts it, and where it cannot run you build it in a

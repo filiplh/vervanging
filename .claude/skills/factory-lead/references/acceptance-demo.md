@@ -33,7 +33,7 @@ fixes for failed flows).
 
 A flow is in the acceptance contract's format (`core/templates/ticket.md` in the factory repo › The acceptance
 contract): a name, a surface (`ui`, `http`, `command`) and steps written as given, when, then, with made-up sample
-data (`docs/factory-yaml.md` › `demo` in the factory repo has the keys; `factory doctor` checks them).
+data (factory repo, `docs/factory-yaml.md` › `demo`, has the keys; `factory doctor` checks them).
 Never invent a flow the overlay and the contracts do not give.
 
 ## 3. Record, one take each

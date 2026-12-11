@@ -19,5 +19,5 @@ set -u
 unset CDPATH
 here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || { echo "factory-headless: cannot find its own folder" >&2; exit 1; }
 command -v python3 > /dev/null 2>&1 || { echo "factory-headless: needs python3 (standard library only); install Python 3" >&2; exit 1; }
-[ -f "$here/factory-headless.py" ] || { echo "factory-headless: factory-headless.py is missing next to it; restore the core files with factory-update" >&2; exit 1; }
+[ -f "$here/factory-headless.py" ] || { echo "factory-headless: factory-headless.py is missing next to it; restore the core files with factory update" >&2; exit 1; }
 exec python3 -I -B "$here/factory-headless.py" "$@"

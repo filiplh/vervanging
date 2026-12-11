@@ -85,9 +85,9 @@ A key missing from `factory.yaml` takes its core default.
    - for a required `heavy` check: only the test files the PR adds or edits, if the runner takes file arguments; the
      full check is the gate's job. That partial run takes the machine's heavy slot, or it runs beside a gate's full
      run and timing-sensitive tests fail for no reason: with the factory tool, run it as
-     `factory lock heavy -- <command>`. The wait for the slot counts toward your shell call's time limit, so start it
-     as a background command (the long-run rule at the end of your brief), never in the foreground; when the slot may
-     be busy, the runtime's `heavy-gate` recipe queues first and runs second;
+     `factory lock heavy -- <command>`. The wait for the slot counts toward your shell call's time limit, and the
+     long-run rule in step 5 holds here too: run it in the foreground within one call. When the slot is busy or the
+     run would not fit in one call, don't run it: leave it to the gate and say so under "Could not check";
    - any test the checklist or the issue names for this kind of change (for example the tests that guard a shared
      surface).
    If a check cannot run (tooling, environment), say so with the output; never report it as passed.
@@ -102,11 +102,11 @@ A key missing from `factory.yaml` takes its core default.
    `commands.serve`, say under "Could not check" what that left unchecked.
 5. **Post** the comment in the format below, then give the same verdict as your final message, with the comment URL.
    Post only after every command you started has finished: "Checks run" names each command the verdict depends on
-   with its finished result, and a run still going is no result, so nothing is posted yet. Run one in the foreground
-   when it fits in one call; a longer run starts in the background the way your brief says (the runtime adapter's
-   `send-report` block: the shell tool's own background option, never detached; a `&` inside a background call is
-   detached too, because that call ends at once and its end says nothing about the run). You may then end your turn
-   with one line naming the run you wait for, because its end wakes you; on waking, read the result, then post.
+   with its finished result, and a run still going is no result, so nothing is posted yet. **The long-run rule:** run
+   every check in the foreground, split a check longer than one call over several foreground calls, and never end
+   your turn while a run of yours is going: nothing promises that its end wakes you, and the runtime may stop it once
+   your turn ends. Never start a run detached (`&`, nohup, setsid, a subshell). How, on your runtime, is in your brief
+   (the runtime adapter's `send-report` block).
    Stop only a run you started: by your shell tool's own stop for its task id, or the PID you recorded when you
    started it; never `pkill`, `killall` or `kill` by name or pattern, since other projects on the machine run the
    same commands.
@@ -203,6 +203,19 @@ need it: skip it and follow this file as written.
   | same | `docs/a..b.md` | accepted | refused by a `..` substring test |
 
   A regex that only finds candidates for a parser or a person to confirm is fine; one that decides is not.
+- **A guard is judged against its stated purpose.** A guard, lint or source-scanning check (the kind in the rule
+  above included) exists to stop a named mistake. A miss is a **P1** or **P2** only when you can write the concrete,
+  plausible mistake it lets through: a refactor, or a new line that someone on the project could realistically write.
+  A spelling that only a deliberate attempt to hide the mistake would produce (building the name from pieces,
+  encoding it, aliasing it through three layers) is at most a **P3**, because nobody writes it by accident, and
+  closing it makes the check heavier without making the code safer. The exception: a check that is itself a security
+  boundary against an adversary (it keeps untrusted input, an outside contributor or injected content away from
+  something it must not reach) is judged against that adversary, and an evasion there keeps the severity of the
+  hole. How it fits with the rule above: this rule decides whether a miss is a finding and how likely the miss is;
+  the "**P1** when the check guards credentials, a release or a human gate" rule raises the level of a plausible miss
+  and does not turn a contrived one into a P1. When the same check keeps missing new spellings of one mistake, ask
+  for a fail-closed allowlist (it accepts only the forms it lists and refuses the rest), not a bigger hand-written
+  parser or one more pattern; a real parser for the format, as in the structured-input rule above, also fits.
 - **Stored state read back.** Rows, records or files the application wrote earlier and reads back (on a restart, a
   resume, a migration, or to answer a request) are untrusted input, whatever the writer meant to store: a database
   with dynamic column types (SQLite keeps any storage class in any column), a hand-edited or half-written file and a

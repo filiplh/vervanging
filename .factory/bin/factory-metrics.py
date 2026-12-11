@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """factory metrics: what merged work cost, per tier, from GitHub and the machine's usage ledger.
 
-    factory metrics [--days N] [--repo OWNER/NAME] [--project NAME] [--post]
+    factory metrics [--days N] [--until DAY] [--repo OWNER/NAME] [--project NAME] [--post | --json [--windows W]]
 
 It prints one short Markdown table, readable on a phone, for one project over the last N UTC days (default 30, today
-included; 1 to 365):
+included; 1 to 365), or over the N UTC days that end with DAY (--until YYYY-MM-DD, a UTC day up to today; the window
+then ends at the end of that day, or at the clock when DAY is today):
 
   - one row per tier and a totals row, from the pull requests merged in the window that close an issue of the
     project: merged issues (the tier is the issue's tier:* label now, so an escalated issue counts on its last tier),
@@ -15,11 +16,14 @@ included; 1 to 365):
     its rounds and findings once, on the highest of them; each distinct issue counts once, on its own tier, even when
     several merged pull requests close it (a reopened issue);
   - per merged issue: fix rounds and first-review findings;
-  - usage, from the machine's ledger (factory-usage's own reader and weights, read under its shared lock; never
-    written): the runs of this project that started in the window, their weighted hours and the hours per merged
+  - usage, from the machine's ledger (factory-usage's own open_at, read_fd, parse and weights, read by descriptor
+    under its shared lock; nothing is created or written): the runs of this project that started in the window, their weighted hours and the hours per merged
     issue, and the usage-limit hits per provider on this machine (every project: a limit is the provider's, not a
     project's). The ledger names a project by the name its starter gave: factory.yaml's project.name and the name
-    part of project.repo both count, or --project NAME;
+    part of project.repo both count, or --project NAME. With --until or --windows, a window whose first UTC day comes
+    before the ledger's first record (the day this machine started recording) cannot be told: the usage line says
+    cannot tell and why, never 0. After that first record a day with no run is a real 0: every run is recorded in the
+    one append-only ledger. A run without --until or --windows counts as it always did;
   - the model fit lines again per work kind, the numbers the lead's tier-table proposals rest on;
   - "Compound due": every issue merged in the window that has a factory-compound trigger but no compound record
     (`<!-- factory:compound incident=#N ... -->`, factory-compound › Record and report) in a comment on the issue or
@@ -37,7 +41,8 @@ Fail closed: a GitHub read that cannot finish (an error, an answer of an unexpec
 request without a readable closingIssuesReferences list or entry, a single UTC day with 1000 or more merged pull
 requests, which cannot be read whole) prints the table with
 "cannot tell" in place of every GitHub number and the reason, and exits 1; a number is never guessed or counted from
-part of the data. A ledger that cannot be read (a torn or unknown line, an unsafe path, machine.yaml not valid) puts
+part of the data. A ledger that cannot be read (a torn or unknown line, an unsafe path, machine.yaml not valid, its
+lock file missing, the ledger or its lock removed while it is read) puts
 "cannot tell" and the reason on the usage line only. No ledger on this machine says so. A pull request without a
 readable first review record, and a line that looks like a model fit line but is not in the policy's form, are
 counted and named on their own line, never guessed.
@@ -48,6 +53,34 @@ access follows the agent-token mode as every factory command does (reference/git
 when it is off, the broker's verbs when it is on, nothing when it is staged or unknown. --repo names the repository
 when there is no factory.yaml, with the mode off only (the broker always uses the repository it registered).
 
+--json prints the same numbers as one JSON document instead of the table, for a program that reads them (the factory
+dashboard's detail view); it never posts, so it does not go with --post. The document (schema 1), every string redacted
+as the table is:
+
+  {"schema": 1, "project": <the ledger name the table's title shows>, "repo": "OWNER/NAME", "days": N,
+   "since": "YYYY-MM-DD" (the window's first UTC day), "until": "YYYY-MM-DDTHH:MM:SSZ" (the clock the window ends at),
+   "github": {"error": null, or why no GitHub number can be told (then every other github value is null),
+              "tiers": [{"tier", "issues", "fix_rounds", "findings", "fit": {"right", "too weak", "more than needed"}}]
+                       (the table's rows, in its order), "total": {the totals row, without "tier"},
+              "per_issue": {"fix_rounds", "findings"} (one decimal, as the table prints them; null with no merged
+                           issue), "no_review_record": [PR numbers], "compound_due": [{"issue", "triggers": [...]}],
+              "fit_by_kind": [{"kind", "fit": {...}}], "fit_unparsed": [{"pr", "lines"}]},
+   "usage": {"state": "read", "none" (no ledger) or "error", "error": why, or null, "runs", "weighted_hours" (one
+             decimal), "hours_per_issue" (one decimal, null with no merged issue or when GitHub cannot tell),
+             "limits": {provider: hits}; every number null unless the state is "read"}}
+
+It exits as the table does: 1, with the document still printed, when a GitHub read could not finish.
+
+--windows W (with --json only; 1 to 12) adds "windows": the documents of W windows of N days one after the other,
+oldest first, the last one ending where the window above ends. Each is exactly the document `factory metrics --days N
+--until <its last day> --json` prints (the last one: the same command as this one without --windows), and the
+document's own fields are the last window's. With --until or --windows each document's usage also holds "coverage",
+when the ledger has records: "none" (the window ends before the ledger's first record: no history at all), "partial"
+(it starts before that record) or "full"; a window that is not "full" says cannot tell on its usage line. The merged
+pull requests are read once for all of them and each pull
+request's and issue's comments once; a GitHub read that cannot finish makes every window cannot tell. A window other
+than the last needs each pull request's merge day: mergedAt, or the merge commit's day when mergedAt is not given.
+
 Exit codes: 0 printed (and posted with --post); 1 a read could not finish, or factory.yaml, the mode or the post
 failed; 3 refused (paused, the stop cannot be read, no single status issue); 64 bad usage; 70 internal error.
 
@@ -57,7 +90,9 @@ to it; the clock is the system's, or FACTORY_USAGE_NOW (UTC, YYYY-MM-DDTHH:MM:SS
 """
 
 import datetime
+import fcntl
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -67,8 +102,11 @@ warnings.simplefilter("ignore")
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
 
-USAGE = "factory metrics [--days N] [--repo OWNER/NAME] [--project NAME] [--post]"
+USAGE = "factory metrics [--days N] [--until DAY] [--repo OWNER/NAME] [--project NAME] [--post | --json [--windows W]]"
+SCHEMA = 1
 DAYS_DEFAULT, DAYS_MAX = 30, 365
+WINDOWS_MAX = 12
+DAY_FORM = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 TIER_ORDER = ("deep", "standard", "light")
 CANNOT = "cannot tell"
 ADAPTATION = re.compile(r"^### Fix round [1-9][0-9]* \(adaptation:", re.MULTILINE)
@@ -95,7 +133,8 @@ PROGRESS = fac.PROGRESS   # factory-progress.py's lines on stderr, the same obje
 # --- arguments ------------------------------------------------------------------------------------------------------
 
 def parse_args(args):
-    opts = {"days": DAYS_DEFAULT, "repo": None, "project": None, "post": False}
+    opts = {"days": DAYS_DEFAULT, "repo": None, "project": None, "post": False, "json": False, "until": None,
+            "windows": None}
     i = 0
     while i < len(args):
         a = args[i]
@@ -104,7 +143,9 @@ def parse_args(args):
             raise Stop("", 0)
         if a == "--post":
             opts["post"] = True
-        elif a in ("--days", "--repo", "--project"):
+        elif a == "--json":
+            opts["json"] = True
+        elif a in ("--days", "--repo", "--project", "--until", "--windows"):
             if i + 1 >= len(args):
                 raise Stop("%s needs a value; usage: %s" % (a, USAGE), 64)
             i += 1
@@ -113,6 +154,17 @@ def parse_args(args):
                 if not re.fullmatch(r"[1-9][0-9]{0,2}", v) or int(v) > DAYS_MAX:
                     raise Stop("--days is a whole number from 1 to %d" % DAYS_MAX, 64)
                 opts["days"] = int(v)
+            elif a == "--until":
+                try:
+                    opts["until"] = datetime.date.fromisoformat(v) if DAY_FORM.fullmatch(v) else None
+                except ValueError:
+                    opts["until"] = None
+                if opts["until"] is None:
+                    raise Stop("--until is a UTC day, YYYY-MM-DD", 64)
+            elif a == "--windows":
+                if not re.fullmatch(r"[1-9][0-9]?", v) or int(v) > WINDOWS_MAX:
+                    raise Stop("--windows is a whole number from 1 to %d" % WINDOWS_MAX, 64)
+                opts["windows"] = int(v)
             elif a == "--repo":
                 if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", v):
                     raise Stop("--repo is OWNER/NAME", 64)
@@ -124,6 +176,10 @@ def parse_args(args):
         else:
             raise Stop("unknown argument (not shown); usage: %s" % USAGE, 64)
         i += 1
+    if opts["post"] and opts["json"]:
+        raise Stop("--json prints the numbers and never posts; it does not go with --post; usage: %s" % USAGE, 64)
+    if opts["windows"] is not None and not opts["json"]:
+        raise Stop("--windows goes with --json only; usage: %s" % USAGE, 64)
     return opts
 
 
@@ -254,13 +310,51 @@ def closes_here(p, repo):
     return out
 
 
-def github_numbers(github, since):
-    """Every GitHub number of the table, or raise GitHubError/Stop: nothing is returned from part of the data. Each
-    distinct issue counts once, on its tier, however many merged pull requests close it; rounds and findings count per
-    pull request."""
+class ReadOnce:
+    """The run's GitHub reads, each issue with its comments and each pull request's comments read once, however many
+    windows count them; everything else goes to the reader itself."""
+
+    def __init__(self, github):
+        self._github, self._issues, self._comments, self._days = github, {}, {}, {}
+
+    def __getattr__(self, name):
+        return getattr(self._github, name)
+
+    def issue(self, n, comments=False):
+        key = (n, comments)
+        if key not in self._issues:
+            self._issues[key] = self._github.issue(n, comments=comments)
+        return self._issues[key]
+
+    def pr_comments(self, p):
+        if p not in self._comments:
+            self._comments[p] = self._github.pr_comments(p)
+        return self._comments[p]
+
+    def merge_day(self, p):
+        """The UTC day (date) a merged pull request merged: its mergedAt, else its merge commit's day; GitHubError
+        when neither can be read (as `factory status` reads it)."""
+        n = p["number"]
+        if n not in self._days:
+            day = p.get("mergedAt")[:10] if isinstance(p.get("mergedAt"), str) else ""
+            if not DAY_FORM.fullmatch(day):
+                mc = p.get("mergeCommit") if isinstance(p.get("mergeCommit"), dict) else {}
+                sha = mc.get("oid")
+                if not isinstance(sha, str) or not fac.SHA.fullmatch(sha):
+                    raise GitHubError("merged PR #%d has neither a merge date nor a readable merge commit" % n)
+                day = self._github.commit_day(sha)
+            try:
+                self._days[n] = datetime.date.fromisoformat(day)
+            except ValueError:
+                raise GitHubError("merged PR #%d: its merge day cannot be read" % n)
+        return self._days[n]
+
+
+def github_numbers(github, merged):
+    """Every GitHub number of the table for the pull requests `merged` (the window's, read whole), or raise
+    GitHubError/Stop: nothing is returned from part of the data. Each distinct issue counts once, on its tier, however
+    many merged pull requests close it; rounds and findings count per pull request."""
     repo = github.project.repo()
-    PROGRESS.step("reading the pull requests merged since %s" % since)
-    merged = github.merged_since(since)   # the window read whole, as `factory status` reads it; a part is refused
     rows, kinds, no_record, unparsed, tier_by_issue = {}, {}, [], [], {}
     triggers, done = {}, set()   # issue -> the compound triggers seen; issues with a compound record
 
@@ -312,22 +406,100 @@ def github_numbers(github, since):
 
 # --- the ledger -----------------------------------------------------------------------------------------------------
 
-def ledger_numbers(names, start, end):
-    """(runs, weighted hours, {provider: limit hits}) of the window from the ledger, None when there is no ledger, or
-    a string: why it cannot tell. Read with factory-usage's own Store, parse, settings and weight, never written."""
-    home = os.environ.get("HOME") or ""
-    if not home or not os.path.lexists(os.path.join(home, ".factory", "usage", usage_mod.LEDGER)):
-        return None
+class _Machine:
+    """What factory-usage's settings() reads from its Store: machine_text(), through Store's own method, with only the
+    already opened ~/.factory descriptor set. Store is never entered: entering it creates a missing folder or lock."""
+
+    def __init__(self, factory_fd):
+        self._store = usage_mod.Store(False)
+        self._store.factory = factory_fd
+
+    def machine_text(self):
+        return self._store.machine_text()
+
+
+def read_ledger():
+    """(settings, records, problems) of the ledger, read only, or a string: why it cannot tell. HOME, ~/.factory,
+    ~/.factory/usage, the lock and the ledger are opened one below the other by descriptor with factory-usage's
+    open_at, creation off (no link followed, nothing made, the files read-only); the shared lock is taken on the
+    lock's descriptor and held while machine.yaml and the ledger are read. A part that is missing by then (removed
+    after the first look) is cannot tell, never an empty ledger and never a lock made in its place."""
+    fds = []
+
+    def keep(fd, missing):
+        if fd is None:
+            raise usage_mod.Fail(missing)
+        fds.append(fd)
+        return fd
+    gone = "the usage ledger was removed while it was read; run factory metrics again"
     try:
-        with usage_mod.Store(False) as st:
-            settings = usage_mod.settings(st, os.path.join(HERE, "..", "defaults.yaml"))
-            records, problems = usage_mod.parse(st.ledger())
+        try:
+            home = keep(usage_mod.paths_mod.open_home("the ledger (~/.factory/usage/)"), "HOME cannot be opened")
+        except usage_mod.paths_mod.Unsafe as e:
+            raise usage_mod.Fail(str(e))
+        factory = keep(usage_mod.open_at(home, ".factory", "~/.factory", True, False), gone)
+        usage = keep(usage_mod.open_at(factory, "usage", "~/.factory/usage", True, False), gone)
+        lock = keep(usage_mod.open_at(usage, usage_mod.LOCK, "~/.factory/usage/" + usage_mod.LOCK, False, False),
+                    "the usage ledger has no lock file; factory-usage makes one on its next run")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+        except OSError as e:
+            raise usage_mod.Fail("cannot lock the ledger (%s)" % e.__class__.__name__)
+        settings = usage_mod.settings(_Machine(factory), os.path.join(HERE, "..", "defaults.yaml"))
+        where = "~/.factory/usage/" + usage_mod.LEDGER
+        ledger = keep(usage_mod.open_at(usage, usage_mod.LEDGER, where, False, False), gone)
+        records, problems = usage_mod.parse(usage_mod.read_fd(ledger, where))
     except usage_mod.Fail as e:
         return str(e)
     except OSError as e:
         return "the ledger cannot be read (%s)" % e.__class__.__name__
-    if problems:
-        return "the ledger has unreadable lines (%s); factory-usage --help says how to fix them" % problems[0]
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)    # closing the lock's descriptor releases the shared lock
+    return settings, records, problems
+
+
+def load_ledger():
+    """read_ledger()'s answer, None when there is no ledger, or a string: why it cannot tell."""
+    home = os.environ.get("HOME") or ""
+    if not home or not os.path.lexists(os.path.join(home, ".factory", "usage", usage_mod.LEDGER)):
+        return None
+    got = read_ledger()
+    if isinstance(got, str):
+        return got
+    if got[2]:
+        return "the ledger has unreadable lines (%s); factory-usage --help says how to fix them" % got[2][0]
+    return got
+
+
+def coverage_of(got, start, end):
+    """How much of the window the ledger saw: "none" (it ends before the ledger's first record), "partial" (it starts
+    before it), "full", or None when there is no readable ledger record to tell from."""
+    if got is None or isinstance(got, str):
+        return None
+    records = got[1]
+    if not records:
+        return "none"
+    first = min(r["at"] for r in records).date()
+    return "none" if end.date() < first else "partial" if start.date() < first else "full"
+
+
+def ledger_numbers(names, start, end, got=None, coverage=False):
+    """(runs, weighted hours, {provider: limit hits}) of the window from the ledger, None when there is no ledger, or
+    a string: why it cannot tell. Read with read_ledger() (never written) and factory-usage's parse, settings and
+    weight; `got` is load_ledger()'s answer when the caller read it already. With `coverage` (--until, --windows), a
+    window whose first UTC day comes before the ledger's first record cannot be told: the ledger was not recording yet,
+    so its runs are unknown, never 0. Without it the window counts as it always did."""
+    if got is None:
+        got = load_ledger()
+    if got is None or isinstance(got, str):
+        return got
+    settings, records, _problems = got
+    if coverage and not records:
+        return "the usage ledger holds no record yet"
+    if coverage and coverage_of(got, start, end) != "full":
+        first = min(r["at"] for r in records).date()
+        return "the usage ledger starts on %s, after this window's first day %s" % (first, start.strftime("%Y-%m-%d"))
     runs, hours, limits = 0, 0.0, {}
     cap = datetime.timedelta(hours=usage_mod.OPEN_RUN_HOURS)
     for r in records:
@@ -354,8 +526,28 @@ def per(n, d):
     return "%.1f" % (n / d) if d else "-"
 
 
-def table(title, days, gh, gh_error, ledger, ledger_name):
-    out = ["## Metrics: %s, last %d day%s" % (title, days, "" if days == 1 else "s"), ""]
+def empty_row():
+    return {"issues": 0, "rounds": 0, "findings": 0, "fit": dict.fromkeys(fac.FIT_VERDICTS, 0)}
+
+
+def tier_rows(gh):
+    """([(tier, row)] in the table's order (every tier with a count, and deep, standard and light always), the totals
+    row)."""
+    rows = gh["rows"]
+    out, total = [], empty_row()
+    for t in sorted(set(rows) | set(TIER_ORDER), key=lambda t: (rank(t), t)):
+        r = rows.get(t) or empty_row()
+        out.append((t, r))
+        for k in ("issues", "rounds", "findings"):
+            total[k] += r[k]
+        for v in fac.FIT_VERDICTS:
+            total["fit"][v] += r["fit"][v]
+    return out, total
+
+
+def table(title, days, gh, gh_error, ledger, ledger_name, until=None):
+    out = ["## Metrics: %s, %s %d day%s%s" % (title, "last" if until is None else "the", days, "" if days == 1 else "s",
+                                              "" if until is None else " to %s" % until), ""]
     out += ["| Tier | Issues | Fix rounds | P0-P2 | Fit r/w/m |", "| --- | ---: | ---: | ---: | :---: |"]
     total = None
     if gh is None:
@@ -363,15 +555,9 @@ def table(title, days, gh, gh_error, ledger, ledger_name):
         out += ["", "GitHub: %s (%s); no GitHub number is shown." % (CANNOT, fac.one_line(gh_error))]
         out.append("Compound due: %s (%s)." % (CANNOT, fac.one_line(gh_error)))
     else:
-        rows = gh["rows"]
-        total = {"issues": 0, "rounds": 0, "findings": 0, "fit": dict.fromkeys(fac.FIT_VERDICTS, 0)}
-        for t in sorted(set(rows) | set(TIER_ORDER), key=lambda t: (rank(t), t)):
-            r = rows.get(t) or {"issues": 0, "rounds": 0, "findings": 0, "fit": dict.fromkeys(fac.FIT_VERDICTS, 0)}
+        tiers, total = tier_rows(gh)
+        for t, r in tiers:
             out.append("| %s | %d | %d | %d | %s |" % (t, r["issues"], r["rounds"], r["findings"], fit_cell(r["fit"])))
-            for k in ("issues", "rounds", "findings"):
-                total[k] += r[k]
-            for v in fac.FIT_VERDICTS:
-                total["fit"][v] += r["fit"][v]
         out.append("| **total** | %d | %d | %d | %s |" % (total["issues"], total["rounds"], total["findings"],
                                                           fit_cell(total["fit"])))
         out += ["", "Per merged issue: %s fix rounds, %s P0-P2 findings in the first review."
@@ -403,6 +589,59 @@ def table(title, days, gh, gh_error, ledger, ledger_name):
     return "\n".join(out) + "\n"
 
 
+def per_number(n, d):
+    """per() as a number: the same one decimal the table prints, or None where it prints "-"."""
+    return float(per(n, d)) if d else None
+
+
+def redacted(value):
+    """A JSON value with every string passed through the same cleaning and redaction as the table's lines."""
+    if isinstance(value, str):
+        return fac.redact(fac.one_line(value))
+    if isinstance(value, list):
+        return [redacted(v) for v in value]
+    if isinstance(value, dict):
+        return {redacted(k): redacted(v) for k, v in value.items()}
+    return value
+
+
+def json_doc(title, repo, days, start, end, gh, gh_error, ledger, coverage=None):
+    """The --json document (schema in the module's text): the numbers table() prints, from the same reads."""
+    def row(r):
+        return {"issues": r["issues"], "fix_rounds": r["rounds"], "findings": r["findings"], "fit": dict(r["fit"])}
+
+    github = {"error": None, "tiers": None, "total": None, "per_issue": None, "no_review_record": None,
+              "compound_due": None, "fit_by_kind": None, "fit_unparsed": None}
+    total = None
+    if gh is None:
+        github["error"] = gh_error or CANNOT
+    else:
+        tiers, total = tier_rows(gh)
+        github.update(
+            tiers=[dict(row(r), tier=t) for t, r in tiers], total=row(total),
+            per_issue={"fix_rounds": per_number(total["rounds"], total["issues"]),
+                       "findings": per_number(total["findings"], total["issues"])},
+            no_review_record=list(gh["no_record"]),
+            compound_due=[{"issue": n, "triggers": list(t)} for n, t in gh["due"]],
+            fit_by_kind=[{"kind": k, "fit": dict(c)} for k, c in sorted(gh["kinds"].items())],
+            fit_unparsed=[{"pr": p, "lines": b} for p, b in gh["unparsed"]])
+    usage = {"state": "read", "error": None, "runs": None, "weighted_hours": None, "hours_per_issue": None,
+             "limits": None}
+    if ledger is None:
+        usage["state"] = "none"
+    elif isinstance(ledger, str):
+        usage.update(state="error", error=ledger)
+    else:
+        runs, hours, limits = ledger
+        usage.update(runs=runs, weighted_hours=float("%.1f" % hours), limits=dict(limits),
+                     hours_per_issue=per_number(hours, total["issues"]) if total else None)
+    if coverage is not None:
+        usage["coverage"] = coverage
+    return redacted({"schema": SCHEMA, "project": title, "repo": repo, "days": days,
+                     "since": start.strftime("%Y-%m-%d"), "until": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     "github": github, "usage": usage})
+
+
 # --- the command ----------------------------------------------------------------------------------------------------
 
 def cmd_metrics(args):
@@ -416,19 +655,59 @@ def cmd_metrics(args):
     ledger_name = opts["project"] or project.name() or repo.split("/")[1]
 
     try:
-        end = usage_mod.now()
+        clock = usage_mod.now()
     except usage_mod.Fail as e:
         raise Stop(str(e), 64)
-    start = (end - datetime.timedelta(days=opts["days"] - 1)).replace(hour=0, minute=0, second=0)
+    until = opts["until"]
+    if until is not None and until > clock.date():
+        raise Stop("--until is a UTC day up to today (%s)" % clock.strftime("%Y-%m-%d"), 64)
+    days, count = opts["days"], opts["windows"] or 1
+    last_day = until or clock.date()
+    # The windows, oldest first: (start, end, whether it ends at the clock). Each is what --until <its last day> gives.
+    windows = []
+    for k in range(count - 1, -1, -1):
+        day = last_day - datetime.timedelta(days=days * k)
+        at_clock = day == clock.date()
+        end = clock if at_clock else datetime.datetime(day.year, day.month, day.day, 23, 59, 59,
+                                                       tzinfo=datetime.timezone.utc)
+        windows.append(((end - datetime.timedelta(days=days - 1)).replace(hour=0, minute=0, second=0), end, at_clock))
+    start, end = windows[-1][0], windows[-1][1]
 
-    gh, gh_error = None, None
+    ghs, gh_error = [None] * count, None
+    reader = ReadOnce(github)
     try:
-        gh = github_numbers(github, start.strftime("%Y-%m-%d"))
+        since = windows[0][0].strftime("%Y-%m-%d")
+        PROGRESS.step("reading the pull requests merged since %s" % since)
+        merged = reader.merged_since(since)   # the windows read whole, as `factory status` reads it; a part is refused
+        for i, (w_start, w_end, at_clock) in enumerate(windows):
+            if count == 1 and at_clock:
+                part = merged   # one window to the clock: every pull request the search gave, as it always was
+            else:
+                part = [p for p in merged if w_start.date() <= reader.merge_day(p)
+                        and (at_clock or reader.merge_day(p) <= w_end.date())]
+            ghs[i] = github_numbers(reader, part)
     except (GitHubError, Stop) as e:
         gh_error = getattr(e, "message", None) or str(e)
+        ghs = [None] * count
     PROGRESS.step("reading the usage ledger")
-    ledger = ledger_numbers(names, start, end)
-    text = fac.redact(table(ledger_name, opts["days"], gh, gh_error, ledger, ledger_name))
+    got = load_ledger()
+    windowed = until is not None or opts["windows"] is not None   # the coverage rule is the window interface's only
+    ledgers = [ledger_numbers(names, w_start, w_end, got, windowed) if got is not None else None
+               for w_start, w_end, _ in windows]
+    covers = [coverage_of(got, w_start, w_end) if windowed else None for w_start, w_end, _ in windows]
+    gh, ledger = ghs[-1], ledgers[-1]
+    if opts["json"]:
+        doc = json_doc(ledger_name, repo, days, start, end, gh, gh_error, ledger, covers[-1])
+        if opts["windows"] is not None:
+            doc["windows"] = [json_doc(ledger_name, repo, days, w[0], w[1], ghs[i], gh_error, ledgers[i], covers[i])
+                              for i, w in enumerate(windows)]
+        sys.stdout.write(json.dumps(doc, sort_keys=True, ensure_ascii=True) + "\n")   # out: strings redacted above
+        if isinstance(ledger, str):
+            note("factory metrics: the usage line cannot tell: %s" % ledger)
+        if gh is None:
+            raise Stop("a GitHub read could not finish (%s); the document says so in github.error" % gh_error, 1)
+        return 0
+    text = fac.redact(table(ledger_name, days, gh, gh_error, ledger, ledger_name, until))
     for ln in text.rstrip("\n").split("\n"):
         say(ln)
     if isinstance(ledger, str):

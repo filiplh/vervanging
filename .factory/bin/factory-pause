@@ -2,6 +2,7 @@
 # factory-pause: show, set or clear the emergency stop, the factory:paused label on the status issue.
 #
 #   factory-pause [status]     show it. Exit 0: not paused. Exit 3: paused. Exit 1: could not tell.
+#                              Exit 64 (any command): bad usage.
 #   factory-pause on           set the label (the person stops the factory)
 #   factory-pause off          clear the label (the person resumes it)
 #
@@ -64,18 +65,18 @@ cmd=status repo='' quiet='' from=''
 while [ $# -gt 0 ]; do
   case $1 in
     status|on|off) cmd=$1 ;;
-    -R|--repo) [ $# -ge 2 ] || { echo "factory-pause: $1 needs OWNER/NAME" >&2; exit 2; }; repo=$2; shift ;;
+    -R|--repo) [ $# -ge 2 ] || { echo "factory-pause: $1 needs OWNER/NAME" >&2; exit 64; }; repo=$2; shift ;;
     --repo=*) repo=${1#--repo=} ;;
-    --from) [ $# -ge 2 ] || { echo "factory-pause: $1 needs FILE" >&2; exit 2; }; from=$2; shift ;;
+    --from) [ $# -ge 2 ] || { echo "factory-pause: $1 needs FILE" >&2; exit 64; }; from=$2; shift ;;
     --from=*) from=${1#--from=} ;;
     -q|--quiet) quiet=1 ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "factory-pause: unknown argument: $1 (see --help)" >&2; exit 2 ;;
+    *) echo "factory-pause: unknown argument: $1 (see --help)" >&2; exit 64 ;;
   esac
   shift
 done
 if [ -n "$from" ] && [ "$cmd" != status ]; then
-  echo "factory-pause: --from goes only with status" >&2; exit 2
+  echo "factory-pause: --from goes only with status" >&2; exit 64
 fi
 
 # --- the mode ------------------------------------------------------------------------------------------------------

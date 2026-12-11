@@ -1,17 +1,8 @@
 #!/usr/bin/env python3
 """The factory tool's own subcommands, run by `factory <sub>` (core/bin/factory, next to this file).
 
-    python3 -I -B factory.py help
-    python3 -I -B factory.py ready [--json]
-    python3 -I -B factory.py unblock [--apply] [--json]
-    python3 -I -B factory.py claim <N>
-    python3 -I -B factory.py verify [<P>] [--why <reason>]
-    python3 -I -B factory.py verify --no-heavy
-    python3 -I -B factory.py lock heavy -- <command> [<argument>...]
-    python3 -I -B factory.py lock heavy --wait-only [--hold <minutes>]
-    python3 -I -B factory.py gate <P> [--record]
-    python3 -I -B factory.py status [--dry-run] [--note "<section>: <text>"]...
-    python3 -I -B factory.py deploy <target> <env> [--rollback [<version>] | --status]
+    python3 -I -B factory.py <subcommand> [arguments]
+    python3 -I -B factory.py help        every subcommand with its usage line (the COMMANDS table below)
 
 What each subcommand does is the board's rules, written once in reference/board.md (labels, Unblock, Claim, Pause)
 and in the factory-lead skill › Picking work (the order), and the merge gate's, in reference/merge-gate.md (rule 2:
@@ -25,7 +16,10 @@ is not open, or that moved or changed before gate's post; a deploy this tool doe
 64 bad usage; 70 internal error. `deploy` exits 1 when a run it started did not end in success, or cannot be told.
 `lock heavy` exits with its command's exit code (128 + the signal when a signal ended it; 126 or 127 when it could
 not start), or with one of the codes above when it never ran the command. `lock heavy --wait-only` exits 0 once its
-ticket is held for a later run (or was claimed while it waited), 128 + the signal when one stopped it while it waited.
+ticket is held for a later run (or was claimed while it waited), 3 when it gave its ticket back because an older ticket
+of the same folder holds a slot, 1 when the holder ended before it took the ticket or did not take it within
+10 seconds (the reservation is lost; queue again), 128 + the signal when one stopped it while it waited.
+`lock heavy --give-back` exits 0 when the ticket was given back, 3 when its claim is refused.
 
 How the pieces fit, for the parts that add subcommands (verify, lock, gate, status):
   - COMMANDS is the one table of subcommands: name -> (function, usage, summary). Add a function `cmd_<name>(args)`
@@ -721,18 +715,23 @@ def _private_temp():
 # --- the emergency stop ---------------------------------------------------------------------------------------------
 
 def require_not_paused(project, github, env=None):
-    """factory-pause status, next to this file: exit 0 goes on; 3 (paused) and anything else (cannot tell) refuse.
+    """factory-pause status, next to this file: exit 0 goes on; 3 (paused) refuses. Anything else (cannot tell) is
+    tried once more, as the hook does, and refuses when the second read cannot tell either.
     `env`: the environment it runs in (None: this process's)."""
     tool = os.path.join(HERE, "factory-pause")
     if not os.path.isfile(tool):
         raise Stop("factory-pause is missing next to factory; cannot tell whether the factory is paused, so nothing "
                    "changed (restore the core files with factory update)", 3)
     argv = ["sh", tool, "status", "-q"] + (["-R", github.repo] if github.mode == "off" else [])
-    try:
-        rc = subprocess.run(argv, cwd=project.root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=GH_TIMEOUT).returncode
-    except (OSError, subprocess.SubprocessError):
-        rc = 1
+    rc = 1
+    for _ in range(2):
+        try:
+            rc = subprocess.run(argv, cwd=project.root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=GH_TIMEOUT).returncode
+        except (OSError, subprocess.SubprocessError):
+            rc = 1
+        if rc in (0, 3):
+            break
     if rc == 3:
         raise Stop("the factory is paused (factory:paused on the status issue); nothing changed", 3)
     if rc != 0:
@@ -2003,32 +2002,23 @@ def core_defaults():
 
 def machine_limits():
     """{heavy, test_workers}: ~/.factory/machine.yaml › limits over the machine section of the core's defaults.yaml.
-    The file is machine state: HOME, then ~/.factory, then the file, each opened by descriptor and checked by
-    factory-safe-paths.py's rule (as the slots' folders are), and an unsafe one stops the run. The text read from that
+    The file is machine state: factory-safe-paths.py's open_machine_file() opens HOME (trusted as the home), then
+    ~/.factory, then the file, each by descriptor; the last two are never followed through a link and are checked by
+    their rule (as the slots' folders are), the same walk factory doctor's machine
+    check and factory settings read it with, and an unsafe one stops the run with its reason. The text read from that
     descriptor is judged by factory-doctor's machine check; a file it fails stops the run, and nothing is guessed."""
     machine = core_defaults().get("machine")
     core = machine.get("limits") if isinstance(machine, dict) else None
     limits = dict(core) if isinstance(core, dict) else {}
-    home = os.environ.get("HOME") or ""
-    fd = None
-    if os.path.isabs(home) and os.path.isdir(home):
-        try:
-            paths = _load_paths()
-        except BaseException:  # noqa: B036 (one fixed refusal)
-            raise Stop("factory-safe-paths.py is missing or broken next to factory; restore the core files with factory "
-                       "update")
-        fds = []
-        try:
-            fds.append(paths.open_home("the machine settings (~/.factory/machine.yaml)"))
-            fds.append(paths.open_at(fds[-1], ".factory", "~/.factory", True, False))
-            if fds[-1] is not None:
-                fd = paths.open_at(fds[-1], "machine.yaml", "~/.factory/machine.yaml", False, False)
-        except paths.Unsafe as e:
-            raise Stop(str(e))
-        finally:
-            for f in fds:
-                if f is not None:
-                    os.close(f)
+    try:
+        paths = _load_paths()
+    except BaseException:  # noqa: B036 (one fixed refusal)
+        raise Stop("factory-safe-paths.py is missing or broken next to factory; restore the core files with factory "
+                   "update")
+    try:
+        fd = paths.open_machine_file()
+    except paths.Unsafe as e:
+        raise Stop(str(e))
     if fd is not None:
         del _doctor.OUT[:]
         try:
@@ -2088,23 +2078,48 @@ def _verify_workers(limit):
 # a claim in its entry (the SHA-256 of a random code, never the code), waits in line in the foreground, and prints the
 # claim "<ticket>:<code>" once at the start. When its ticket reaches a slot, it forks one holder (its own session, no
 # output, nothing but the entry and the folder open) and exits, which ends the call. The holder keeps the entry's lock
-# for --hold minutes at most (default 10, at most 60), then gives the ticket back, and it ends sooner when anyone
-# appends to the entry. A later run with FACTORY_LOCK_HEAVY_CLAIM=<ticket>:<code> in its environment (verify, lock
-# heavy --) opens that entry, checks the code against the claim, takes its own shared flock on the same entry and
-# appends one line: the holder sees the entry grow, closes its descriptor and ends, and the entry stays held by the
-# run, which then waits in line from that ticket's place as any other run. A claim is used once: the check and the
-# append run under the pool's claims.lock (an exclusive flock), and an entry that already holds a claimed_by or
-# dropped_by line refuses every later claim, so one ticket runs one command. Without the right code it joins at the
-# back. Who may claim: the folder and the entry are the user's own (the safe-path rule), so only the same user on this
-# machine can open the entry, and the code a run needs is printed to the caller of --wait-only only; a process that
-# guesses the ticket's name does not have it. A dead holder or waiter leaves an unlocked entry that the next poll
-# removes, as for every entry, so neither ever blocks the queue.
+# for --hold minutes at most (default HOLD_DEFAULT, at most HOLD_MAX), then gives the ticket back, and it ends sooner
+# when anyone appends to the entry. Only a run of factory verify or factory lock heavy -- with
+# FACTORY_LOCK_HEAVY_CLAIM=<ticket>:<code> in its environment takes the ticket; a plain command with the variable set
+# does not, and the slot-reached line says so. That run opens the entry, checks the code against the claim, takes its
+# own shared flock on the same entry and appends one line: the holder sees the entry grow, closes its descriptor and
+# ends, and the entry stays held by the run, which then waits in line from that ticket's place as any other run. A
+# claim is used once: the check and the append run under the pool's claims.lock (an exclusive flock), and an entry
+# that already holds a claimed_by, dropped_by or expired_at line refuses every later claim, so one ticket runs one
+# command. Without the right code it joins at the back. Who may claim: the folder and the entry are the user's own
+# (the safe-path rule), so only the same user on this machine can open the entry, and the code a run needs is printed
+# to the caller of --wait-only only; a process that guesses the ticket's name does not have it. A dead holder or
+# waiter leaves an unlocked entry that the next poll removes, as for every entry, so neither ever blocks the queue.
+#
+# Three more rules keep a held ticket from idling (#688). (1) A hold that runs out with no claim is not silent: under
+# claims.lock the holder appends {expired_at} to the entry (so a late claim is refused, not raced), then writes a
+# record expired-<epoch>-<ticket> next to the entries ({ticket, since, until, expired_at, folder}, never the claim)
+# before it gives the ticket back; the dashboard shows it, so a heavy run started outside the lock is seen. Each new
+# record removes those older than EXPIRED_KEEP. (2) One held ticket per folder: the entry's first line names the folder
+# the --wait-only run was called from (the top of its git checkout or worktree, else the folder itself, resolved), and
+# a new --wait-only from that folder first gives back every ticket of the folder that a holder keeps for an unused
+# claim, with a dropped_by line under claims.lock, as a claiming run gives one back. It needs no code (the folder is
+# the proof, and only the same user can open the entries) and prints none. Tickets of one folder still in line are
+# settled when they reach a slot: that step (the checks, then the fork, up to the holder's own line in the entry) runs
+# under claims.lock, and the older ticket keeps the slot. A newer one that reaches a slot while an older one of its
+# folder is held gives itself back; an older one that reaches a slot gives back the newer ones held. A ticket a run
+# claimed, and every other folder's, is never touched, and first come first served is unchanged.
+# (3) factory lock heavy --give-back, with the claim in FACTORY_LOCK_HEAVY_CLAIM, gives a ticket back on purpose: the
+# same check as a claim, then a dropped_by line; a wrong or used claim is refused and changes nothing.
 LOCK_POLL = 0.25
 JOIN_AGE = 60           # seconds an empty, unlocked entry counts as a joiner still writing it, not as a dead one
 TICKET = re.compile(r"[0-9]{12}")
 HELD = re.compile(r"([0-9]{12}):([0-9]{1,9})")   # FACTORY_LOCK_<POOL>: the held ticket and its inherited descriptor
 CLAIM = re.compile(r"([0-9]{12}):([0-9a-f]{32})")  # FACTORY_LOCK_<POOL>_CLAIM: a ticket --wait-only holds, and its code
-HOLD_DEFAULT, HOLD_MAX = 10, 60                    # minutes a held ticket waits for its claim
+CLAIM_HASH = re.compile(r"[0-9a-f]{64}")      # what an entry keeps of its claim code (claim_hash)
+# Minutes a held ticket waits for its claim. The default covers the wake and the start of step 2; the cap leaves five
+# minutes more for a slow wake and keeps the most a forgotten claim can idle a slot at a quarter of an hour (#688).
+HOLD_DEFAULT, HOLD_MAX = 10, 15
+EXPIRED = re.compile(r"expired-([0-9]{10})-([0-9]{12})")   # an unclaimed expiry's record (rule 1 above)
+EXPIRED_KEEP = 3600     # seconds a record stays; the dashboard shows it for less
+USED = ("claimed_by", "dropped_by", "expired_at")         # a line of any of these uses a ticket's claim up
+MAX_FOLDER = 4096       # bytes of the queueing folder kept in an entry; a longer one is not kept
+HOLDER_WAIT = 10        # seconds a promotion keeps claims.lock at most while its new holder writes its line
 
 
 def _load_paths():
@@ -2200,10 +2215,10 @@ class Slot:
         finally:
             os.close(fd)
 
-    def _join(self, shared=False, claim=None):
+    def _join(self, shared=False, claim=None, folder=None):
         """Create the next ticket as a new file (O_EXCL, so a taken number is never shared), lock it (shared for a
         ticket a later run may claim, exclusive otherwise; either way _alive counts it), then write who holds it, and
-        the claim's hash when there is one. Until it is written, other processes count the empty entry as alive (JOIN_AGE). SIGINT, SIGTERM and
+        the claim's hash and the queueing folder when there are. Until it is written, other processes count the empty entry as alive (JOIN_AGE). SIGINT, SIGTERM and
         SIGHUP stay blocked from before the file is created until the slot knows it (self.fd, self.name), so one
         that comes in between waits until give_back() can remove the entry, instead of leaving it for others to
         count as a live joiner."""
@@ -2229,6 +2244,8 @@ class Slot:
                     who = {"pid": os.getpid(), "since": int(time.time())}
                     if claim:
                         who["claim"] = claim
+                    if folder:
+                        who["folder"] = folder
                     os.write(fd, (json.dumps(who) + "\n").encode())
                 except OSError as e:
                     # The lock is held, so nobody can reap the ticket: remove this process's own empty ticket now
@@ -2319,18 +2336,16 @@ class Slot:
             fd = self._open(name, write=True)
             if fd is None:
                 return None, "ticket %s is no longer in the queue: given back, or its holder ended" % name
-            lines = os.pread(fd, 65536, 0).split(b"\n")
-            records = []
-            for ln in lines:
-                try:
-                    rec = json_total(ln)
-                except (ValueError, UnicodeDecodeError):
-                    rec = None
-                records.append(rec if isinstance(rec, dict) else {})
+            records = _records(fd)
             want = records[0].get("claim") if records else None
-            if not isinstance(want, str) or not hmac.compare_digest(want, claim_hash(code)):
+            # Only the shape claim_hash writes is compared: a damaged or hand-edited entry (a non-ASCII string, which
+            # compare_digest refuses with TypeError, or any other shape) is a claim this code does not match.
+            if not isinstance(want, str) or not CLAIM_HASH.fullmatch(want) or \
+                    not hmac.compare_digest(want, claim_hash(code)):
                 return None, "its code is not the claim of ticket %s" % name
-            if any("claimed_by" in r or "dropped_by" in r for r in records[1:]):
+            if any("expired_at" in r for r in records[1:]):
+                return None, "the hold of ticket %s ran out before this claim; it is being given back" % name
+            if _used(records):
                 return None, "the claim of ticket %s was already used: a claim takes over its ticket once" % name
             if not self._alive(name, remove=False):
                 return None, "ticket %s has no holder any more" % name
@@ -2371,6 +2386,94 @@ class Slot:
         else:
             note("%s: %s is not used by this run; its ticket %s is given back" % (who, self.claim_env, name))
 
+    def claims_guard(self):
+        """The pool's claims.lock, taken exclusively: claims, drops, expiries and promotions run one at a time under
+        it. The caller closes the descriptor to release it."""
+        guard = self._open("claims.lock", create=True, write=True)
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(guard)
+            raise
+        return guard
+
+    def reservations(self, folder, skip=None, drop=lambda name: False):
+        """Under claims.lock (the caller holds it): the tickets other than `skip` queued from `folder` that a holder
+        keeps for an unused claim. A ticket a run claimed, one still in line and one of another folder are none of
+        them. Each one for which drop(name) is True gets a dropped_by line, so its holder gives it back. Returns
+        [(name, dropped)] in ticket order."""
+        out = []
+        if not folder:
+            return out
+        for t in self._tickets():
+            name = "%012d" % t
+            if name == skip:
+                continue
+            fd = self._open(name, write=True)
+            if fd is None:
+                continue
+            try:
+                records = _records(fd)
+                first = records[0] if records else {}
+                if not isinstance(first.get("claim"), str) or first.get("folder") != folder or _used(records) \
+                        or not any(_pid(r.get("holder")) for r in records[1:]) \
+                        or not self._alive(name, remove=False) or not self._same(name, fd):
+                    continue
+                dropped = bool(drop(name))
+                if dropped:
+                    os.write(fd, (json.dumps({"dropped_by": os.getpid(), "at": int(time.time())}) + "\n").encode())
+                out.append((name, dropped))
+            finally:
+                os.close(fd)
+        return out
+
+    def drop_held_from(self, folder):
+        """One held ticket per folder (rule 2 above the class), when a --wait-only run joins: give back every ticket
+        queued from `folder` that a holder keeps for an unused claim. The names given back."""
+        if not folder:
+            return []
+        guard = self.claims_guard()
+        try:
+            return [name for name, dropped in self.reservations(folder, drop=lambda name: True) if dropped]
+        finally:
+            os.close(guard)
+
+    def expire(self, expect, until):
+        """The holder's end at its bound with no claim (rule 1 above the class): under claims.lock, and only while the
+        entry is still `expect` bytes (nothing claimed or dropped it), append {expired_at}, then write the record
+        and remove records older than EXPIRED_KEEP. True when it expired; any failure leaves the record out, never
+        the give-back."""
+        guard = self._open("claims.lock", create=True, write=True)
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            if os.fstat(self.fd).st_size != expect:
+                return False
+            now = int(time.time())
+            os.write(self.fd, (json.dumps({"expired_at": now}) + "\n").encode())
+            first = (_records(self.fd) or [{}])[0]
+        finally:
+            os.close(guard)
+        rec = {"ticket": self.name, "since": first.get("since"), "until": until, "expired_at": now}
+        if isinstance(first.get("folder"), str):
+            rec["folder"] = first["folder"]
+        name = "expired-%010d-%s" % (now, self.name)
+        try:
+            fd = self._open(name, create=True, write=True, exclusive=True)
+            try:
+                os.write(fd, (json.dumps(rec) + "\n").encode())
+            finally:
+                os.close(fd)
+        except (OSError, Stop):
+            pass
+        for old in os.listdir(self.dirfd):
+            m = EXPIRED.fullmatch(old)
+            if m and now - int(m.group(1)) > EXPIRED_KEEP:
+                try:
+                    os.unlink(old, dir_fd=self.dirfd)
+                except OSError:
+                    pass
+        return True
+
     def child_env(self, env):
         env = dict(env)
         env.pop(self.claim_env, None)
@@ -2407,6 +2510,47 @@ class Slot:
         if self.dirfd is not None:
             os.close(self.dirfd)
             self.dirfd = None
+
+
+def _records(fd):
+    """The JSON lines of an entry (its first 64 KiB), one dict each; a line that is not an object is {}."""
+    records = []
+    for ln in os.pread(fd, 65536, 0).split(b"\n"):
+        try:
+            rec = json_total(ln)
+        except (ValueError, UnicodeDecodeError):
+            rec = None
+        records.append(rec if isinstance(rec, dict) else {})
+    return records
+
+
+def _used(records):
+    """True when a line after the first uses the ticket's claim up (USED)."""
+    return any(k in r for r in records[1:] for k in USED)
+
+
+def _pid(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def queue_folder():
+    """The folder a --wait-only run queues from, as its entry keeps it: the nearest folder at or above the working
+    folder (resolved) that holds a .git (a checkout or a worktree), else the working folder; None when it cannot be
+    told or is longer than MAX_FOLDER."""
+    try:
+        here = os.path.realpath(os.getcwd())
+    except OSError:
+        return None
+    d = here
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            break
+        up = os.path.dirname(d)
+        if up == d:
+            d = here
+            break
+        d = up
+    return d if len(d.encode("utf-8", "surrogateescape")) <= MAX_FOLDER else None
 
 
 def claim_hash(code):
@@ -2466,6 +2610,7 @@ def cmd_lock(args):
     usage = COMMANDS["lock"][1]
     if args[:1] in (["-h"], ["--help"]):
         say(usage)
+        say(COMMANDS["lock"][2])
         return 0
     if args[:2] == ["heavy", "--wait-only"]:
         rest = args[2:]
@@ -2476,6 +2621,11 @@ def cmd_lock(args):
             return lock_wait(float(rest[1]))
         raise Stop("--wait-only takes only --hold <minutes>, more than 0 and at most %d; usage: %s"
                    % (HOLD_MAX, usage), 64)
+    if args[:2] == ["heavy", "--give-back"]:
+        if args[2:] or not os.environ.get("FACTORY_LOCK_HEAVY_CLAIM"):
+            raise Stop("--give-back takes no argument, and the claim in FACTORY_LOCK_HEAVY_CLAIM; usage: %s" % usage,
+                       64)
+        return lock_give_back()
     if len(args) < 3 or args[0] != "heavy" or args[1] != "--":
         raise Stop("give the pool and the command after --; usage: %s" % usage, 64)
     argv = args[2:]
@@ -2516,16 +2666,35 @@ def cmd_lock(args):
         slot.give_back()
 
 
+def lock_give_back():
+    """factory lock heavy --give-back: give back the ticket FACTORY_LOCK_HEAVY_CLAIM names, on purpose (rule 3 above
+    Slot). Exit 0 when given back, 3 when the claim is refused (nothing is then given back)."""
+    slot = Slot("heavy", _limit_reader("heavy"))
+    try:
+        name, why = slot._consume(os.environ.pop(slot.claim_env), "dropped_by")
+    finally:
+        slot.give_back()
+    if name is None:
+        raise Stop("%s cannot be given back (%s); nothing was given back" % (slot.claim_env, why), 3)
+    say("factory lock: ticket %s is given back; its holder ends and the slot goes to the next in line" % name)
+    return 0
+
+
 def lock_wait(hold):
     """factory lock heavy --wait-only: join the queue with a claim, wait in line, then leave the ticket to one holder
-    process for `hold` minutes and exit (the comment above Slot says how a later run takes it over)."""
+    process for `hold` minutes and exit (the comment above Slot says how a later run takes it over). A ticket of the
+    same folder that a holder still keeps for an unused claim is given back first (rule 2 there)."""
     code = secrets.token_hex(16)
     started("lock", "waiting in line for a heavy ticket (SIGTERM to this pid gives the place up; once the slot is reached "
                     "this process exits and a holder takes over)")
     slot = Slot("heavy", _limit_reader("heavy"))
     old = on_signals(_raise_on)
     try:
-        slot._join(shared=True, claim=claim_hash(code))
+        folder = queue_folder()
+        for name in slot.drop_held_from(folder):
+            say("factory lock: ticket %s, held for an unused claim from this folder, is given back: one held ticket "
+                "per folder" % name)
+        slot._join(shared=True, claim=claim_hash(code), folder=folder)
         size = os.fstat(slot.fd).st_size
         claim = "%s=%s:%s" % (slot.claim_env, slot.name, code)
         say("factory lock: in the heavy queue as ticket %s; claim it with %s in the environment of factory verify or "
@@ -2536,26 +2705,13 @@ def lock_wait(hold):
             # run keeps it, a dropped one goes.
             say("factory lock: ticket %s was claimed (or given back) by another run while it waited" % slot.name)
             return 0
-        if _open_fds() is None:
-            raise Stop("this system lists no open descriptors (/dev/fd, /proc/self/fd), so a holder cannot prove it "
-                       "keeps none of the caller's open; ticket %s was given back, and the heavy run must wait in line "
-                       "itself" % slot.name)
-        minutes = ("%g" % hold)
-        until = time.strftime("%H:%M", time.localtime(time.time() + hold * 60))
-        say("factory lock: heavy slot reached: ticket %s is held for you until %s (%s minutes); start the heavy run "
-            "now with %s in its environment, or it is given back then" % (slot.name, until, minutes, claim))
-        sys.stdout.flush()
-        sys.stderr.flush()
-        mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+        # Becoming a held reservation runs under claims.lock, up to the holder's own line (rule 2 above Slot): no claim,
+        # drop, expiry or other promotion comes in between, so two tickets of one folder never both end up held.
+        guard = slot.claims_guard()
         try:
-            pid = os.fork()
-            if pid == 0:
-                _hold_ticket(slot, size, hold, mask)     # never returns
-            os.close(slot.fd)
-            slot.fd = None      # the holder has the entry now
+            return _promote(slot, size, hold, claim, folder)
         finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        return 0
+            os.close(guard)
     except OSError as e:
         raise Stop("could not leave the ticket to a holder (%s); it was given back" % e.__class__.__name__)
     except Signalled as e:
@@ -2564,6 +2720,75 @@ def lock_wait(hold):
     finally:
         restore_signals(old)
         slot.give_back()
+
+
+def _promote(slot, size, hold, claim, folder):
+    """The slot is reached and claims.lock is held: give the ticket to a holder, or give it back. Claimed or dropped
+    while it waited: nothing more to do (exit 0). An older ticket of the same folder already held for an unused claim
+    keeps the slot: this one is used up and given back (exit 3). Otherwise newer tickets of the folder held for an
+    unused claim are given back, a holder is forked, and the lock is kept until the holder wrote its line. A holder
+    that ends before its line, or has not written it within HOLDER_WAIT (it is then stopped), holds nothing: the
+    ticket is given back and the run stops with exit 1."""
+    if os.fstat(slot.fd).st_size > size:
+        say("factory lock: ticket %s was claimed (or given back) by another run while it waited" % slot.name)
+        return 0
+    held = slot.reservations(folder, skip=slot.name)
+    older = [name for name, _ in held if name < slot.name]
+    if older:
+        os.write(slot.fd, (json.dumps({"dropped_by": os.getpid(), "at": int(time.time())}) + "\n").encode())
+        say("factory lock: ticket %s is given back: ticket %s, queued earlier from this folder, already holds a slot "
+            "for its claim; use that claim, or give it back first (one held ticket per folder)" % (slot.name, older[0]))
+        return 3
+    for name, dropped in slot.reservations(folder, skip=slot.name, drop=lambda name: name > slot.name):
+        if dropped:
+            say("factory lock: ticket %s, held for an unused claim from this folder, is given back: the older ticket "
+                "%s keeps the slot (one held ticket per folder)" % (name, slot.name))
+    if _open_fds() is None:
+        raise Stop("this system lists no open descriptors (/dev/fd, /proc/self/fd), so a holder cannot prove it "
+                   "keeps none of the caller's open; ticket %s was given back, and the heavy run must wait in line "
+                   "itself" % slot.name)
+    minutes = ("%g" % hold)
+    until = time.strftime("%H:%M", time.localtime(time.time() + hold * 60))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        pid = os.fork()
+        if pid == 0:
+            _hold_ticket(slot, size, hold, mask)     # never returns
+        # Keep claims.lock until the holder's line is in the entry (or the holder ended, or HOLDER_WAIT passed).
+        # Nothing else writes to the entry meanwhile (claims.lock), so its growth is the holder's line.
+        deadline, ended = time.monotonic() + HOLDER_WAIT, False
+        while os.fstat(slot.fd).st_size == size and time.monotonic() < deadline:
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                ended = True
+                break
+            time.sleep(0.01)
+        if os.fstat(slot.fd).st_size == size:
+            # No line: the holder ended without it, or did not write it within HOLDER_WAIT. Either way the handoff
+            # failed. A late holder is stopped (SIGKILL: it may not have its signal handlers yet) and reaped here,
+            # still under claims.lock, so no claim can have reached the ticket meanwhile and no late line can follow;
+            # give_back (lock_wait's finally) then removes the entry, which nothing else holds.
+            if not ended:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+            raise Stop("the holder of ticket %s %s, so the reservation is lost and the ticket was given back; queue "
+                       "again with factory lock heavy --wait-only"
+                       % (slot.name, "ended before it took the ticket" if ended else
+                          "did not take the ticket within %g seconds and was stopped" % HOLDER_WAIT))
+        os.close(slot.fd)
+        slot.fd = None      # the holder has the entry now
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    say("factory lock: heavy slot reached: ticket %s is held for you until %s (%s minutes). Start the heavy run "
+        "now as: %s factory lock heavy -- <command> (or the same claim before factory verify); only these two take "
+        "the ticket, a plain command with the claim in its environment does not, and the ticket is given back at "
+        "%s. Not running it? Give it back now with the same claim before factory lock heavy --give-back"
+        % (slot.name, until, minutes, claim, until))
+    return 0
 
 
 def _open_fds():
@@ -2620,12 +2845,18 @@ def _hold_ticket(slot, size, hold, mask):
         for s in STOP_SIGNALS:
             signal.signal(s, lambda signum, frame: stop.append(signum))
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        line = (json.dumps({"holder": os.getpid(), "until": int(time.time() + hold * 60)}) + "\n").encode()
+        until = int(time.time() + hold * 60)
+        line = (json.dumps({"holder": os.getpid(), "until": until}) + "\n").encode()
         expect = size + os.write(slot.fd, line)
         if os.fstat(slot.fd).st_size == expect:     # anything more came from a claim made before this line
             deadline = time.monotonic() + hold * 60
             while not stop and time.monotonic() < deadline and os.fstat(slot.fd).st_size <= expect:
                 time.sleep(LOCK_POLL)
+            if not stop and os.fstat(slot.fd).st_size <= expect:
+                try:
+                    slot.expire(expect, until)      # the bound, with no claim: recorded (rule 1 above Slot)
+                except (OSError, Stop):
+                    pass
         slot.give_back()
     finally:
         os._exit(0)
@@ -2906,7 +3137,10 @@ def run_step(step, cwd, env, log, slot):
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
-def read_log(log, limit=64 * 1024 * 1024):
+LOG_LIMIT = 64 * 1024 * 1024    # bytes of a step's output read back (its end), and the most a kept log holds
+
+
+def read_log(log, limit=LOG_LIMIT):
     try:
         with open(log, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -2915,6 +3149,162 @@ def read_log(log, limit=64 * 1024 * 1024):
             return f.read().decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+# A failed step (#689): its full output is kept in ~/.factory/verify-failed/, and the printed failure shows the lines
+# that name a failure from anywhere in it before the last lines. The patterns are generic (no tool's own words), and a
+# count of zero ("0 failed", "0 errors") is not a failure. FAILED_KEEP: the newest 10 logs stay, enough for the last few
+# fix rounds of every project on the machine, and bounded: each file holds at most LOG_LIMIT bytes as written (after
+# redaction, header and cut notice included), so the folder stays under 640 MiB. A log's name starts with its UTC
+# write time to the nanosecond; the newest are judged by that time, then by name, and the log just written is never
+# the one removed.
+FAILED_DIR = "verify-failed"
+FAILED_LOCK = ".lock"      # in FAILED_DIR: held while a log is named, written and the folder pruned
+FAILED_KEEP = 10
+FAILED_NAME = re.compile(r"([0-9]{8}T[0-9]{6})(?:\.([0-9]{9}))?Z-[0-9a-f]{12}-[0-9]{1,10}\.log")
+LINE_START = re.compile(r"[\r\n](?=[\s\S])")
+FAILED_CUT = "[factory verify: the output was longer than this file may hold; what follows is its last part]\n"
+FAILURE_MARK = re.compile(r"error[:\]]|\bfail(?:s|ed|ure|ures|ing)?\b|\bpanic|exception\b|traceback|assert|"
+                          r"^\s*not ok\b|[✘✗✖✕❌]", re.I)
+ZERO_COUNT = re.compile(r"\b0 (?:failed|failures?|failing|errors?)\b", re.I)
+MARK_LINES = 15
+MARK_WIDTH = 300
+CUT_ROUNDS = 8      # cuts with no line start in the room that failed_log_bytes() tries before it keeps no output
+
+
+def failure_lines(output):
+    """(marked, extra, tail): up to MARK_LINES lines above the tail that name a failure (FAILURE_MARK, outside a zero
+    count), each cut to MARK_WIDTH characters; how many more there are; and the last TAIL_LINES non-empty lines."""
+    lines = [ln for ln in output.splitlines() if ln.strip()]
+    tail = lines[-TAIL_LINES:]
+    marked = [ln if len(ln) <= MARK_WIDTH else ln[:MARK_WIDTH] + " …" for ln in lines[:len(lines) - len(tail)]
+              if FAILURE_MARK.search(ZERO_COUNT.sub("", ln))]
+    return marked[:MARK_LINES], max(0, len(marked) - MARK_LINES), tail
+
+
+def cut_start(output):
+    """The end of a cut source from its first line start: after the first \n or \r that has text after it, else after
+    the first whitespace character, else nothing. Every credential shape redact() knows is a run of characters with no
+    whitespace in it (a key's BEGIN line has spaces, but no secret), so the dropped start holds whatever part of a
+    credential the cut left, and what follows starts at the boundary of a word."""
+    line = LINE_START.search(output)
+    if line:
+        return output[line.end():]
+    space = re.search(r"\s", output)
+    rest = output[space.end():] if space else ""
+    return rest if rest.strip() else ""
+
+
+def failed_log_bytes(header, output, cut):
+    """The bytes a kept log holds: header, then the output, both redacted, at most LOG_LIMIT bytes in all. `cut` says
+    the output is already the end of a longer one (read_log): its start may be the end of a credential whose prefix,
+    which redaction looks for, was cut off, so everything up to its first line end (\n or \r) is dropped, or, with no
+    line start in it, up to its first whitespace character. No credential shape holds whitespace (cut_start()).
+    Too long a result keeps the end of the redacted output from a line start, redacted again, with FAILED_CUT after
+    the header. A part with no line start in it (one line longer than the room, such as progress text joined by \r,
+    with at most the output's last line end) is kept as it is: it is a piece of output that was already redacted
+    whole, and it is redacted again too. A round that cuts at a line start drops at least one line (part is shorter
+    than body, since header and body did not fit); a round with no line start only repeats while the second redaction
+    makes the part longer, at most CUT_ROUNDS times, then the header and its notice stand alone, so it always ends."""
+    if cut:
+        output = cut_start(output)
+    body = redact(output).encode("utf-8", "replace")
+    rounds = 0
+    while True:
+        top = redact(header + (FAILED_CUT if cut else "")).encode("utf-8", "replace")
+        if len(top) + len(body) <= LOG_LIMIT or not body:
+            return top + body       # (no body: the header and its notice alone, a few lines of factory.yaml's command)
+        cut = True
+        top = redact(header + FAILED_CUT).encode("utf-8", "replace")
+        part = body[len(body) - (LOG_LIMIT - len(top)):] if LOG_LIMIT > len(top) else b""
+        part = part.decode("utf-8", "ignore")
+        if part.partition("\n")[2]:
+            part = part.partition("\n")[2]
+        else:
+            rounds += 1
+            if rounds > CUT_ROUNDS:
+                part = ""
+        body = redact(part).encode("utf-8", "replace")
+
+
+def _log_size(log):
+    try:
+        return os.path.getsize(log)
+    except OSError:
+        return 0
+
+
+def _failed_key(name):
+    m = FAILED_NAME.fullmatch(name)
+    return m.group(1), int(m.group(2) or 0), name
+
+
+def keep_failed_log(head, header, output, cut=False):
+    """Write failed_log_bytes() to a new file ~/.factory/verify-failed/<UTC time to the ns>-<head>-<pid>.log (the folder
+    0700, the file 0600, each opened by descriptor and checked by factory-safe-paths.py's rule), then remove all but the
+    newest FAILED_KEEP such files, never the one just written. Returns the path as printed (~/.factory/...); Unsafe or
+    OSError when it cannot be kept, which the caller reports without changing the run's result.
+    The bytes are built first, with no lock (redacting a large output takes seconds). Then, under an exclusive flock
+    on the folder's FAILED_LOCK file, the name's time is taken, the file created and written, and the folder pruned:
+    every writer does these steps under that lock, so no prune ever sees a log that is still being written, and a
+    log's name time is never older than its write."""
+    paths = _load_paths()
+    data = failed_log_bytes(header, output, cut)
+    fds = []
+    try:
+        fds.append(paths.open_home("the failed checks' logs (~/.factory/%s/)" % FAILED_DIR))
+        fds.append(paths.open_at(fds[-1], ".factory", "~/.factory", True, True))
+        fds.append(paths.open_at(fds[-1], FAILED_DIR, "~/.factory/" + FAILED_DIR, True, True))
+        folder = fds[-1]
+        os.fchmod(folder, 0o700)
+        fds.append(paths.open_at(folder, FAILED_LOCK, "~/.factory/%s/%s" % (FAILED_DIR, FAILED_LOCK), False, True,
+                                 write=True))
+        fcntl.flock(fds[-1], fcntl.LOCK_EX)     # released when its descriptor is closed (the finally below)
+        ns = time.time_ns()
+        name = "%s.%09dZ-%s-%d.log" % (time.strftime("%Y%m%dT%H%M%S", time.gmtime(ns // 10 ** 9)), ns % 10 ** 9,
+                                       head[:12], os.getpid())
+        where = "~/.factory/%s/%s" % (FAILED_DIR, name)
+        fd = paths.open_at(folder, name, where, False, True, write=True, exclusive=True)
+        try:
+            while data:
+                data = data[os.write(fd, data):]
+        finally:
+            os.close(fd)
+        others = sorted((n for n in os.listdir(folder) if n != name and FAILED_NAME.fullmatch(n)), key=_failed_key,
+                        reverse=True)
+        for old in others[FAILED_KEEP - 1:]:
+            try:
+                os.unlink(old, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+    return where
+
+
+def report_failure(step, why_failed, output, head, log):
+    """The failure of a verify step, on stderr (note() redacts every line): the command, where its full output is
+    kept, the lines that name a failure, then the last lines."""
+    note("factory verify: %s failed (%s): %s" % (step["label"], why_failed, step["cmd"]))
+    header = "factory verify: %s failed (%s) on head %s: %s\n\n" % (step["label"], why_failed, head, step["cmd"])
+    try:
+        note("factory verify: its full output is kept in %s" % keep_failed_log(head, header, output, _log_size(log) > LOG_LIMIT))
+    except Signalled:
+        raise
+    except Exception as e:  # the run has failed already; only the log is lost (Unsafe, OSError, a broken helper)
+        note("factory verify: its full output could not be kept (%s)" % (str(e) or e.__class__.__name__))
+    marked, extra, tail = failure_lines(output)
+    if marked:
+        note("factory verify: the lines that name a failure, above the last lines:")
+        for ln in marked:
+            note("  " + ln)
+        if extra:
+            note("  (%d more in the full output)" % extra)
+    if tail:
+        note("factory verify: the last lines of its output:")
+        for ln in tail:
+            note("  " + ln)
 
 
 def parse_verify_args(args, usage):
@@ -3226,12 +3616,7 @@ def cmd_verify(args):
             elif counts and counts[2] > 0:
                 why_failed = "exit 0, but its output reports %d failed" % counts[2]
             if why_failed:
-                note("factory verify: %s failed (%s): %s" % (step["label"], why_failed, step["cmd"]))
-                tail = [ln for ln in output.splitlines() if ln.strip()][-TAIL_LINES:]
-                if tail:
-                    note("factory verify: the last lines of its output:")
-                    for ln in tail:
-                        note("  " + ln)
+                report_failure(step, why_failed, output, head, log)
                 note("factory verify: nothing was posted")
                 return 2
             lines.append(evidence_line(step, counts))
@@ -9135,11 +9520,16 @@ COMMANDS = {
                "and its local diff, posting nothing; --no-heavy (without P only) leaves each heavy check to the gate "
                "and says so"),
     "lock": (cmd_lock, "factory lock heavy -- <command> [<argument>...]  or  factory lock heavy --wait-only "
-             "[--hold <minutes>]",
+             "[--hold <minutes>]  or  factory lock heavy --give-back",
              "run the command while holding one of the machine's heavy slots (machine.limits.heavy), waiting in line; "
-             "--wait-only waits in line, then holds the ticket for a later run that names its claim "
-             "(FACTORY_LOCK_HEAVY_CLAIM, printed) for up to --hold minutes (default 10, at most 60), then gives it "
-             "back"),
+             "--wait-only waits in line, then holds the ticket for up to --hold minutes (default 10, at most 15) for a "
+             "run that names its claim (FACTORY_LOCK_HEAVY_CLAIM, printed): only factory lock heavy -- <command> or "
+             "factory verify takes it, a plain command with the claim set does not; at the bound with no claim it "
+             "is given back and recorded as expired unclaimed; a new --wait-only from the same folder gives back that "
+             "folder's held ticket first; after a --wait-only exit 3 (an older ticket of the same folder holds the "
+             "slot) its own claim is dead: use the older ticket's claim if you still have it, else give that ticket "
+             "back with its claim, or run --wait-only again, which gives it back first; --give-back, with the claim "
+             "set, gives the ticket back now"),
     "gate": (cmd_gate, "factory gate <P> [--record]",
              "check merge-gate rules 1-5 on PR P's head: print pass, or each rule that fails and why; --record then "
              "writes the gate record after checking that nothing moved or is running (refuses while paused)"),

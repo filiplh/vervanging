@@ -11,8 +11,10 @@ Subcommands (the shell script factory-usage passes --defaults; `factory-usage --
     observe-statusline                                  the same, from a Claude Code statusline JSON on stdin
     observe-claude-stream                               the same, from Claude Code stream-json on stdin
     observe-codex                                       the same, from Codex's newest session logs
-    estimate [PROVIDER] [--json]                        the week per provider: one line each, for the status
-    may-start PROVIDER [--urgent]                       may this provider start work now? one line, and the exit code
+    observe-claude-logs --dir FOLDER                    the same, from the Claude stream logs a runtime keeps there
+    estimate [PROVIDER] [--json] [--claude-logs FOLDER] the week per provider: one line each, for the status
+    may-start PROVIDER [--urgent] [--claude-logs FOLDER]
+                                                        may this provider start work now? one line, and the exit code
                                                         (and the one refresh start after a stale figure, below)
     refresh claude --model MODEL                        a stale Claude figure: ask the CLI once, record what it says
 
@@ -52,12 +54,14 @@ reset: only the 6 hours). The reading is the highest fresh figure; a stale figur
 higher than every fresh figure. So a newer figure (a replay, another source's, a mistyped one) never hides a higher
 believable one. Without a fresh figure or a floor the week is "cannot tell (no real figure since <time>; N run(s)
 since)", and the run count is never turned into a percentage. estimate and may-start codex read Codex's session logs
-first (observe-codex, below), and record what they find, except into a ledger the reader does not accept. Times are
-shown in the machine's local time with their offset from UTC.
+first (observe-codex, below), and with --claude-logs FOLDER estimate and may-start claude read the Claude logs in that
+folder first (observe-claude-logs, below); they record what they find, except into a ledger the reader does not
+accept. Times are shown in the machine's local time with their offset from UTC.
 
 When a figure was observed, and what is recorded (re-reading or replaying an observation never makes it fresher). The
 two kinds are judged apart, so neither one's times block the other:
-    dated (Codex; refresh): the event's own timestamp, when Codex produced the figure; for refresh, the time its line
+    dated (Codex; a Claude log; refresh): the event's own timestamp, when Codex or the runtime's log produced the
+    figure; for refresh, the time its line
     was received live from the CLI refresh started itself (the live-read rule, under refresh's trust contract below:
     the only path that may record an unchanged figure of the same week again; stdin input never is).
     It is recorded unless that observation is already there (the same time, figure and reset: the same log read
@@ -101,14 +105,26 @@ may-start, in this order:
     taken, and --json gives refresh_start (null, "open" or "taken"), refresh_start_at and last_real_pct;
     otherwise (no figure, only stale ones below the line, or ones whose reset has passed or is unknown): exit 1.
 
-observe-codex reads $CODEX_HOME/sessions (else ~/.codex/sessions)/YYYY/MM/DD/rollout-*.jsonl, read only: the newest 8
-day folders, the 8 files changed last, at most the last 8 MiB of each, last line first, lines over 1 MiB skipped, no
-link followed. Of each line it parses only a token_count event and uses only its rate_limits (limit_id codex or none):
+observe-codex reads $CODEX_HOME (else ~/.codex): sessions/YYYY/MM/DD/rollout-*.jsonl of the newest 8 day folders and
+archived_sessions/rollout-*.jsonl (where a finished session is moved), together, read only: the 8 files changed last
+across both, at most the last 8 MiB of each, last line first, lines over 1 MiB skipped, no link followed, only regular
+files. Of each line it parses only a token_count event and uses only its rate_limits (limit_id codex or none):
 the primary or secondary window of 10080 minutes gives used_percent (0 to 100) and resets_at (a Unix time not passed
 and at most 8 days after the event's own time); an event needs its timestamp (YYYY-MM-DDTHH:MM:SS[.fraction]Z, not
 after now), which is when the figure was observed. The newest weekly event of each file is taken, and of those the
 one with the latest timestamp across the files is recorded; nothing else from the log is kept, shown or written. No
 figure: exit 1 with why (no sessions folder, no file, no weekly window).
+
+observe-claude-logs --dir FOLDER reads the Claude Code streams a runtime keeps in log files (the runtime adapter names
+the folder; the core names none), read only: the 16 *.log and *.jsonl files directly in FOLDER changed last, at most
+the last 8 MiB of each, last line first, lines over 1 MiB skipped, no link followed, only regular files. Of each line it
+parses only one that contains "rate_limit_event" and is exactly bare stream-json (one JSON object) or a runtime's
+wrapper (the prefix "[<UTC time>] <WORD>: ", then one JSON object; any other text before or after the object is no
+figure), holding the event in its maps, at most 3 down, never inside a message of another type or a list. The weekly
+window is read as observe-claude-stream reads it (below); the event's time is the prefix's time, else a "timestamp"
+field (as Codex's), and an undated event or one after now is no figure. The newest weekly event of each file, and of
+those the latest, is recorded dated at that time; nothing else from the logs (they hold whole sessions) is kept, shown
+or written. No figure: exit 1 with why.
 
 observe-claude-stream reads Claude Code's stream-json (claude -p --output-format stream-json; the Agent SDK's messages
 as JSON lines) line by line, lines over 1 MiB skipped, and records the last rate_limit_event that carries the weekly
@@ -156,13 +172,14 @@ that is larger, not JSON, or of another shape (rate_limits or seven_day not a ma
 number from 0 to 100, resets_at not a Unix time within the next 8 days) records nothing and exits 1 with one line.
 
 Exit codes: 0 done (or "may start"); 3 may not start (refresh: a limit, or one less than an hour ago); 1 cannot tell,
-unsafe, refused input, cannot write, or (refresh) nothing recorded; 64 bad usage.
+unsafe, refused input, cannot write, or (refresh) nothing recorded; 64 bad usage; 70 internal error (one fixed line,
+never a traceback).
 
 The clock is the system's, or FACTORY_USAGE_NOW (UTC, as above) when set: the tests' fake clock; or, without it,
 FACTORY_USAGE_NOW_FILE, a regular file of at most 64 bytes holding exactly such a time (and an optional line feed),
 read whole at each reading of the clock, never a FIFO or a symlink (exit 64 otherwise): the tests' moving clock.
 Standard library only; runs on Python 3.8 and later on macOS and Linux. It reads and appends files under ~/.factory/usage/ and reads the
-machine settings, and reads Codex's session logs as above. Only refresh runs a command (the claude CLI, as above);
+machine settings, and reads Codex's session logs and a given Claude log folder as above. Only refresh runs a command (the claude CLI, as above);
 nothing reads a credential.
 """
 
@@ -262,6 +279,8 @@ RESET_MAX = timedelta(days=8)   # a weekly figure resets at most this long after
 CODEX_DAYS = 8                  # Codex session day folders read at most, newest first
 CODEX_FILES = 8                 # Codex session files read at most, newest change first
 CODEX_DAY_ENTRIES = 4096        # entries of one day folder looked at, at most
+FLAT_ENTRIES = 16384            # entries of a flat log folder (Codex's archive, a Claude log folder) looked at, at most
+CLAUDE_LOG_FILES = 16           # files of a Claude log folder read at most, newest change first
 CODEX_TAIL = 8 * 1024 * 1024    # bytes read at most from the end of one Codex session file
 LINE_MAX = 1024 * 1024          # a log or stream line longer than this is skipped unread
 
@@ -439,7 +458,7 @@ class Store:
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError:
-            raise Fail("%s is not UTF-8; run factory-doctor for what to fix" % where)
+            raise Fail("%s is not UTF-8; run factory doctor for what to fix" % where)
 
     def ledger(self):
         fd = open_at(self.usage, LEDGER, "~/.factory/usage/" + LEDGER, False, False)
@@ -482,7 +501,7 @@ def settings(store, defaults_path):
     try:
         d = doc_mod.load_yaml(defaults_path) if defaults_path and os.path.isfile(defaults_path) else None
     except (doc_mod.Refused, OSError, UnicodeDecodeError):
-        raise Fail("the core's defaults.yaml cannot be read; restore the core files with factory-update")
+        raise Fail("the core's defaults.yaml cannot be read; restore the core files with factory update")
     core = ((d or {}).get("machine") or {}).get("usage") if isinstance(d, dict) else None
     mine = {}
     text = store.machine_text()
@@ -494,13 +513,13 @@ def settings(store, defaults_path):
         errs = ["not a map"] if doc is not None and not isinstance(doc, dict) else \
             doc_mod.machine_doc_errors(doc or {})
         if errs:
-            raise Fail("~/.factory/machine.yaml is not valid; run factory-doctor for what to fix")
+            raise Fail("~/.factory/machine.yaml is not valid; run factory doctor for what to fix")
         mine = (doc or {}).get("usage") or {}
     usage = doc_mod.merge(core or {}, mine)
     errs = []
     doc_mod.usage_errors(usage, errs)
     if errs:
-        raise Fail("the usage settings are not valid (%s); run factory-doctor" % errs[0])
+        raise Fail("the usage settings are not valid (%s); run factory doctor" % errs[0])
     return usage
 
 
@@ -989,13 +1008,18 @@ def unix_reset(v, t, at):
 
 # --- Codex's session logs ---------------------------------------------------------------------------------------------
 # Codex writes its sessions to $CODEX_HOME/sessions (else ~/.codex/sessions)/YYYY/MM/DD/rollout-*.jsonl, one JSON event
-# per line. Its token_count events carry rate_limits, with a window of WEEK_MINUTES for the weekly figure. Only that
-# object of those events is looked at; no other log content is kept, shown or written, and no other file is opened.
+# per line, and moves a finished one to $CODEX_HOME/archived_sessions/ (one flat folder). Its token_count events carry
+# rate_limits, with a window of WEEK_MINUTES for the weekly figure. Only that object of those events is looked at; no
+# other log content is kept, shown or written, and no other file is opened.
 
-def codex_root():
+def codex_base():
     home = os.environ.get("HOME") or ""
-    base = os.environ.get("CODEX_HOME") or (os.path.join(home, ".codex") if home else "")
-    return os.path.join(base, "sessions") if base else None
+    return os.environ.get("CODEX_HOME") or (os.path.join(home, ".codex") if home else None)
+
+
+def real_dir(path):
+    """A real folder (not a link to one)."""
+    return bool(path) and os.path.isdir(path) and not os.path.islink(path)
 
 
 def subdirs(path, width):
@@ -1009,10 +1033,35 @@ def subdirs(path, width):
     return [os.path.join(path, n) for n in sorted(names, reverse=True)]
 
 
-def codex_files(root):
-    """The newest rollout files, at most CODEX_FILES, by last change, from the newest CODEX_DAYS day folders."""
+def flat_files(folder, pick, entries):
+    """(last change, path) of the regular files (no links) directly in folder whose name pick() accepts; at most
+    `entries` entries are looked at."""
+    out = []
+    try:
+        with os.scandir(folder) as it:
+            for n, e in enumerate(it):
+                if n >= entries:
+                    break
+                try:
+                    if pick(e.name) and e.is_file(follow_symlinks=False):
+                        out.append((e.stat(follow_symlinks=False).st_mtime, e.path))
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    return out
+
+
+def is_rollout(name):
+    return name.startswith("rollout-") and name.endswith(".jsonl")
+
+
+def codex_files(base):
+    """The newest rollout files, at most CODEX_FILES, by last change: from the newest CODEX_DAYS day folders of
+    sessions/ and from archived_sessions/ together."""
     days = []
-    for y in subdirs(root, 4):
+    root = os.path.join(base, "sessions")
+    for y in subdirs(root, 4) if real_dir(root) else []:
         for m in subdirs(y, 2):
             for d in subdirs(m, 2):
                 days.append(d)
@@ -1024,15 +1073,10 @@ def codex_files(root):
             break
     files = []
     for d in days:
-        try:
-            with os.scandir(d) as it:
-                for n, e in enumerate(it):
-                    if n >= CODEX_DAY_ENTRIES:
-                        break
-                    if e.name.startswith("rollout-") and e.name.endswith(".jsonl") and e.is_file(follow_symlinks=False):
-                        files.append((e.stat(follow_symlinks=False).st_mtime, e.path))
-        except OSError:
-            continue
+        files += flat_files(d, is_rollout, CODEX_DAY_ENTRIES)
+    archive = os.path.join(base, "archived_sessions")
+    if real_dir(archive):
+        files += flat_files(archive, is_rollout, FLAT_ENTRIES)
     files.sort(reverse=True)
     return [f for _, f in files[:CODEX_FILES]]
 
@@ -1064,8 +1108,32 @@ def lines_backward(fd, size):
         yield carry
 
 
+def newest_in_file(path, needles, parse):
+    """The first figure parse(line) gives, reading the file's tail backward (lines_backward), looking only at lines
+    that hold every one of needles; None when there is none. The file is opened without following a link, and only a
+    regular file is read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        for raw in lines_backward(fd, st.st_size):
+            if all(n in raw for n in needles):
+                got = parse(raw)
+                if got is not None:
+                    return got
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return None
+
+
 def event_time(ev):
-    ts = ev.get("timestamp")
+    ts = ev.get("timestamp") if isinstance(ev, dict) else None
     if isinstance(ts, str):
         m = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{1,9})?Z", ts)
         if m:
@@ -1095,43 +1163,33 @@ def codex_weekly(ev, t, at):
     return None
 
 
+def codex_line(raw, t):
+    """(used pct, reset, event time) from one rollout line holding a weekly token_count event, else None."""
+    try:
+        ev = json.loads(raw.decode("utf-8"), parse_constant=no_constant)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    at = event_time(ev)
+    if at is None or at > t:
+        return None                     # undated, or dated after now: not a figure whose age is known
+    got = codex_weekly(ev, t, at)
+    return None if got is None else got + (at,)
+
+
 def codex_figure(t):
-    """(used pct, reset, read at) of the newest weekly figure in Codex's session logs, or (None, why)."""
-    root = codex_root()
-    if root is None or not os.path.isdir(root) or os.path.islink(root):
+    """(used pct, reset, read at) of the newest weekly figure in Codex's session logs, live and archived, or (None,
+    why). Read only: nothing is recorded (observe_codex records it)."""
+    base = codex_base()
+    if not base or not (real_dir(os.path.join(base, "sessions")) or real_dir(os.path.join(base, "archived_sessions"))):
         return None, "no Codex sessions folder"
-    files = codex_files(root)
+    files = codex_files(base)
     if not files:
-        return None, "no Codex session file in the newest %d day folders" % CODEX_DAYS
+        return None, "no Codex session file in the newest %d day folders or the archive" % CODEX_DAYS
     best = None
     for path in files:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
-        except OSError:
-            continue
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            for raw in lines_backward(fd, st.st_size):
-                if b'"token_count"' not in raw or b'"rate_limits"' not in raw:
-                    continue
-                try:
-                    ev = json.loads(raw.decode("utf-8"), parse_constant=no_constant)
-                except (ValueError, UnicodeDecodeError, RecursionError):
-                    continue
-                at = event_time(ev)
-                if at is None or at > t:
-                    continue            # undated, or dated after now: not a figure whose age is known
-                got = codex_weekly(ev, t, at)
-                if got is not None:
-                    if best is None or at > best[2]:
-                        best = (got[0], got[1], at)
-                    break               # the newest weekly event of this file
-        except OSError:
-            continue
-        finally:
-            os.close(fd)
+        got = newest_in_file(path, (b'"token_count"', b'"rate_limits"'), lambda raw: codex_line(raw, t))
+        if got is not None and (best is None or got[2] > best[2]):
+            best = got
     if best is None:
         return None, "no weekly figure in the newest %d Codex session file(s)" % len(files)
     return best
@@ -1159,9 +1217,10 @@ def cmd_observe_codex(defaults, args):
 
 # --- Claude Code's stream-json --------------------------------------------------------------------------------------
 
-def claude_event_weekly(ev, t):
+def claude_event_weekly(ev, t, at=None):
     """(used pct, reset) from a rate_limit_event's weekly window, else None. utilization is a fraction (above 1 when
-    usage runs past the cap). t is also the figure's own time: an event is dated when its line is received."""
+    usage runs past the cap). at: the figure's own time; by default t, as an event on a stream is dated when its line
+    is received."""
     if not isinstance(ev, dict) or ev.get("type") != "rate_limit_event":
         return None
     info = ev.get("rate_limit_info")
@@ -1175,7 +1234,7 @@ def claude_event_weekly(ev, t):
         util, reset_v = number(info.get("utilization")), info.get("resetsAt")
     else:
         return None
-    reset = unix_reset(reset_v, t, t)
+    reset = unix_reset(reset_v, t, t if at is None else at)
     if util is None or not 0 <= util <= UTIL_MAX or reset is None:
         return None
     return min(100, int(round(util * 100))), reset
@@ -1215,6 +1274,113 @@ def stream_line_weekly(raw):
     t = now()
     got = claude_event_weekly(ev, t)
     return None if got is None else got + (t,)
+
+
+# --- a runtime's Claude stream logs ---------------------------------------------------------------------------------
+# A runtime that keeps the Claude Code streams of its sessions in log files (one folder, the runtime adapter names it;
+# the core names none) gives a fresh Claude figure after every turn on the machine, at no cost. The logs hold whole
+# sessions, so only lines that contain "rate_limit_event" are parsed, and of those only the weekly window, its reset and
+# the event's time are kept: nothing else from a log is printed, kept or written.
+
+# A runtime's wrapper prefix, exactly: "[<UTC time>] <WORD>: " right before the JSON object.
+LOG_PREFIX = re.compile(rb"\[([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?Z\] "
+                        rb"[A-Z][A-Z0-9_]{0,31}: (?=\{)")
+WRAP_DEPTH = 3                  # maps a rate_limit_event may sit inside, at most, in a runtime's log line
+
+
+def find_rate_limit_event(o, depth=0):
+    """The rate_limit_event in a log line's JSON: the object itself (bare stream-json), or one inside a runtime's
+    wrapper, found through map values only, at most WRAP_DEPTH maps down. An object with another "type" is a message of
+    the session, not a wrapper, and is not looked into (its content is session content); neither are lists."""
+    if not isinstance(o, dict):
+        return None
+    kind = o.get("type")
+    if kind == "rate_limit_event":
+        return o
+    if kind is not None or depth >= WRAP_DEPTH:
+        return None
+    for v in o.values():
+        got = find_rate_limit_event(v, depth + 1)
+        if got is not None:
+            return got
+    return None
+
+
+def claude_log_line(raw, t):
+    """(used pct, reset, event time) from one log line holding a weekly rate_limit_event, else None. The line may be
+    exactly one of two shapes: bare stream-json (the line is one JSON object), or a runtime's wrapper (the prefix
+    "[<UTC time>] <WORD>: ", WORD in capitals, then one JSON object). Anything else before the object (other text, a
+    tool's output) or after it (other than white space) makes the line no figure. The event's time is that prefix's
+    time, else the wrapper's or the event's "timestamp"; an undated event, or one dated after now, is no figure.
+    Nothing in the line is evaluated: the JSON is parsed whole by the standard reader only."""
+    m = LOG_PREFIX.match(raw)
+    if m is None and not raw.startswith(b"{"):
+        return None
+    try:
+        o = json.loads(raw[m.end() if m else 0:].decode("utf-8"), parse_constant=no_constant)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    ev = find_rate_limit_event(o)
+    if ev is None:
+        return None
+    at = None
+    if m is not None:
+        try:
+            at = parse_time(m.group(1).decode("ascii") + "Z")
+        except ValueError:
+            return None
+    at = at or event_time(o) or event_time(ev)
+    if at is None or at > t:
+        return None
+    got = claude_event_weekly(ev, t, at)
+    return None if got is None else got + (at,)
+
+
+def is_log(name):
+    return name.endswith(".log") or name.endswith(".jsonl")
+
+
+def claude_logs_figure(folder, t):
+    """(used pct, reset, read at) of the newest weekly figure in a folder of Claude stream logs, or (None, why). The
+    newest CLAUDE_LOG_FILES *.log and *.jsonl files directly in it (no link followed, regular files only), each read as
+    Codex's are (its last CODEX_TAIL bytes, last line first, lines over LINE_MAX skipped); the newest weekly event of
+    each file, and of those the one with the latest time. Read only: nothing is recorded (observe_claude_logs does)."""
+    folder = folder.rstrip("/") or "/"
+    if not real_dir(folder):
+        return None, "the Claude log folder is not there (or is a link)"
+    files = sorted(flat_files(folder, is_log, FLAT_ENTRIES), reverse=True)[:CLAUDE_LOG_FILES]
+    if not files:
+        return None, "no log file in the Claude log folder"
+    best = None
+    for _, path in files:
+        got = newest_in_file(path, (b'"rate_limit_event"',), lambda raw: claude_log_line(raw, t))
+        if got is not None and (best is None or got[2] > best[2]):
+            best = got
+    if best is None:
+        return None, "no weekly rate_limit_event in the newest %d Claude log file(s)" % len(files)
+    return best
+
+
+def observe_claude_logs(folder, t, quiet_on_problems):
+    """Record the newest weekly Claude figure of a log folder, dated at its event's time; (figure or None, why none)."""
+    got = claude_logs_figure(folder, t)
+    if got[0] is None:
+        return None, got[1]
+    pct, reset, at = got
+    record_real("claude", pct, reset, at, dated=True, quiet_on_problems=quiet_on_problems)
+    return got, None
+
+
+def cmd_observe_claude_logs(defaults, args):
+    got, _ = take(args, {"--dir": True}, (0,))
+    if not got.get("--dir"):
+        raise Fail("--dir is needed: the folder where the runtime keeps its Claude stream logs", 64)
+    t = now()
+    fig, why = observe_claude_logs(got["--dir"], t, False)
+    if fig is None:
+        raise Fail("claude: nothing recorded (%s)" % why)
+    say("claude: %d%% used, read %s, resets %s" % (fig[0], short(fig[2]), short(fig[1])))
+    return 0
 
 
 # --- refresh: one tiny live prompt, read by this process ----------------------------------------------------------------
@@ -1413,12 +1579,16 @@ def cmd_refresh(defaults, args):
 
 # --- the reports ----------------------------------------------------------------------------------------------------
 
-def report(defaults, names_wanted):
-    """Read Codex's logs first (a real figure, recorded), then the ledger; (time, judgements, problems)."""
+def report(defaults, names_wanted, claude_logs=None):
+    """Read Codex's logs, and the runtime's Claude logs when a folder is given, first (real figures, recorded), then
+    the ledger; (time, judgements, problems)."""
     t = now()
     if names_wanted is None or "codex" in names_wanted:
         PROGRESS.step("reading Codex's session logs")
         observe_codex(t, True)
+    if claude_logs and (names_wanted is None or "claude" in names_wanted):
+        PROGRESS.step("reading the runtime's Claude logs")
+        observe_claude_logs(claude_logs, t, True)
     PROGRESS.step("reading the usage ledger")
     usage, records, problems = snapshot(defaults)
     names = names_wanted or providers(usage, records)
@@ -1426,9 +1596,9 @@ def report(defaults, names_wanted):
 
 
 def cmd_estimate(defaults, args):
-    got, pos = take(args, {"--json": False}, (0, 1))
+    got, pos = take(args, {"--json": False, "--claude-logs": True}, (0, 1))
     name = check_field("provider", pos[0], "the provider") if pos else None
-    t, js, problems = report(defaults, [name] if name else None)
+    t, js, problems = report(defaults, [name] if name else None, got.get("--claude-logs"))
     if "--json" in got:
         say(json.dumps({"now": fmt(t), "providers": js, "problems": problems}, sort_keys=True))
     else:
@@ -1467,9 +1637,9 @@ def claim_refresh_start(defaults, provider):
 
 
 def cmd_may_start(defaults, args):
-    got, pos = take(args, {"--urgent": False}, (1,))
+    got, pos = take(args, {"--urgent": False, "--claude-logs": True}, (1,))
     provider = check_field("provider", pos[0], "the provider")
-    t, js, problems = report(defaults, [provider])
+    t, js, problems = report(defaults, [provider], got.get("--claude-logs"))
     j = js[0]
     if "--urgent" not in got and j["refresh_start"] == "open":
         t, j, problems = claim_refresh_start(defaults, provider)
@@ -1489,7 +1659,8 @@ def cmd_may_start(defaults, args):
 
 COMMANDS = {"start": cmd_start, "end": cmd_end, "limit": cmd_limit, "observe": cmd_observe,
             "observe-statusline": cmd_observe_statusline, "observe-codex": cmd_observe_codex,
-            "observe-claude-stream": cmd_observe_claude_stream, "estimate": cmd_estimate, "may-start": cmd_may_start,
+            "observe-claude-stream": cmd_observe_claude_stream, "observe-claude-logs": cmd_observe_claude_logs,
+            "estimate": cmd_estimate, "may-start": cmd_may_start,
             "refresh": cmd_refresh}
 
 
@@ -1513,7 +1684,19 @@ def main(argv):
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(sys.argv[1:]))
-    except Fail as e:
-        warn(str(e))
-        sys.exit(e.code)
+        try:
+            code = main(sys.argv[1:])
+        except Fail as e:
+            code = e.code
+            warn(str(e))
+    except KeyboardInterrupt:
+        code = 130
+    except SystemExit:
+        raise
+    except BaseException:  # noqa: B036 (one fixed line, never a traceback with values in it)
+        try:
+            sys.stderr.write("factory-usage: internal error; report it to the factory repo\n")   # out: fixed
+        except BaseException:  # noqa: B036
+            pass
+        code = 70
+    sys.exit(code)

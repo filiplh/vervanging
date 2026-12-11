@@ -56,7 +56,7 @@
 #
 # Every output line starts with what it is: update, current, edited, keep, discard, staged, proposed, written,
 # summary, rolled back.
-# Exit codes: 0 an update is ready (check), done (run) or rolled back; 1 error, the target is as it was; 2 bad usage;
+# Exit codes: 0 an update is ready (check), done (run) or rolled back; 1 error, the target is as it was; 64 bad usage;
 # 3 edited core files need a decision (listed as "edited"); 4 the project already has this version: nothing to do,
 # nothing written.
 #
@@ -73,7 +73,7 @@ die() { echo "$prog: $*" >&2; exit 1; }
 # Progress lines on stderr (factory-progress.sh next to this file: on for a terminal; FACTORY_PROGRESS=1/0 forces them).
 here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || here=.
 if [ -f "$here/factory-progress.sh" ]; then . "$here/factory-progress.sh"; else progress_step() { :; }; progress_count() { :; }; fi
-usage() { sed -n '7,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
 [ $# -gt 0 ] || usage
 cmd=$1; shift
@@ -117,7 +117,7 @@ fi
 # never through a symlink, and leaves every write to factory-install's fs-tool, which writes the same way (a temporary
 # file and rename(2) in the folder that was checked).
 engine() {
-  python3 - "$@" <<'PY'
+  python3 -I -B - "$@" <<'PY'
 import difflib, hashlib, json, os, re, secrets, shutil, stat, subprocess, sys
 
 PROG = "factory-update"
@@ -377,7 +377,7 @@ def decisions(path):
                 (keep if what == "keep" else discard).add(rel)
     both = keep & discard
     if both:
-        raise Stop("both --keep and --discard for: " + ", ".join(sorted(both)), 2)
+        raise Stop("both --keep and --discard for: " + ", ".join(sorted(both)), 64)
     return keep, discard
 
 
@@ -416,11 +416,11 @@ def assess(source, target, dec_path):
         raise Stop("the source %s and the installed %s differ only in build metadata; a person decides" % (new, old))
     unknown = sorted((keep | discard) - set(edited))
     if unknown:
-        raise Stop("--keep/--discard name files that are not edited core files: " + ", ".join(unknown), 2)
+        raise Stop("--keep/--discard name files that are not edited core files: " + ", ".join(unknown), 64)
     bad_keep = sorted(r for r in keep if edited[r] != "edited")
     if bad_keep:
         raise Stop("only an edited file can be kept; these can only be discarded (the core's file is written there): "
-                   + ", ".join(bad_keep), 2)
+                   + ", ".join(bad_keep), 64)
     undecided = [r for r in edited if r not in keep and r not in discard]
     for rel in sorted(edited):
         if rel in keep:
@@ -1076,7 +1076,7 @@ def main(argv):
         return 0
     if cmd == "summary":
         return summary(*argv[1:7])
-    raise Stop("unknown engine command", 2)
+    raise Stop("unknown engine command", 64)
 
 
 try:

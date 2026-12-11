@@ -2,7 +2,7 @@
 
 **What it is:** a child stops on a usage or rate limit of its provider ("usage limit", "rate limit", "429", "limit
 reached"), sometimes with a reset time. On subscriptions the scarce resource is the usage window, so the factory runs
-fewer children, never weaker ones (decision 10, L19).
+fewer children, never weaker ones.
 
 - **Never** change a tier, a model, an effort or a provider because of a limit.
 - The limit belongs to one provider. Back off only the children that run on it (read each child's spec: builders and
@@ -71,7 +71,7 @@ schedule_task
 - **Remove:** only the owner named in the record removes a wake: `delete_scheduled_task` with its `scheduledTaskId`,
   then set the record's wake to `none`. `next wake` stays, unless the back-off has ended.
 
-Besides the [night wake](../t3.md#night-wake), this is the only use of `schedule_task` in the factory. Never `interval`, a background `sleep` or a loop.
+`schedule_task` has only the uses the adapter lists in [Tools the factory uses](../t3.md#tools-the-factory-uses): this wake, the [night wake](../t3.md#night-wake) and a [follow-up task](../t3.md#follow-up). Never `interval`, a background `sleep` or a loop.
 
 ## When a child stops on a limit
 
