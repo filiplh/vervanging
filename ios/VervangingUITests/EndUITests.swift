@@ -98,6 +98,33 @@ final class EndUITests: XCTestCase {
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "ending again counts it once")
     }
 
+    /// A double tap on Einde match keeps the end screen (#282): the end redraws the button as Nieuwe match within a
+    /// frame, and the second tap lands on it within 600 ms of Einde match, so it is ignored. A tap after that opens setup.
+    @MainActor
+    func testADoubleTapOnEindeMatchKeepsTheEndScreen() throws {
+        try plantRoster(12)
+        try startMatch()
+        for next in 2...12 { tapWissel(expecting: "Blok \(next) van 12") }
+        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["live.wissel"].label, "Einde match")
+        Thread.sleep(forTimeInterval: max(0, 0.7 - Date().timeIntervalSince(lastWissel)))
+        app.buttons["live.wissel"].doubleTap()
+        let endedAt = Date()
+
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        let newMatch = app.buttons["live.newMatch"]
+        XCTAssertTrue(newMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitFor(app.buttons["live.undo"], enabled: true), "Ongedaan maken is still in reach")
+        XCTAssertTrue(app.navigationBars["Einde match"].exists, "still on the end screen")
+        XCTAssertFalse(app.navigationBars["Match"].exists, "setup did not open")
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "the match ended once")
+
+        // After the interval Nieuwe match opens setup as before.
+        Thread.sleep(forTimeInterval: max(0, 0.7 - Date().timeIntervalSince(endedAt)))
+        newMatch.tap()
+        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+    }
+
     // MARK: - Wis geschiedenis
 
     @MainActor

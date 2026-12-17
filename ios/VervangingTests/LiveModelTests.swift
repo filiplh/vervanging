@@ -148,6 +148,32 @@ struct LiveModelTests {
         #expect(!model.state.ended)
     }
 
+    @Test func aNieuweMatchTapWithinSixHundredMillisecondsOfEindeMatchIsIgnored() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        #expect(!model.newMatchTapCounts(), "no Nieuwe match while the match runs")
+        wissel(model, clock, times: 11)
+        at(clock, 0)
+        model.tapWissel()
+        #expect(model.state.ended)
+        at(clock, 0.1) // the redraw put Nieuwe match under the finger (#282)
+        #expect(!model.newMatchTapCounts(), "the second tap of a double tap on Einde match")
+        at(clock, 0.599)
+        #expect(!model.newMatchTapCounts(), "an ignored tap does not restart the time, still within 600 ms")
+        #expect(model.state.ended)
+        at(clock, LiveModel.doubleTapInterval)
+        #expect(model.newMatchTapCounts(), "600 ms after Einde match it counts")
+    }
+
+    @Test func aNieuweMatchTapAfterARelaunchOnTheEndScreenCounts() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        wissel(model, clock, times: 12)
+        #expect(model.state.ended)
+        let again = LiveModel(match: try #require(store.load()), store: store, now: { clock.now })
+        #expect(again.newMatchTapCounts(), "no Einde match tap in this launch")
+    }
+
     func player(_ model: LiveModel, _ id: Int) throws -> Player { try #require(model.players.first { $0.id == id }) }
 
     /// Sets the clock to `seconds` after the reference date, so a gap of exactly `doubleTapInterval` from 0 is exact.
