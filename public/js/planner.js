@@ -448,23 +448,47 @@ export function replanRemaining({ grid, players, available = players, fromBlock,
 
 // Blocks per player for the rest of the match when who may play changes (uit, terug): the places left after
 // `fromBlock` go one by one to the available player with the fewest blocks so far (ties: lowest number), so the match
-// totals end as equal as the remaining blocks allow (decision #11).
-export function evenTargets({ grid, players, available, fromBlock }) {
+// totals end as equal as the remaining blocks allow (decision #11). `bonus` holds the blocks each player got through
+// Extra minuten (decision #25), which stay on top: the totals are levelled as if those blocks had gone to the team
+// (not counted for the player, one more place to share per block), and then each such place is taken back from the
+// player without a reward who got the last place, so the reward never costs the rewarded player their own share.
+export function evenTargets({ grid, players, available, fromBlock, bonus = {} }) {
   const left = grid.length - fromBlock;
   const counts = Object.fromEntries(players.map((p) => [p, 0]));
   for (const court of grid.slice(0, fromBlock)) for (const p of court) counts[p] += 1;
+  const reward = (p) => bonus[p] ?? 0;
+  for (const p of players) counts[p] -= reward(p);
   const extra = Object.fromEntries(players.map((p) => [p, 0]));
   const pool = players.filter((p) => available.includes(p)).sort((a, b) => a - b);
-  for (let place = 0; place < ON_COURT * left; place++) {
+  const places = ON_COURT * left;
+  const shared = pool.reduce((sum, p) => sum + reward(p), 0);
+  const given = []; // who got each place, in order
+  for (let place = 0; place < places + shared; place++) {
     let best = null;
     for (const p of pool) {
       if (extra[p] >= left) continue;
       if (best === null || counts[p] + extra[p] < counts[best] + extra[best]) best = p;
     }
-    if (best === null) throw new PlanError(`at least ${ON_COURT} players must be available`);
+    if (best === null) {
+      if (place < places) throw new PlanError(`at least ${ON_COURT} players must be available`);
+      break; // no room for the reward's places: every available player plays every block left
+    }
     extra[best] += 1;
+    given.push(best);
   }
-  return Object.fromEntries(players.map((p) => [p, counts[p] + extra[p]]));
+  // Take the reward's places back: the last ones given to a player without a reward (only when every place went to
+  // rewarded players, the last ones given at all).
+  let back = given.length - places;
+  for (const anyone of [false, true]) {
+    for (let i = given.length - 1; i >= 0 && back > 0; i--) {
+      const p = given[i];
+      if (p === null || (!anyone && reward(p) > 0)) continue;
+      extra[p] -= 1;
+      given[i] = null;
+      back -= 1;
+    }
+  }
+  return Object.fromEntries(players.map((p) => [p, counts[p] + reward(p) + extra[p]]));
 }
 
 export function blockCounts(grid, players) {

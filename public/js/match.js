@@ -231,7 +231,10 @@ function respread(state, out, replaced, fixedNext = null) {
   const base = copyGrid(state.grid);
   if (fixedNext) base[state.block] = sorted(fixedNext);
   const fromBlock = fixedNext ? state.block + 1 : state.block;
-  const targets = evenTargets({ grid: base, players: state.players, available: avail, fromBlock });
+  // The blocks earned through Extra minuten stay on top of the levelled totals (decision #25).
+  const bonus = {};
+  for (const p of state.extra ?? []) bonus[p] = (bonus[p] ?? 0) + 1;
+  const targets = evenTargets({ grid: base, players: state.players, available: avail, fromBlock, bonus });
   const actual = actualGrid(base, state.block, replaced);
   const credited = blockCounts(base.slice(0, fromBlock), state.players);
   const onCourtCounts = blockCounts(actual.slice(0, fromBlock), state.players);
