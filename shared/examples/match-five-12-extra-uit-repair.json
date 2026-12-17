@@ -1,0 +1,26 @@
+{
+  "name": "match-five-12-extra-uit-repair",
+  "kind": "match",
+  "actions": [
+    "extra",
+    "keep",
+    "uit",
+    "wissel"
+  ],
+  "args": [
+    "match",
+    "--players",
+    "12",
+    "--start",
+    "1,2,3,4,5",
+    "--schedule",
+    "five",
+    "--seed",
+    "2",
+    "--actions",
+    "wissel:keep=2:extra,wissel*3,uit=10,wissel*8"
+  ],
+  "exitStatus": 0,
+  "stdout": "{\"block\":8,\"blocks\":8,\"ended\":true,\"onCourt\":[2,4,7,8,12],\"minutes\":{\"1\":1200,\"2\":1500,\"3\":1200,\"4\":1500,\"5\":900,\"6\":600,\"7\":900,\"8\":900,\"9\":900,\"10\":600,\"11\":900,\"12\":900},\"extraSeconds\":{\"1\":0,\"2\":300,\"3\":0,\"4\":0,\"5\":0,\"6\":0,\"7\":0,\"8\":0,\"9\":0,\"10\":0,\"11\":0,\"12\":0},\"overview\":[{\"player\":1,\"seconds\":1200,\"onCourt\":false,\"out\":false},{\"player\":2,\"seconds\":1500,\"onCourt\":true,\"out\":false},{\"player\":3,\"seconds\":1200,\"onCourt\":false,\"out\":false},{\"player\":4,\"seconds\":1500,\"onCourt\":true,\"out\":false},{\"player\":5,\"seconds\":900,\"onCourt\":false,\"out\":false},{\"player\":6,\"seconds\":600,\"onCourt\":false,\"out\":false},{\"player\":7,\"seconds\":900,\"onCourt\":true,\"out\":false},{\"player\":8,\"seconds\":900,\"onCourt\":true,\"out\":false},{\"player\":9,\"seconds\":900,\"onCourt\":false,\"out\":false},{\"player\":10,\"seconds\":600,\"onCourt\":false,\"out\":true},{\"player\":11,\"seconds\":900,\"onCourt\":false,\"out\":false},{\"player\":12,\"seconds\":900,\"onCourt\":true,\"out\":false}]}\n",
+  "stderr": ""
+}
