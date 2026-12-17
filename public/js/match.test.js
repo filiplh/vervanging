@@ -333,6 +333,30 @@ test('in the zone at the second-to-last change keeps the cap of 3 (repair when n
   }
 });
 
+// #279 (audit F004): here no direct swap-back holds the sub cap, so keepOn replans to the original totals. Trying the
+// two replan targets the other way round (the difference first) ends with player 8 at 1800 and player 2 at 1400. The
+// Swift twin is MatchTests.inTheZoneWhereNoSwapBackHoldsTheCapReplansToThePlannedTotals; the shared example is
+// match-equal-8-zone-replan.
+test('in the zone where no swap-back holds the cap: the replan gives everyone their planned total', () => {
+  const plan = makePlan({ players: players(8), start: [1, 2, 3, 4, 5], schedule: 'equal', seed: 3 });
+  const atEight = times(startMatch(plan), 7); // block 8
+  assert.deepEqual(nextChange(atEight), { off: [7, 8], on: [2, 4] });
+  const next = wissel(atEight, { keep: 8 });
+  assert.deepEqual(next.grid, [
+    [1, 2, 3, 4, 5], [2, 4, 5, 6, 8], [2, 3, 6, 7, 8], [1, 3, 4, 7, 8], [1, 4, 5, 6, 7], [2, 4, 5, 6, 8],
+    [2, 3, 5, 7, 8], [1, 3, 6, 7, 8], [1, 3, 4, 6, 8], [1, 2, 4, 5, 6], [2, 3, 4, 5, 7], [1, 2, 5, 7, 8],
+  ]);
+  // The direct swap-back changes the next block and one later block; the replan here changes every later block.
+  const changed = [9, 10, 11].filter((b) => JSON.stringify(next.grid[b]) !== JSON.stringify(plan.grid[b]));
+  assert.ok(changed.length > 1, `a replan, not a swap-back: later blocks changed ${changed}`);
+  assert.ok(maxSubsFrom(next.grid, atEight.block - 1) <= 3, 'never more than 3 subs per change');
+  const end = times(next, 5);
+  assert.equal(end.ended, true);
+  assert.deepEqual(minutesSoFar(end), { 1: 1400, 2: 1600, 3: 1400, 4: 1600, 5: 1600, 6: 1400, 7: 1400, 8: 1600 });
+  const planned = blockCounts(plan.grid, plan.players);
+  for (const p of plan.players) assert.equal(minutesSoFar(end)[p], planned[p] * 200, `player ${p}: the planned total`);
+});
+
 // ---------- review of PR #19: mixed actions ----------
 
 test('F1: a player marked uit cannot be kept on in the zone', () => {

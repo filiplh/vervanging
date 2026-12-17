@@ -75,6 +75,8 @@ export const EXAMPLES = [
   ['match-equal-10-zone', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4')]],
   ['match-equal-10-zone-bench', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4:bench=8')]],
   ['match-equal-10-zone-undo', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4,undo,wissel*2')]],
+  // #279: no direct swap-back holds the sub cap here, so in the zone takes the replan to the original totals.
+  ['match-equal-8-zone-replan', ['match', ...P(8, '1,2,3,4,5', 'equal', '--seed', '3', '--actions', 'wissel*7,wissel:keep=8,wissel*5')]],
   ['match-equal-10-extra', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4:extra')]],
   ['match-equal-10-extra-bench', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4:extra:bench=8')]],
   ['match-five-10-extra-full', ['match', ...P(10, '1,2,3,4,5', 'five', '--actions', 'wissel:keep=3:extra,wissel*7')]],
