@@ -291,6 +291,28 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         #expect(targets.values.reduce(0, +) == 60)
     }
 
+    // #280: the twin of "evenTargets keeps the Extra minuten blocks on top of the levelled share" in planner.test.js.
+    @Test func evenTargetsKeepsTheExtraMinutenBlocksOnTopOfTheLevelledShare() throws {
+        // 7 players, 5 blocks, 2 played: players 1-4 have 2 blocks, 5 and 6 one, 7 none; 15 places left, at most 3 each.
+        let grid = [[1, 2, 3, 4, 5], [1, 2, 3, 4, 6], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5]]
+        func targets(available: [Int] = range(7), players: [Int] = range(7),
+                     bonus: [Int: Int] = [:]) throws -> [Int: Int] {
+            try Planner.evenTargets(grid: grid, players: players, available: available, fromBlock: 2, bonus: bonus)
+        }
+        #expect(try targets() == [1: 4, 2: 4, 3: 4, 4: 4, 5: 3, 6: 3, 7: 3])
+        // Player 4's second block was Extra minuten: levelled as one block (share 4), plus the reward; player 3 got
+        // the last place without a reward, so that place goes back.
+        #expect(try targets(bonus: [4: 1]) == [1: 4, 2: 4, 3: 3, 4: 5, 5: 3, 6: 3, 7: 3])
+        #expect(try targets(bonus: [1: 1]) == [1: 5, 2: 4, 3: 4, 4: 3, 5: 3, 6: 3, 7: 3])
+        // An empty or zero bonus changes nothing; the places still add up.
+        #expect(try targets(bonus: [2: 0]) == targets())
+        #expect(try targets(bonus: [1: 1, 4: 1]).values.reduce(0, +) == 25)
+        // A rewarded player who is out gets nothing more, and their reward takes no place from the others.
+        #expect(try targets(available: [2, 3, 4, 5, 6, 7], bonus: [1: 1]) == targets(available: [2, 3, 4, 5, 6, 7]))
+        // No room for the reward's place (every available player plays every block left): the targets are those blocks.
+        #expect(try targets(available: range(5), players: range(6), bonus: [1: 1]) == [1: 5, 2: 5, 3: 5, 4: 5, 5: 4, 6: 1])
+    }
+
     @Test func replanRemainingKeepsTheFixedBlocksMeetsTheTargetsAndTheCapOfThree() throws {
         let plan = try plan(12, seed: 2)
         let available = range(12).filter { $0 != 3 }

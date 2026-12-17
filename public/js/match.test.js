@@ -656,6 +656,10 @@ test('extra minuten then uit or terug: the reward stays on top of the levelled s
             if (met) { replanned += 1; assert.equal(total, targets[keep], label); } else assert.ok(total >= targets[keep], label);
             assert.equal(extraSeconds(end)[keep], plan.blockSeconds, label);
             assert.ok(capHolds(livePlan(after), after.block - 1, after.out), label);
+            // Whatever the targets: without the reward block, the player is never below every teammate who stayed.
+            const stayed = end.players.filter((p) => p !== keep && p !== back && !end.out.includes(p));
+            const lowest = Math.min(...stayed.map((p) => minutesSoFar(end)[p] / plan.blockSeconds));
+            assert.ok(total - 1 >= lowest, `${label}: the reward is not levelled away (${total} vs ${lowest})`);
           }
         }
       }
