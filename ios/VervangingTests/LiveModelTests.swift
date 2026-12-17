@@ -165,6 +165,44 @@ struct LiveModelTests {
         #expect(model.newMatchTapCounts(), "600 ms after Einde match it counts")
     }
 
+    /// Einde match, Ongedaan maken, then a quick tap on the main button (#284 review). Undo does not restart the time:
+    /// the 600 ms run from the Einde match tap that counted, so a quick Einde match after the undo is ignored as the
+    /// second tap of a double tap would be, and the end that does go through starts a new 600 ms for Nieuwe match.
+    @Test func afterEindeMatchAndUndoTheMainButtonKeepsTheTimeOfTheEindeMatchTap() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        let history = HistoryStore(directory: directory)
+        wissel(model, clock, times: 11)
+        at(clock, 0)
+        model.tapWissel()
+        #expect(model.state.ended)
+        #expect(history.load().matches.count == 1)
+        model.undo()
+        #expect(model.isRunning)
+        #expect(model.state.block == 12)
+        #expect(history.load().matches.isEmpty, "the undo takes the match out of the history")
+        #expect(!model.newMatchTapCounts(), "no Nieuwe match while the match runs again")
+
+        at(clock, 0.3)
+        model.tapWissel()
+        #expect(model.isRunning, "Einde match within 600 ms of the last one that counted is ignored")
+        #expect(model.wissels == 12)
+        at(clock, LiveModel.doubleTapInterval)
+        model.tapWissel()
+        #expect(model.state.ended, "600 ms after the first Einde match; the undo did not restart the time")
+        #expect(model.wissels == 13)
+        #expect(history.load().matches.count == 1, "ending again counts it once")
+
+        at(clock, LiveModel.doubleTapInterval + 0.1)
+        #expect(!model.newMatchTapCounts(), "the new end starts its own 600 ms")
+        at(clock, 2 * LiveModel.doubleTapInterval - 0.001)
+        #expect(!model.newMatchTapCounts())
+        at(clock, 2 * LiveModel.doubleTapInterval)
+        #expect(model.newMatchTapCounts())
+        #expect(model.state.ended)
+        #expect(history.load().matches.count == 1)
+    }
+
     @Test func aNieuweMatchTapAfterARelaunchOnTheEndScreenCounts() throws {
         let clock = Clock()
         let model = model(try Self.started(), clock: clock)
