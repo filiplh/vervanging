@@ -377,17 +377,23 @@ extension Planner {
     }
 
     /// Tries a cap of 2 subs with the strict limits, then the cap of 2 without the stint limit, then a cap of 3 with
-    /// the strict limits, then drops the stint limit, then the sit limit (never the cap of 3; plan assumption A3).
-    /// Before it drops a limit, or goes from the cap of 2 to the cap of 3 (#187), it runs the complete search
+    /// the strict limits, then drops the stint limit, then relaxes the sit limit (never the cap of 3; plan assumption
+    /// A3). Before it drops a limit, or goes from the cap of 2 to the cap of 3 (#187), it runs the complete search
     /// (`completeFill`, #169): with that limit, or at the cap of 2 within the sit limit. The quick search alone gave
     /// up 15:00 sits for 13 players in the 5-minute schedule, and took a 3rd sub for 11 players in the equal schedule,
     /// where plans without it exist. It moves on when that search is `impossible` (a proof) or `exhausted` (its
-    /// budget of `completeBudget` nodes ran out). Exhausted moves on without a proof, so that a plan and a live change
-    /// never fail for want of time; ⚠ no case tried up to 16 players exhausts the default budget (see #169's and
-    /// #187's PRs), but that is a measurement, not a proof for every input. The complete levels draw nothing from
-    /// `random`, so every quick level draws what it drew before them. `level` in the result says how far it went (0
-    /// to 6). With `maxLevel`, it goes no further than that level, leaves out the levels before it that are looser in
-    /// any limit (the cap of 2 without the stint limit is looser than the cap of 3 with it), and gives nil when no
+    /// budget of `completeBudget` nodes ran out). The sit limit is relaxed one block at a time, each with the
+    /// complete search (#281): 20:00, then 25:00 and so on in the 5-minute schedule, up to no limit, so a relaxed
+    /// plan's longest sit is the shortest one any plan within the cap of 3 has, unless a search ran out of budget; a
+    /// single step to no limit with the quick search gave
+    /// 30:00 sits to 14 and 15 players in the 5-minute schedule, where plans with 20:00 exist. The quick search
+    /// without a sit limit stays as the last level. Exhausted moves on without a proof, so that a plan and a live
+    /// change never fail for want of time; ⚠ no case tried up to 16 players exhausts the default budget (see #169's
+    /// and #187's PRs), but that is a measurement, not a proof for every input. The complete levels draw nothing from
+    /// `random`, so every quick level draws what it drew before them. `level` in the result says how far it went (an
+    /// index into the levels: 0 to 6 + blocks - sit limit in blocks). With `maxLevel`, it goes no further than that
+    /// level, leaves out the levels before it that are looser in any limit (the cap of 2 without the stint limit is
+    /// looser than the cap of 3 with it, and a longer sit limit is looser than a shorter one), and gives nil when no
     /// plan is found up to it, the last level included (#41); without `maxLevel`, it throws PlanError when no level
     /// finds a plan. The quick levels draw from the same `random`.
     public static func searchGrid(prefix: [[Int]], players: [Int], available: [Int]? = nil, targets: [Int: Int],
@@ -403,16 +409,24 @@ extension Planner {
         // taken to keep a stint short, and the cap of 3 comes only after that search found no plan within the sit
         // limit. A quick search without the stint limit would add nothing there: the complete search finds a plan
         // whenever one exists.
-        let levels: [(maxSubs: Int, maxSit: Int, maxStint: Int, budget: Int, sitLimitRelaxed: Bool,
-                      complete: Bool)] = [
+        typealias Level = (maxSubs: Int, maxSit: Int, maxStint: Int, budget: Int, sitLimitRelaxed: Bool,
+                           complete: Bool)
+        let strict: [Level] = [
             (2, sitBlocks, stint, twoSubBudget, false, false),
             (2, sitBlocks, blocks, completeBudget, false, true),
             (3, sitBlocks, stint, nodeBudget, false, false),
             (3, sitBlocks, stint, completeBudget, false, true),
             (3, sitBlocks, blocks, nodeBudget, false, false),
             (3, sitBlocks, blocks, completeBudget, false, true),
-            (3, blocks, blocks, nodeBudget, true, false),
         ]
+        // The sit limit is relaxed one block at a time (#281), each with the complete search, so the first plan found
+        // has the shortest longest sit there is (unless a search ran out of budget). Up to no limit at all: a player
+        // with no blocks to play sits the whole match.
+        let relaxed: [Level] = stride(from: sitBlocks + 1, through: blocks, by: 1).map {
+            (3, $0, blocks, completeBudget, true, true)
+        }
+        // The last resort when every complete search above ran out of budget: the quick search without a sit limit.
+        let levels: [Level] = strict + relaxed + [(3, blocks, blocks, nodeBudget, true, false)]
         let keep = maxLevel.map { levels[$0] }
         for (index, level) in levels.enumerated() {
             if let maxLevel, index > maxLevel { return nil }
