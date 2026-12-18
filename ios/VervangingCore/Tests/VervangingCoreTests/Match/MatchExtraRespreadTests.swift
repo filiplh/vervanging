@@ -117,4 +117,40 @@ private func applyAll(_ state: MatchState, _ actions: [MatchAction]) throws -> M
         #expect(state.minutesSoFar[2] == 1500, "without the move-back the repair gave this block to player 4")
         #expect(state.extraSeconds[2] == 300)
     }
+
+    // #280 exception (owner decision 18 Dec 2026): the rewarded player already plays every block left. After the uit
+    // on court, the next wissel stays as planned without player 3; player 3 then plays every block after it and still
+    // ends level with the others. The difference shows in the minutes; the history keeps the reward.
+    @Test func extraMinutenThenUitTheRewardedPlayerAlreadyPlaysEveryBlockLeftSoTheOthersCatchUp() throws {
+        let plan = try planFor("equal", 9, seed: 2)
+        let state = try times(try MatchState.start(plan).wissel(keep: 3, extra: true), 6)
+        let after = try state.uit(2)
+        let fixedNext = after.block // 0-based index of the next block, which stays as planned
+        #expect(!after.grid[fixedNext].contains(3))
+        for k in (fixedNext + 1)..<plan.blocks { #expect(after.grid[k].contains(3), "block \(k + 1)") }
+        let end = try times(after, plan.blocks)
+        for p in end.players where !end.out.contains(p) { #expect(end.minutesSoFar[p] == 1400, "player \(p)") }
+        #expect(end.extraSeconds[3] == 200)
+    }
+
+    // #280 (owner decision 18 Dec 2026): the move-back after the repair never takes a block from another player who
+    // got Extra minuten. Here players 3 and 7 both got it; lifting 7 could legally replace 3 (most blocks on court),
+    // but player 1 gives up the block instead, and both keep their share plus the reward.
+    @Test func extraMinutenTwiceThenUitWhereOnlyTheRepairFitsARewardedPlayerIsNeverTheOneWhoGivesUpTheBlock() throws {
+        let plan = try planFor("five", 11, seed: 3)
+        var state = try MatchState.start(plan).wissel()
+        state = try state.wissel(keep: 3, extra: true)
+        state = try times(try state.wissel(keep: 7, extra: true), 2)
+        let after = try state.uit(6)
+        let available = after.players.filter { !after.out.contains($0) }
+        let targets = try Planner.evenTargets(grid: after.grid, players: after.players, available: available,
+                                              fromBlock: after.block, bonus: [3: 1, 7: 1])
+        #expect(targets[3] == 5 && targets[7] == 5)
+        #expect(Match.capHolds(after.livePlan, fromChange: after.block - 1, out: after.out))
+        let end = try times(after, plan.blocks)
+        #expect(end.minutesSoFar[3] == 1500, "player 3 keeps the share plus the reward")
+        #expect(end.minutesSoFar[7] == 1500)
+        #expect(end.minutesSoFar[1] == 900, "player 1 gave up the block")
+        #expect(end.extraSeconds[3] == 300 && end.extraSeconds[7] == 300)
+    }
 }

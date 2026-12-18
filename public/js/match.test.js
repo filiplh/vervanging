@@ -700,6 +700,41 @@ test('extra minuten then uit where only the repair fits: the rewarded player is 
   assert.equal(extraSeconds(state)[2], 300);
 });
 
+// #280 exception (owner decision 18 Dec 2026): the rewarded player already plays every block left. After the uit on
+// court, the next wissel stays as planned without player 3; player 3 then plays every block after it and still ends
+// level with the others. The difference shows in the minutes; the history keeps the reward.
+test('extra minuten then uit: the rewarded player already plays every block left, so the others catch up', () => {
+  const plan = planFor('equal', 9, 2);
+  const state = times(wissel(startMatch(plan), { keep: 3, extra: true }), 6);
+  const after = uit(state, 2);
+  const fixedNext = after.block; // 0-based index of the next block, which stays as planned
+  assert.ok(!after.grid[fixedNext].includes(3));
+  for (let k = fixedNext + 1; k < plan.blocks; k++) assert.ok(after.grid[k].includes(3), `block ${k + 1}`);
+  const end = times(after, plan.blocks);
+  for (const p of end.players.filter((q) => !end.out.includes(q))) assert.equal(minutesSoFar(end)[p], 1400, `player ${p}`);
+  assert.equal(extraSeconds(end)[3], 200);
+});
+
+// #280 (owner decision 18 Dec 2026): the move-back after the repair never takes a block from another player who got
+// Extra minuten. Here players 3 and 7 both got it; lifting 7 could legally replace 3 (most blocks on court), but player
+// 1 gives up the block instead, and both keep their share plus the reward.
+test('extra minuten twice then uit where only the repair fits: a rewarded player is never the one who gives up the block', () => {
+  const plan = planFor('five', 11, 3);
+  let state = wissel(startMatch(plan));
+  state = wissel(state, { keep: 3, extra: true });
+  state = times(wissel(state, { keep: 7, extra: true }), 2);
+  const after = uit(state, 6);
+  const available = after.players.filter((p) => !after.out.includes(p));
+  const targets = evenTargets({ grid: after.grid, players: after.players, available, fromBlock: after.block, bonus: { 3: 1, 7: 1 } });
+  assert.deepEqual([targets[3], targets[7]], [5, 5]);
+  assert.ok(capHolds(livePlan(after), after.block - 1, after.out));
+  const end = times(after, plan.blocks);
+  assert.equal(minutesSoFar(end)[3], 1500, 'player 3 keeps the share plus the reward');
+  assert.equal(minutesSoFar(end)[7], 1500);
+  assert.equal(minutesSoFar(end)[1], 900, 'player 1 gave up the block');
+  assert.deepEqual([extraSeconds(end)[3], extraSeconds(end)[7]], [300, 300]);
+});
+
 test('minutesOverview: every player in player order, seconds as minutesSoFar, on court as onCourt, out marked', () => {
   const check = (state, label) => {
     const overview = minutesOverview(state);

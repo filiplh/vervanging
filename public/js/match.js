@@ -258,8 +258,9 @@ function respread(state, out, replaced, fixedNext = null) {
 
 // After the repair in a re-spread (owner decision on #280, 17 Dec 2026): each available player with Extra minuten
 // (lowest number first) who is below their target is moved back into later blocks, latest first, in place of the
-// available player without a reward with the most blocks in that block (ties: lowest number), as long as the sub rule
-// still holds. Whatever the sub rule leaves stays, and the minutes on screen show it. The mirror of holdTotal.
+// available player with the most blocks in that block (ties: lowest number), as long as the sub rule still holds. A
+// player who got Extra minuten in this match is never the one who gives up the block (owner decision, 18 Dec 2026).
+// Whatever the sub rule leaves stays, and the minutes on screen show it. The mirror of holdTotal.
 function liftRewarded(grid, bonus, targets, fromBlock, avail, out, state) {
   let result = copyGrid(grid);
   const rewarded = avail.filter((p) => (bonus[p] ?? 0) > 0).sort((a, b) => a - b);

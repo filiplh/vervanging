@@ -452,6 +452,9 @@ export function replanRemaining({ grid, players, available = players, fromBlock,
 // Extra minuten (decision #25), which stay on top: the totals are levelled as if those blocks had gone to the team
 // (not counted for the player, one more place to share per block), and then each such place is taken back from the
 // player without a reward who got the last place, so the reward never costs the rewarded player their own share.
+// The exception: nobody gets more blocks than are left, so a rewarded player who already plays every block left can
+// end level with the others; the difference shows in the minutes and the history keeps the reward (owner decision on
+// #280, 18 Dec 2026).
 export function evenTargets({ grid, players, available, fromBlock, bonus = {} }) {
   const left = grid.length - fromBlock;
   const counts = Object.fromEntries(players.map((p) => [p, 0]));
