@@ -37,7 +37,8 @@ struct Zone: Equatable, Sendable {
 final class LiveModel {
     /// A second Wissel (or Einde match) tap this soon after the first is ignored: the button stays in the same spot and
     /// would otherwise take it as a second wissel, skipping a block or ending the match from the last but one block
-    /// (`DOUBLE_TAP_MS` in `public/js/live.js`, #49). The Uit and Terug chips use the same time (#193).
+    /// (`DOUBLE_TAP_MS` in `public/js/live.js`, #49). A Nieuwe match tap this soon after Einde match is ignored too, as
+    /// it is the same button redrawn (`newMatchTapCounts`, #282). The Uit and Terug chips use the same time (#193).
     static let doubleTapInterval: TimeInterval = 0.6
     static let refused = String(localized: "Dat kan nu niet.")
 
@@ -196,6 +197,17 @@ final class LiveModel {
         let before = state
         act({ try $0.wissel(keep: zone?.keep, bench: zone?.bench, extra: zone?.extra ?? false) }, confirm: wisselLine)
         if state != before { wissels += 1 }
+    }
+
+    /// Whether a tap on Nieuwe match counts: only after the end, and not within `doubleTapInterval` of the last Wissel
+    /// (Einde match) tap that counted (#282). Einde match and Nieuwe match are one button (`LiveScreen.mainButton`), and
+    /// the end redraws it as Nieuwe match within a frame, so the second tap of a double tap on Einde match lands on
+    /// Nieuwe match; ignored, it leaves the end screen in place. An ignored tap does not restart the time, as for Wissel.
+    /// After a relaunch on the end screen no Wissel tap has counted yet, so the first tap counts.
+    func newMatchTapCounts() -> Bool {
+        guard !isRunning else { return false }
+        if let last = lastWisselAt, now().timeIntervalSince(last) < Self.doubleTapInterval { return false }
+        return true
     }
 
     /// In the zone: `keep` (due off) stays on at the coming wissel, with the engine's proposed player staying on the
