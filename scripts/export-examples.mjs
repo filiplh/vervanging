@@ -80,6 +80,15 @@ export const EXAMPLES = [
   ['match-equal-10-extra', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4:extra')]],
   ['match-equal-10-extra-bench', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4:extra:bench=8')]],
   ['match-five-10-extra-full', ['match', ...P(10, '1,2,3,4,5', 'five', '--actions', 'wissel:keep=3:extra,wissel*7')]],
+  // #280: a later uit or terug keeps the Extra minuten block on top; in the last one only the repair fits, and the
+  // rewarded player is moved back up to the share plus the reward.
+  ['match-equal-8-extra-uit', ['match', ...P(8, '1,2,3,4,5', 'equal', '--actions', 'wissel,wissel:keep=2:extra,uit=3,wissel*10')]],
+  ['match-equal-8-extra-terug', ['match', ...P(8, '1,2,3,4,5', 'equal', '--actions', 'uit=6,wissel,wissel:keep=1:extra,wissel,terug=6,wissel*14')]],
+  ['match-five-12-extra-uit-repair', ['match', ...P(12, '1,2,3,4,5', 'five', '--seed', '2', '--actions', 'wissel:keep=2:extra,wissel*3,uit=10,wissel*8')]],
+  // #280, owner decisions of 18 Dec 2026: with two rewards, the move-back never takes the block from the other rewarded
+  // player; and a rewarded player who already plays every block left ends level with the others.
+  ['match-five-11-extra-twice-uit-repair', ['match', ...P(11, '1,2,3,4,5', 'five', '--seed', '3', '--actions', 'wissel,wissel:keep=3:extra,wissel:keep=7:extra,wissel*2,uit=6,wissel*8')]],
+  ['match-equal-9-extra-uit-every-block-left', ['match', ...P(9, '1,2,3,4,5', 'equal', '--seed', '2', '--actions', 'wissel:keep=3:extra,wissel*6,uit=2,wissel*5')]],
   ['match-equal-10-uit-bench', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'uit=10,wissel*3')]],
   ['match-equal-10-uit-court', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel,uit=1,wissel')]],
   ['match-equal-10-uit-terug', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'uit=1,wissel*2,terug=1,wissel*2')]],

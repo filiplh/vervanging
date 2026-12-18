@@ -355,6 +355,30 @@ test('evenTargets gives the places left to the fewest blocks first, nothing to p
   assert.equal(Object.values(targets).reduce((a, b) => a + b, 0), 60);
 });
 
+// #280: blocks earned through Extra minuten are not counted when the totals are levelled, and the reward's place is
+// taken back from the player without a reward who got the last place, so the reward stays on top.
+test('evenTargets keeps the Extra minuten blocks on top of the levelled share', () => {
+  // 7 players, 5 blocks, 2 played: players 1-4 have 2 blocks, 5 and 6 one, 7 none; 15 places left, at most 3 each.
+  const grid = [[1, 2, 3, 4, 5], [1, 2, 3, 4, 6], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5]];
+  const input = { grid, players: range(7), available: range(7), fromBlock: 2 };
+  assert.deepEqual(evenTargets(input), { 1: 4, 2: 4, 3: 4, 4: 4, 5: 3, 6: 3, 7: 3 });
+  // Player 4's second block was Extra minuten: levelled as one block (share 4), plus the reward; player 3 got the
+  // last place without a reward, so that place goes back.
+  assert.deepEqual(evenTargets({ ...input, bonus: { 4: 1 } }), { 1: 4, 2: 4, 3: 3, 4: 5, 5: 3, 6: 3, 7: 3 });
+  assert.deepEqual(evenTargets({ ...input, bonus: { 1: 1 } }), { 1: 5, 2: 4, 3: 4, 4: 3, 5: 3, 6: 3, 7: 3 });
+  // An empty or zero bonus changes nothing; the places still add up.
+  assert.deepEqual(evenTargets({ ...input, bonus: {} }), evenTargets(input));
+  assert.deepEqual(evenTargets({ ...input, bonus: { 2: 0 } }), evenTargets(input));
+  const total = (t) => Object.values(t).reduce((a, b) => a + b, 0);
+  assert.equal(total(evenTargets({ ...input, bonus: { 1: 1, 4: 1 } })), 25);
+  // A rewarded player who is out gets nothing more, and their reward takes no place from the others.
+  const out = { ...input, available: [2, 3, 4, 5, 6, 7] };
+  assert.deepEqual(evenTargets({ ...out, bonus: { 1: 1 } }), evenTargets(out));
+  // No room for the reward's place (every available player plays every block left): the targets are those blocks.
+  const five = { grid, players: range(6), available: range(5), fromBlock: 2 };
+  assert.deepEqual(evenTargets({ ...five, bonus: { 1: 1 } }), { 1: 5, 2: 5, 3: 5, 4: 5, 5: 4, 6: 1 });
+});
+
 test('replanRemaining keeps the fixed blocks, meets the targets and the cap of 3', () => {
   const plan = makePlan({ players: range(12), start: [1, 2, 3, 4, 5], schedule: 'equal', seed: 2 });
   const available = range(12).filter((p) => p !== 3);
