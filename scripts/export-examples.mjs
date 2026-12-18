@@ -98,6 +98,10 @@ export const EXAMPLES = [
   // player; and a rewarded player who already plays every block left ends level with the others.
   ['match-five-11-extra-twice-uit-repair', ['match', ...P(11, '1,2,3,4,5', 'five', '--seed', '3', '--actions', 'wissel,wissel:keep=3:extra,wissel:keep=7:extra,wissel*2,uit=6,wissel*8')]],
   ['match-equal-9-extra-uit-every-block-left', ['match', ...P(9, '1,2,3,4,5', 'equal', '--seed', '2', '--actions', 'wissel:keep=3:extra,wissel*6,uit=2,wissel*5')]],
+  // #289, owner decision of 18 Dec 2026: the rewarded player who is later taken uit keeps the reward as earned (the
+  // reward block was played), also when they come back with terug.
+  ['match-equal-8-extra-uit-rewarded', ['match', ...P(8, '1,2,3,4,5', 'equal', '--actions', 'wissel,wissel:keep=2:extra,uit=2,wissel*10')]],
+  ['match-equal-8-extra-uit-terug-rewarded', ['match', ...P(8, '1,2,3,4,5', 'equal', '--actions', 'wissel,wissel:keep=2:extra,uit=2,wissel,terug=2,wissel*10')]],
   ['match-equal-10-uit-bench', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'uit=10,wissel*3')]],
   ['match-equal-10-uit-court', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel,uit=1,wissel')]],
   ['match-equal-10-uit-terug', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'uit=1,wissel*2,terug=1,wissel*2')]],

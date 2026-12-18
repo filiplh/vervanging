@@ -153,4 +153,33 @@ private func applyAll(_ state: MatchState, _ actions: [MatchAction]) throws -> M
         #expect(end.minutesSoFar[1] == 900, "player 1 gave up the block")
         #expect(end.extraSeconds[3] == 300 && end.extraSeconds[7] == 300)
     }
+
+    // #289 (owner decision 18 Dec 2026, option 1): the rewarded player who is later taken uit keeps the reward as
+    // earned. The Extra minuten block is the block right after the change and counts for the player who started it, so
+    // it is always played; the player ends one block above the same match without the reward, and the history
+    // (extraSeconds) keeps the full reward, also when the player comes back with terug. The shared examples
+    // match-equal-8-extra-uit-rewarded and match-equal-8-extra-uit-terug-rewarded check the exact output.
+    @Test func extraMinutenThenUitOfTheRewardedPlayerTheRewardWasPlayedAndStaysInExtraSecondsWithOrWithoutTerug() throws {
+        let plan = try planFor("equal", 8)
+        func run(_ actions: [MatchAction]) throws -> MatchState {
+            try times(try applyAll(MatchState.start(plan), actions), plan.blocks)
+        }
+        let a = try run([.wissel(), .wissel(keep: 2, extra: true), .uit(2)])
+        let a0 = try run([.wissel(), .wissel(), .uit(2)])
+        #expect(a.minutesSoFar[2] == 600)
+        #expect(a0.minutesSoFar[2] == 400)
+        #expect(a.minutesSoFar[2]! == a0.minutesSoFar[2]! + plan.blockSeconds,
+                "one block above the match without the reward")
+        #expect(a.extraSeconds[2] == 200)
+        #expect(a0.extraSeconds[2] == 0)
+        let c = try run([.wissel(), .wissel(keep: 2, extra: true), .uit(2), .wissel(), .terug(2)])
+        let c0 = try run([.wissel(), .wissel(), .uit(2), .wissel(), .terug(2)])
+        #expect(c.minutesSoFar[2] == 1800)
+        #expect(c0.minutesSoFar[2] == 1600)
+        #expect(c.minutesSoFar[2]! == c0.minutesSoFar[2]! + plan.blockSeconds,
+                "one block above the match without the reward")
+        #expect(c.extraSeconds[2] == 200)
+        #expect(c.players.filter { $0 != 2 }.allSatisfy { c.minutesSoFar[$0]! < 1800 },
+                "after terug the rewarded player ends above everyone")
+    }
 }
