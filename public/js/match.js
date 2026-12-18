@@ -231,7 +231,10 @@ function respread(state, out, replaced, fixedNext = null) {
   const base = copyGrid(state.grid);
   if (fixedNext) base[state.block] = sorted(fixedNext);
   const fromBlock = fixedNext ? state.block + 1 : state.block;
-  const targets = evenTargets({ grid: base, players: state.players, available: avail, fromBlock });
+  // The blocks earned through Extra minuten stay on top of the levelled totals (decision #25).
+  const bonus = {};
+  for (const p of state.extra ?? []) bonus[p] = (bonus[p] ?? 0) + 1;
+  const targets = evenTargets({ grid: base, players: state.players, available: avail, fromBlock, bonus });
   const actual = actualGrid(base, state.block, replaced);
   const credited = blockCounts(base.slice(0, fromBlock), state.players);
   const onCourtCounts = blockCounts(actual.slice(0, fromBlock), state.players);
@@ -244,11 +247,40 @@ function respread(state, out, replaced, fixedNext = null) {
     });
   } catch (error) {
     if (!(error instanceof PlanError)) throw error;
-    // No plan meets the targets under the sub rule: never refuse a player who is out, repair instead.
+    // No plan meets the targets under the sub rule: never refuse a player who is out, repair instead. The repair
+    // ignores the targets, so a rewarded player is moved back up to theirs where the sub rule allows it.
     planned = repairRemaining({ grid: actual, players: state.players, available: avail, fromBlock });
+    planned = liftRewarded(planned, bonus, searchTargets, fromBlock, avail, out, state);
   }
   planned[state.block - 1] = state.grid[state.block - 1].slice();
   return planned;
+}
+
+// After the repair in a re-spread (owner decision on #280, 17 Dec 2026): each available player with Extra minuten
+// (lowest number first) who is below their target is moved back into later blocks, latest first, in place of the
+// available player with the most blocks in that block (ties: lowest number), as long as the sub rule still holds. A
+// player who got Extra minuten in this match is never the one who gives up the block (owner decision, 18 Dec 2026).
+// Whatever the sub rule leaves stays, and the minutes on screen show it. The mirror of holdTotal.
+function liftRewarded(grid, bonus, targets, fromBlock, avail, out, state) {
+  let result = copyGrid(grid);
+  const rewarded = avail.filter((p) => (bonus[p] ?? 0) > 0).sort((a, b) => a - b);
+  for (const keep of rewarded) {
+    for (let k = result.length - 1; k >= fromBlock && blockCounts(result, state.players)[keep] < targets[keep]; k--) {
+      if (result[k].includes(keep)) continue;
+      const counts = blockCounts(result, state.players);
+      const court = result[k].filter((p) => avail.includes(p) && !((bonus[p] ?? 0) > 0))
+        .sort((a, b) => counts[b] - counts[a] || a - b);
+      for (const p of court) {
+        const swapped = copyGrid(result);
+        swapped[k] = sorted(swapped[k].filter((q) => q !== p).concat(keep));
+        if (capHolds(swapped, state.block - 1, out)) {
+          result = swapped;
+          break;
+        }
+      }
+    }
+  }
+  return result;
 }
 
 // "uit": `player` plays no more this match (decision on #9, 22 Nov 2026). On court, they leave at once and a

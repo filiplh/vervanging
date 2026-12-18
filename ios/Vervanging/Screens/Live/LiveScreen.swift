@@ -679,11 +679,13 @@ struct LiveScreen: View {
     /// focus is on when the coach taps Einde match is still there afterwards, now reading "Nieuwe match" (#180), instead
     /// of being replaced and the focus going elsewhere (the web app's gap in #203). ⚠ Not tried with VoiceOver itself.
     private var mainButton: some View {
-        // As drawn: a second tap that comes before the button reads "Nieuwe match" is still a tap on Einde match, which
-        // the double-tap guard ignores, never a new match.
+        // As drawn. The double-tap guard covers both actions: a second tap that comes before the button reads "Nieuwe
+        // match" is still a tap on Einde match, which `tapWissel` ignores; one that comes after the redraw (within a
+        // frame of the end, #282) is a tap on Nieuwe match, which `newMatchTapCounts` ignores within the same 600 ms of
+        // the Einde match tap. Either way the end screen stays.
         let running = model.isRunning
         return Button {
-            if running { model.tapWissel() } else { onNewMatch() }
+            if running { model.tapWissel() } else if model.newMatchTapCounts() { onNewMatch() }
         } label: {
             barLabel(Text(running ? model.wisselLabel : String(localized: "Nieuwe match"))
                 .wisselLabel(running ? .title2 : .title3), fill: true)

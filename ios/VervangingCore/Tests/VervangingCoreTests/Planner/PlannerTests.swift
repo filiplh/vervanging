@@ -116,13 +116,27 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
 
     // With 14 or 15 players in the 5-minute schedule no plan keeps 15:00 sits under the cap of 3 (an exact search
     // over every split of the extra blocks, #169): the complete search proves it, and the planner relaxes the sit
-    // limit (never the cap) and says so.
+    // limit (never the cap) and says so. #281: it relaxes the limit one block at a time, so the longest sit is 20:00,
+    // the shortest there is once 15:00 is proven impossible for these targets; the single step to no limit gave 25:00
+    // and 30:00.
     @Test(arguments: [14, 15])
-    func fourteenOrFifteenPlayersInTheFiveMinuteScheduleRelaxTheSitLimitNotTheSubCap(n: Int) throws {
-        for seed in 1...5 {
-            let plan = try plan(n, schedule: "five", seed: seed)
-            #expect(plan.sitLimitRelaxed == true, "seed \(seed)")
-            #expect(Planner.planStats(plan).subsPerChange.max()! <= 3, "seed \(seed)")
+    func fourteenOrFifteenPlayersInTheFiveMinuteScheduleRelaxTheSitLimitTo20MinutesNotTheSubCap(n: Int) throws {
+        for start in [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], Array(range(n).suffix(5)), [1, 4, 7, 10, 13]] {
+            for seed in 1...5 {
+                let at = "start \(start), seed \(seed)"
+                let plan = try plan(n, start: start, schedule: "five", seed: seed)
+                let stats = Planner.planStats(plan)
+                #expect(plan.sitLimitRelaxed == true, "\(at)")
+                #expect(stats.subsPerChange.max()! <= 3, "\(at)")
+                #expect(stats.longestBenchSeconds == 1200, "\(at)")
+                var random = SeededRandom(seed: seed)
+                let targets = Planner.blockTargets(range(n), totalPlaces: 40, random: &random)
+                let strict = Planner.completeFill(prefix: [plan.start], players: range(n), targets: targets,
+                                                  blocks: 8, maxSit: 3, maxStint: 8)
+                #expect(strict.outcome == .impossible, "\(at): no plan keeps 15:00 sits")
+                let minutes = Array(stats.minutes.values)
+                #expect(minutes.max()! - minutes.min()! <= 300, "\(at): shares differ by at most one block")
+            }
         }
     }
 
@@ -198,11 +212,44 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         var again = random
         let tight = try Planner.searchGrid(prefix: [[1, 2, 3, 4, 5]], players: range(13), targets: targets, blocks: 8,
                                            blockSeconds: 300, random: &random, completeBudget: 10)
-        #expect(tight?.level == 6)
+        #expect(tight?.level == 6, "the complete search with the sit limit relaxed by one block (#281)")
         #expect(tight?.sitLimitRelaxed == true, "a plan that keeps the sit limit exists, but this budget cannot find it")
+        if let grid = tight?.grid {
+            let stats = Planner.planStats(Plan(schedule: "five", blocks: 8, blockSeconds: 300, blocksPerQuarter: 2,
+                                               players: range(13), start: [1, 2, 3, 4, 5], grid: grid,
+                                               sitLimitRelaxed: true))
+            #expect(stats.longestBenchSeconds == 1200)
+        }
         let usual = try Planner.searchGrid(prefix: [[1, 2, 3, 4, 5]], players: range(13), targets: targets, blocks: 8,
                                            blockSeconds: 300, random: &again)
         #expect(usual?.sitLimitRelaxed == false, "the default budget finds it")
+    }
+
+    // #281: once the complete search without a sit limit proves that no plan exists, the last level (the quick search
+    // at the same limits) cannot find one, so it is skipped; it took most of a live change's time for 14 and 15
+    // players in the 5-minute schedule. Each quick level draws one number per player, so the generator shows which
+    // ones ran. The input is a live change of plan-five-15-seed-2: player 7 goes uit at the 3rd quarter, and every
+    // level is proven impossible.
+    @Test func searchGridSkipsTheLastQuickLevelWhenTheCompleteSearchWithoutASitLimitProvedNoPlanExists() throws {
+        let players = range(15)
+        let plan = try plan(15, schedule: "five", seed: 2)
+        let available = players.filter { $0 != 7 }
+        let targets = try Planner.evenTargets(grid: plan.grid, players: players, available: available, fromBlock: 5)
+        let prefix = Array(plan.grid.prefix(5))
+        #expect(Planner.completeFill(prefix: prefix, players: players, available: available, targets: targets,
+                                     blocks: 8, maxSit: 8, maxStint: 8).outcome == .impossible)
+        var random = SeededRandom(seed: 5)
+        var threw = false
+        do {
+            _ = try Planner.searchGrid(prefix: prefix, players: players, available: available, targets: targets,
+                                       blocks: 8, blockSeconds: 300, random: &random)
+        } catch {
+            threw = true
+        }
+        #expect(threw, "no level finds a plan")
+        var expected = SeededRandom(seed: 5)
+        for _ in 0..<(3 * 15) { _ = expected.next() }
+        #expect(random.next() == expected.next(), "only the three quick levels with the 15:00 sit limit drew")
     }
 
     // #187: decision 21 allows a 3rd sub only where 2 cannot keep every sit at 15:00. With 11 players in the equal
@@ -291,6 +338,28 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         #expect(targets.values.reduce(0, +) == 60)
     }
 
+    // #280: the twin of "evenTargets keeps the Extra minuten blocks on top of the levelled share" in planner.test.js.
+    @Test func evenTargetsKeepsTheExtraMinutenBlocksOnTopOfTheLevelledShare() throws {
+        // 7 players, 5 blocks, 2 played: players 1-4 have 2 blocks, 5 and 6 one, 7 none; 15 places left, at most 3 each.
+        let grid = [[1, 2, 3, 4, 5], [1, 2, 3, 4, 6], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5]]
+        func targets(available: [Int] = range(7), players: [Int] = range(7),
+                     bonus: [Int: Int] = [:]) throws -> [Int: Int] {
+            try Planner.evenTargets(grid: grid, players: players, available: available, fromBlock: 2, bonus: bonus)
+        }
+        #expect(try targets() == [1: 4, 2: 4, 3: 4, 4: 4, 5: 3, 6: 3, 7: 3])
+        // Player 4's second block was Extra minuten: levelled as one block (share 4), plus the reward; player 3 got
+        // the last place without a reward, so that place goes back.
+        #expect(try targets(bonus: [4: 1]) == [1: 4, 2: 4, 3: 3, 4: 5, 5: 3, 6: 3, 7: 3])
+        #expect(try targets(bonus: [1: 1]) == [1: 5, 2: 4, 3: 4, 4: 3, 5: 3, 6: 3, 7: 3])
+        // An empty or zero bonus changes nothing; the places still add up.
+        #expect(try targets(bonus: [2: 0]) == targets())
+        #expect(try targets(bonus: [1: 1, 4: 1]).values.reduce(0, +) == 25)
+        // A rewarded player who is out gets nothing more, and their reward takes no place from the others.
+        #expect(try targets(available: [2, 3, 4, 5, 6, 7], bonus: [1: 1]) == targets(available: [2, 3, 4, 5, 6, 7]))
+        // No room for the reward's place (every available player plays every block left): the targets are those blocks.
+        #expect(try targets(available: range(5), players: range(6), bonus: [1: 1]) == [1: 5, 2: 5, 3: 5, 4: 5, 5: 4, 6: 1])
+    }
+
     @Test func replanRemainingKeepsTheFixedBlocksMeetsTheTargetsAndTheCapOfThree() throws {
         let plan = try plan(12, seed: 2)
         let available = range(12).filter { $0 != 3 }
@@ -334,25 +403,27 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         #expect(throws: PlanError.self) { try plan(12, moves: moves) }
     }
 
-    // #41: when the plain plan only fits with the sit limit relaxed (the last search level), catch-up moves are tried
-    // up to that level only; a move list that does not fit there gives no error.
+    // #41: when the plain plan only fits with the sit limit relaxed, catch-up moves are tried up to that level only; a
+    // move list that does not fit there gives no error. #281: the plain plan's longest sit is 20:00 here; the move
+    // [1, 2] fits only with 35:00 sits, so it is left out ([3, 5] fits within 20:00 since #281, so it no longer shows
+    // this).
     @Test func whenThePlainPlanRelaxesTheSitLimitAndNoMoveFitsItIsThePlainPlan() throws {
         let plain = try plan(16, start: [1, 2, 14, 11, 4], schedule: "five", seed: 3)
         #expect(plain.sitLimitRelaxed == true)
-        #expect(try plan(16, start: [1, 2, 14, 11, 4], schedule: "five", seed: 3, moves: [[3, 5]]) == plain)
+        #expect(Planner.planStats(plain).longestBenchSeconds == 1200)
+        #expect(try plan(16, start: [1, 2, 14, 11, 4], schedule: "five", seed: 3, moves: [[1, 2]]) == plain)
     }
 
-    // The case from #40's review: priority and moves are what catchUp gives for scripts/fixtures/history-sit-relaxed.json
-    // with these players, the five-minute schedule and seed 3. All four moves do not fit at the last level; the plan
-    // takes the first three, which do.
+    // The contract from #40's review: the plan takes as many moves from the front as still fit. Its case (the
+    // catch-up for scripts/fixtures/history-sit-relaxed.json, which took three of four moves) has needed 30:00 sits
+    // since #281, and none of its moves fits within them; here [3, 5] fits within the plain plan's 20:00 sits and
+    // [1, 2] does not.
     @Test func whenThePlainPlanRelaxesTheSitLimitItTakesTheMovesFromTheFrontThatStillFit() throws {
-        let priority = [14, 9, 4, 2, 5, 6, 10, 1, 3, 12, 11, 13, 7, 16, 8, 15]
-        let start = [15, 8, 16, 7, 13]
-        #expect(try plan(16, start: start, schedule: "five", seed: 3, extraPriority: priority).sitLimitRelaxed == true)
-        let moves = [[3, 15], [12, 8], [11, 16], [13, 7]]
-        #expect(try plan(16, start: start, schedule: "five", seed: 3, extraPriority: priority, moves: moves)
-            == plan(16, start: start, schedule: "five", seed: 3, extraPriority: priority,
-                    moves: Array(moves.prefix(3))))
+        let plain = try plan(16, start: [1, 2, 14, 11, 4], schedule: "five", seed: 3)
+        let first = try plan(16, start: [1, 2, 14, 11, 4], schedule: "five", seed: 3, moves: [[3, 5]])
+        #expect(first != plain, "the first move fits")
+        #expect(Planner.planStats(first).longestBenchSeconds == 1200, "within the plain plan's sit limit")
+        #expect(try plan(16, start: [1, 2, 14, 11, 4], schedule: "five", seed: 3, moves: [[3, 5], [1, 2]]) == first)
     }
 }
 
@@ -396,8 +467,8 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         Case(fixture: "history-sit-relaxed", n: 16, start: [15, 8, 16, 7, 13], schedule: "five", seed: 3,
              priority: [14, 9, 4, 2, 5, 6, 10, 1, 3, 12, 11, 13, 7, 16, 8, 15],
              moves: [[3, 15], [12, 8], [11, 16], [13, 7]],
-             grid: [[7, 8, 13, 15, 16], [7, 10, 11, 13, 14], [3, 4, 10, 11, 14], [3, 4, 5, 10, 12], [1, 2, 4, 5, 12],
-                    [1, 2, 6, 9, 12], [2, 6, 9, 11, 14], [1, 3, 5, 6, 9]], relaxed: true),
+             grid: [[7, 8, 13, 15, 16], [1, 2, 13, 15, 16], [1, 2, 4, 5, 6], [4, 5, 6, 9, 10], [6, 7, 9, 10, 14],
+                    [3, 8, 9, 10, 14], [1, 3, 11, 12, 14], [2, 4, 5, 11, 12]], relaxed: true),
         // #169: the complete search's plans for 13 players in the 5-minute schedule (no history fixture).
         Case(fixture: "none (h=0)", n: 13, start: [1, 2, 3, 4, 5], schedule: "five", seed: 1, priority: [6], moves: [],
              grid: [[1, 2, 3, 4, 5], [4, 5, 6, 7, 8], [6, 8, 9, 10, 11], [1, 10, 11, 12, 13], [1, 2, 3, 4, 13],

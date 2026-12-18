@@ -518,7 +518,31 @@ private func clock(_ time: SubTime) -> String {
         let spread = try times(MatchState.start(try planFor("five", 12, seed: 4)), 5)
         #expect(try spread.wissel(keep: 2, extra: true).grid == expectedSpreadExtraGrid)
     }
+
+    // #279 (audit F004): here no direct swap-back holds the sub cap, so keepOn replans to the original totals. Trying
+    // the two replan targets the other way round (the difference first) ends with player 8 at 1800 and player 2 at
+    // 1400. Twin of the JS test "in the zone where no swap-back holds the cap"; the shared example is
+    // match-equal-8-zone-replan.
+    @Test func inTheZoneWhereNoSwapBackHoldsTheCapReplansToThePlannedTotals() throws {
+        let plan = try planFor("equal", 8, seed: 3)
+        let atEight = try times(MatchState.start(plan), 7) // block 8
+        #expect(atEight.nextChange == NextChange(off: [7, 8], on: [2, 4]))
+        let next = try atEight.wissel(keep: 8)
+        #expect(next.grid == expectedZoneReplanGrid)
+        // The direct swap-back changes the next block and one later block; the replan here changes every later block.
+        let changed = [9, 10, 11].filter { next.grid[$0] != plan.grid[$0] }
+        #expect(changed.count > 1, "a replan, not a swap-back: later blocks changed \(changed)")
+        let end = try times(next, 5)
+        #expect(end.ended)
+        #expect(end.minutesSoFar == [1: 1400, 2: 1600, 3: 1400, 4: 1600, 5: 1600, 6: 1400, 7: 1400, 8: 1600])
+        let planned = Planner.blockCounts(plan.grid, players: plan.players)
+        for p in plan.players { #expect(end.minutesSoFar[p] == planned[p]! * 200, "player \(p): the planned total") }
+    }
 }
+
+private let expectedZoneReplanGrid = [[1, 2, 3, 4, 5], [2, 4, 5, 6, 8], [2, 3, 6, 7, 8], [1, 3, 4, 7, 8],
+                                      [1, 4, 5, 6, 7], [2, 4, 5, 6, 8], [2, 3, 5, 7, 8], [1, 3, 6, 7, 8],
+                                      [1, 3, 4, 6, 8], [1, 2, 4, 5, 6], [2, 3, 4, 5, 7], [1, 2, 5, 7, 8]]
 
 private let expectedZoneGrid = [[1, 2, 3, 4, 5], [1, 4, 5, 6, 7], [1, 4, 6, 7, 9], [2, 7, 8, 9, 10], [2, 3, 8, 9, 10],
                                 [1, 3, 5, 6, 10], [3, 4, 5, 6, 8], [4, 6, 7, 8, 9], [1, 2, 4, 7, 9], [1, 2, 5, 7, 10],

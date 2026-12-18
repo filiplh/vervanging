@@ -305,17 +305,22 @@ function search({ prefix, players, available, targets, blocks, maxSit, maxStint,
 }
 
 // Tries a cap of 2 subs with the strict limits, then the cap of 2 without the stint limit, then a cap of 3 with the
-// strict limits, then drops the stint limit, then the sit limit (never the cap of 3; plan assumption A3). Before it
-// drops a limit, or goes from the cap of 2 to the cap of 3 (#187), it runs the complete search (completeFill, #169):
-// with that limit, or at the cap of 2 within the sit limit. The quick search alone gave up 15:00 sits for 13 players
-// in the 5-minute schedule, and took a 3rd sub for 11 players in the equal schedule, where plans without it exist. It
-// moves on when that search is 'impossible' (a proof) or 'exhausted' (its budget of `completeBudget` nodes ran out).
+// strict limits, then drops the stint limit, then relaxes the sit limit (never the cap of 3; plan assumption A3).
+// Before it drops a limit, or goes from the cap of 2 to the cap of 3 (#187), it runs the complete search
+// (completeFill, #169): with that limit, or at the cap of 2 within the sit limit. The quick search alone gave up 15:00
+// sits for 13 players in the 5-minute schedule, and took a 3rd sub for 11 players in the equal schedule, where plans
+// without it exist. It moves on when that search is 'impossible' (a proof) or 'exhausted' (its budget of
+// `completeBudget` nodes ran out). The sit limit is relaxed one block at a time, each with the complete search (#281):
+// 20:00, then 25:00 and so on in the 5-minute schedule, up to no limit, so a relaxed plan's longest sit is the
+// shortest one any plan within the cap of 3 has, unless a search ran out of budget; a single step to no limit with the quick search gave 30:00 sits to 14 and 15 players in
+// the 5-minute schedule, where plans with 20:00 exist. The quick search without a sit limit stays as the last level.
 // Exhausted moves on without a proof, so that a plan and a live change never fail for want of time; ⚠ no case we
 // tried up to 16 players exhausts the default budget (see #169's and #187's PRs), but that is a measurement, not a
 // proof for every input. The complete levels draw nothing from `random`, so every quick level draws what it drew
-// before them. `level` in the result says how far it went (0 to 6). With `maxLevel`, it goes no further than that
-// level, leaves out the levels before it that are looser in any limit (the cap of 2 without the stint limit is looser
-// than the cap of 3 with it), and gives null when no plan is found up to it, the last level included (#41); without
+// before them. `level` in the result says how far it went (an index into the levels: 0 to 6 + blocks - sit limit in
+// blocks). With `maxLevel`, it goes no further than that level, leaves out the levels before it that are looser in
+// any limit (the cap of 2 without the stint limit is looser than the cap of 3 with it, and a longer sit limit is
+// looser than a shorter one), and gives null when no plan is found up to it, the last level included (#41); without
 // `maxLevel`, it throws PlanError when no level finds a plan.
 export function searchGrid({ prefix, players, available, targets, blocks, blockSeconds, random, maxLevel = null, completeBudget = COMPLETE_BUDGET }) {
   const sitBlocks = Math.floor(MAX_SIT_SECONDS / blockSeconds);
@@ -332,17 +337,34 @@ export function searchGrid({ prefix, players, available, targets, blocks, blockS
     { maxSubs: 3, maxSit: sitBlocks, maxStint: stint, budget: completeBudget, sitLimitRelaxed: false, complete: true },
     { maxSubs: 3, maxSit: sitBlocks, maxStint: blocks, budget: NODE_BUDGET, sitLimitRelaxed: false },
     { maxSubs: 3, maxSit: sitBlocks, maxStint: blocks, budget: completeBudget, sitLimitRelaxed: false, complete: true },
+    // The sit limit is relaxed one block at a time (#281), each with the complete search, so the first plan found
+    // has the shortest longest sit there is (unless a search ran out of budget). Up to no limit at all: a player
+    // with no blocks to play sits the whole match.
+    ...Array.from({ length: blocks - sitBlocks }, (_, i) => (
+      { maxSubs: 3, maxSit: sitBlocks + 1 + i, maxStint: blocks, budget: completeBudget, sitLimitRelaxed: true, complete: true }
+    )),
+    // The last resort when every complete search above ran out of budget: the quick search without a sit limit.
     { maxSubs: 3, maxSit: blocks, maxStint: blocks, budget: NODE_BUDGET, sitLimitRelaxed: true },
   ];
   const keep = maxLevel === null ? null : levels[maxLevel];
+  const atLeastAsLoose = (a, b) => a.maxSubs >= b.maxSubs && a.maxSit >= b.maxSit && a.maxStint >= b.maxStint;
+  const proven = []; // the complete levels that proved no plan exists
   for (const [index, level] of levels.entries()) {
     if (keep && index > maxLevel) return null;
     // With maxLevel, a level that is looser than that level in any limit is left out.
     if (keep && (level.maxSubs > keep.maxSubs || level.maxSit > keep.maxSit || level.maxStint > keep.maxStint)) continue;
+    // A quick level can find no plan where a complete one at limits as loose proved none exists (#281: the last level
+    // after the complete search without a sit limit, which took most of a live change's time for 14 and 15 players).
+    if (!level.complete && proven.some((done) => atLeastAsLoose(done, level))) continue;
     const { complete, sitLimitRelaxed, ...limits } = level;
-    const grid = complete
-      ? completeFill({ prefix, players, available, targets, blocks, ...limits }).grid
-      : fillGrid({ prefix, players, available, targets, blocks, ...limits, random });
+    let grid;
+    if (complete) {
+      const result = completeFill({ prefix, players, available, targets, blocks, ...limits });
+      if (result.outcome === 'impossible') proven.push(level);
+      grid = result.grid;
+    } else {
+      grid = fillGrid({ prefix, players, available, targets, blocks, ...limits, random });
+    }
     if (grid) return { grid, sitLimitRelaxed, level: index };
   }
   if (maxLevel !== null) return null;
@@ -448,23 +470,50 @@ export function replanRemaining({ grid, players, available = players, fromBlock,
 
 // Blocks per player for the rest of the match when who may play changes (uit, terug): the places left after
 // `fromBlock` go one by one to the available player with the fewest blocks so far (ties: lowest number), so the match
-// totals end as equal as the remaining blocks allow (decision #11).
-export function evenTargets({ grid, players, available, fromBlock }) {
+// totals end as equal as the remaining blocks allow (decision #11). `bonus` holds the blocks each player got through
+// Extra minuten (decision #25), which stay on top: the totals are levelled as if those blocks had gone to the team
+// (not counted for the player, one more place to share per block), and then each such place is taken back from the
+// player without a reward who got the last place, so the reward never costs the rewarded player their own share.
+// The exception: nobody gets more blocks than are left, so a rewarded player who already plays every block left can
+// end level with the others; the difference shows in the minutes and the history keeps the reward (owner decision on
+// #280, 18 Dec 2026).
+export function evenTargets({ grid, players, available, fromBlock, bonus = {} }) {
   const left = grid.length - fromBlock;
   const counts = Object.fromEntries(players.map((p) => [p, 0]));
   for (const court of grid.slice(0, fromBlock)) for (const p of court) counts[p] += 1;
+  const reward = (p) => bonus[p] ?? 0;
+  for (const p of players) counts[p] -= reward(p);
   const extra = Object.fromEntries(players.map((p) => [p, 0]));
   const pool = players.filter((p) => available.includes(p)).sort((a, b) => a - b);
-  for (let place = 0; place < ON_COURT * left; place++) {
+  const places = ON_COURT * left;
+  const shared = pool.reduce((sum, p) => sum + reward(p), 0);
+  const given = []; // who got each place, in order
+  for (let place = 0; place < places + shared; place++) {
     let best = null;
     for (const p of pool) {
       if (extra[p] >= left) continue;
       if (best === null || counts[p] + extra[p] < counts[best] + extra[best]) best = p;
     }
-    if (best === null) throw new PlanError(`at least ${ON_COURT} players must be available`);
+    if (best === null) {
+      if (place < places) throw new PlanError(`at least ${ON_COURT} players must be available`);
+      break; // no room for the reward's places: every available player plays every block left
+    }
     extra[best] += 1;
+    given.push(best);
   }
-  return Object.fromEntries(players.map((p) => [p, counts[p] + extra[p]]));
+  // Take the reward's places back: the last ones given to a player without a reward (only when every place went to
+  // rewarded players, the last ones given at all).
+  let back = given.length - places;
+  for (const anyone of [false, true]) {
+    for (let i = given.length - 1; i >= 0 && back > 0; i--) {
+      const p = given[i];
+      if (p === null || (!anyone && reward(p) > 0)) continue;
+      extra[p] -= 1;
+      given[i] = null;
+      back -= 1;
+    }
+  }
+  return Object.fromEntries(players.map((p) => [p, counts[p] + reward(p) + extra[p]]));
 }
 
 export function blockCounts(grid, players) {

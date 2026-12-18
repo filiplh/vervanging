@@ -55,14 +55,23 @@ export const EXAMPLES = [
   ['plan-equal-11-use-history-empty', ['plan', ...P(11, '1,2,3,4,5', 'equal', '--history', FIXTURE('history-empty.json'), '--use-history')]],
   // #169: 13 players in the 5-minute schedule keep the 15:00 sit limit (the exhaustive search finds the plan).
   ['plan-five-13', ['plan', ...P(13, '1,2,3,4,5', 'five')]],
+  // #281: 14 and 15 players in the 5-minute schedule cannot keep 15:00 sits; the sit limit is relaxed one block at a
+  // time, so the longest sit is 20:00 (it was 30:00). After an uit at the 3rd quarter the replan needs 25:00.
+  ['plan-five-14', ['plan', ...P(14, '1,2,3,4,5', 'five')]],
+  ['plan-five-15-seed-2', ['plan', ...P(15, '1,2,3,4,5', 'five', '--seed', '2')]],
+  ['match-five-15-uit-sit-relaxed', ['match', ...P(15, '1,2,3,4,5', 'five', '--seed', '2', '--actions', 'wissel*4,uit=4,wissel*4')]],
   ['plan-five-16-sit-relaxed', ['plan', ...P(16, '15,8,16,7,13', 'five', '--seed', '3')]],
   ['plan-five-16-use-history-sit-relaxed', ['plan', ...P(16, '15,8,16,7,13', 'five', '--seed', '3', '--history', FIXTURE('history-sit-relaxed.json'), '--use-history')]],
   // Was invalid-plan-equal-16-no-plan: since #169 the exhaustive search finds a plan within every limit here.
   ['plan-equal-16-use-history', ['plan', ...P(16, '1,2,3,4,5', 'equal', '--history', FIXTURE('history-sit-relaxed.json'), '--use-history')]],
   // Was invalid-plan-equal-17-no-plan: since #187 the complete search proves or finds plans with bounds on the changes
-  // to come, and finds one with 3 subs at every change here. 18 players keep the no-plan output covered.
+  // to come, and finds one with 3 subs at every change here.
   ['plan-equal-17', ['plan', ...P(17, '1,2,3,4,5', 'equal')]],
-  ['invalid-plan-equal-18-no-plan', ['plan', ...P(18, '1,2,3,4,5', 'equal')]],
+  // Was invalid-plan-equal-18-no-plan: since #281 the sit limit is relaxed one block at a time with the complete
+  // search, which finds a plan with 16:40 sits where the quick search without a sit limit found none. ⚠ No input we
+  // tried (16 to 20 players, both schedules, start 1-5) gives the no-plan error any more, so no plan example shows it;
+  // that is a measurement, not a proof. A live change that cannot be planned falls back to the repair.
+  ['plan-equal-18', ['plan', ...P(18, '1,2,3,4,5', 'equal')]],
   // The match engine: wissel, undo, in the zone, Extra minuten, uit and terug, the last block.
   ['match-equal-10-start', ['match', ...P(10, '1,2,3,4,5', 'equal')]],
   ['match-equal-10-wissel', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel')]],
@@ -75,9 +84,20 @@ export const EXAMPLES = [
   ['match-equal-10-zone', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4')]],
   ['match-equal-10-zone-bench', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4:bench=8')]],
   ['match-equal-10-zone-undo', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4,undo,wissel*2')]],
+  // #279: no direct swap-back holds the sub cap here, so in the zone takes the replan to the original totals.
+  ['match-equal-8-zone-replan', ['match', ...P(8, '1,2,3,4,5', 'equal', '--seed', '3', '--actions', 'wissel*7,wissel:keep=8,wissel*5')]],
   ['match-equal-10-extra', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4:extra')]],
   ['match-equal-10-extra-bench', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel:keep=4:extra:bench=8')]],
   ['match-five-10-extra-full', ['match', ...P(10, '1,2,3,4,5', 'five', '--actions', 'wissel:keep=3:extra,wissel*7')]],
+  // #280: a later uit or terug keeps the Extra minuten block on top; in the last one only the repair fits, and the
+  // rewarded player is moved back up to the share plus the reward.
+  ['match-equal-8-extra-uit', ['match', ...P(8, '1,2,3,4,5', 'equal', '--actions', 'wissel,wissel:keep=2:extra,uit=3,wissel*10')]],
+  ['match-equal-8-extra-terug', ['match', ...P(8, '1,2,3,4,5', 'equal', '--actions', 'uit=6,wissel,wissel:keep=1:extra,wissel,terug=6,wissel*14')]],
+  ['match-five-12-extra-uit-repair', ['match', ...P(12, '1,2,3,4,5', 'five', '--seed', '2', '--actions', 'wissel:keep=2:extra,wissel*3,uit=10,wissel*8')]],
+  // #280, owner decisions of 18 Dec 2026: with two rewards, the move-back never takes the block from the other rewarded
+  // player; and a rewarded player who already plays every block left ends level with the others.
+  ['match-five-11-extra-twice-uit-repair', ['match', ...P(11, '1,2,3,4,5', 'five', '--seed', '3', '--actions', 'wissel,wissel:keep=3:extra,wissel:keep=7:extra,wissel*2,uit=6,wissel*8')]],
+  ['match-equal-9-extra-uit-every-block-left', ['match', ...P(9, '1,2,3,4,5', 'equal', '--seed', '2', '--actions', 'wissel:keep=3:extra,wissel*6,uit=2,wissel*5')]],
   ['match-equal-10-uit-bench', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'uit=10,wissel*3')]],
   ['match-equal-10-uit-court', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel,uit=1,wissel')]],
   ['match-equal-10-uit-terug', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'uit=1,wissel*2,terug=1,wissel*2')]],

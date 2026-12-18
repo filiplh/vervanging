@@ -24,22 +24,52 @@ extension Planner {
     /// Blocks per player for the rest of the match when who may play changes (uit, terug): the places left after
     /// `fromBlock` go one by one to the available player with the fewest blocks so far (ties: lowest number), so the
     /// match totals end as equal as the remaining blocks allow (decision #11). `fromBlock` is 0 to grid.count.
-    public static func evenTargets(grid: [[Int]], players: [Int], available: [Int],
-                                   fromBlock: Int) throws(PlanError) -> [Int: Int] {
+    /// `bonus` holds the blocks each player got through Extra minuten (decision #25), which stay on top: the totals
+    /// are levelled as if those blocks had gone to the team (not counted for the player, one more place to share per
+    /// block), and then each such place is taken back from the player without a reward who got the last place, so the
+    /// reward never costs the rewarded player their own share (#280). The exception: nobody gets more blocks than are
+    /// left, so a rewarded player who already plays every block left can end level with the others; the difference
+    /// shows in the minutes and the history keeps the reward (owner decision on #280, 18 Dec 2026).
+    public static func evenTargets(grid: [[Int]], players: [Int], available: [Int], fromBlock: Int,
+                                   bonus: [Int: Int] = [:]) throws(PlanError) -> [Int: Int] {
         let left = grid.count - fromBlock
-        let counts = blockCounts(Array(grid.prefix(max(0, fromBlock))), players: players)
+        var counts = blockCounts(Array(grid.prefix(max(0, fromBlock))), players: players)
+        func reward(_ p: Int) -> Int { bonus[p] ?? 0 }
+        for p in players { counts[p]! -= reward(p) }
         var extra = Dictionary(players.map { ($0, 0) }, uniquingKeysWith: { $1 })
         let pool = players.filter { available.contains($0) }.sorted()
-        for _ in stride(from: 0, to: onCourt * left, by: 1) {
+        let places = onCourt * max(0, left)
+        let shared = pool.reduce(0) { $0 + reward($1) }
+        var given: [Int?] = [] // who got each place, in order
+        var place = 0
+        while place < places + shared {
             var best: Int?
             for p in pool {
                 if extra[p]! >= left { continue }
                 if best == nil || counts[p]! + extra[p]! < counts[best!]! + extra[best!]! { best = p }
             }
-            guard let best else { throw PlanError("at least \(onCourt) players must be available") }
+            guard let best else {
+                if place < places { throw PlanError("at least \(onCourt) players must be available") }
+                break // no room for the reward's places: every available player plays every block left
+            }
             extra[best]! += 1
+            given.append(best)
+            place += 1
         }
-        return Dictionary(players.map { ($0, counts[$0]! + extra[$0]!) }, uniquingKeysWith: { $1 })
+        // Take the reward's places back: the last ones given to a player without a reward (only when every place went
+        // to rewarded players, the last ones given at all).
+        var back = given.count - places
+        for anyone in [false, true] {
+            var i = given.count - 1
+            while i >= 0 && back > 0 {
+                defer { i -= 1 }
+                guard let p = given[i], anyone || reward(p) <= 0 else { continue }
+                extra[p]! -= 1
+                given[i] = nil
+                back -= 1
+            }
+        }
+        return Dictionary(players.map { ($0, counts[$0]! + reward($0) + extra[$0]!) }, uniquingKeysWith: { $1 })
     }
 
     /// Blocks per player in `grid`, for every player in `players` (0 for a player in no block).
