@@ -114,13 +114,24 @@ for (const extraPriority of [[], [6], [1]]) {
 
 // With 14 or 15 players in the 5-minute schedule no plan keeps 15:00 sits under the cap of 3 (an exact search over
 // every split of the extra blocks, #169): the complete search proves it, and the planner relaxes the sit limit (never
-// the cap) and says so.
+// the cap) and says so. #281: it relaxes the limit one block at a time, so the longest sit is 20:00, the shortest
+// there is once 15:00 is proven impossible for these targets; the single step to no limit gave 25:00 and 30:00.
 for (const n of [14, 15]) {
-  test(`${n} players in the 5-minute schedule: the sit limit is relaxed, the sub cap is not`, () => {
-    for (let seed = 1; seed <= 5; seed++) {
-      const plan = makePlan({ players: range(n), start: [1, 2, 3, 4, 5], schedule: 'five', seed });
-      assert.equal(plan.sitLimitRelaxed, true, `seed ${seed}`);
-      assert.ok(Math.max(...planStats(plan).subsPerChange) <= 3, `seed ${seed}`);
+  test(`${n} players in the 5-minute schedule: the sit limit is relaxed to 20:00, the sub cap is not`, () => {
+    for (const start of [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], range(n).slice(-5), [1, 4, 7, 10, 13]]) {
+      for (let seed = 1; seed <= 5; seed++) {
+        const at = `start ${start}, seed ${seed}`;
+        const plan = makePlan({ players: range(n), start, schedule: 'five', seed });
+        const stats = planStats(plan);
+        assert.equal(plan.sitLimitRelaxed, true, at);
+        assert.ok(Math.max(...stats.subsPerChange) <= 3, at);
+        assert.equal(stats.longestBenchSeconds, 1200, at);
+        const targets = blockTargets(range(n), 40, seededRandom(seed));
+        const strict = completeFill({ prefix: [plan.start], players: range(n), targets, blocks: 8, maxSit: 3, maxStint: 8 });
+        assert.equal(strict.outcome, 'impossible', `${at}: no plan keeps 15:00 sits`);
+        const minutes = Object.values(stats.minutes);
+        assert.ok(Math.max(...minutes) - Math.min(...minutes) <= 300, `${at}: shares differ by at most one block`);
+      }
     }
   });
 }
@@ -176,10 +187,29 @@ test('when completeFill runs out of nodes it says exhausted, and searchGrid drop
   const { random, ...args } = fiveMinuteFill(13, [6]);
   assert.deepEqual(completeFill({ ...args, budget: 10 }), { outcome: 'exhausted', grid: null, nodes: 11 });
   const tight = searchGrid({ ...args, blockSeconds: 300, random, completeBudget: 10 });
-  assert.equal(tight.level, 6);
+  assert.equal(tight.level, 6, 'the complete search with the sit limit relaxed by one block (#281)');
   assert.equal(tight.sitLimitRelaxed, true, 'a plan that keeps the sit limit exists, but this budget cannot find it');
+  assert.equal(planStats({ grid: tight.grid, players: range(13), blockSeconds: 300 }).longestBenchSeconds, 1200);
   const { random: again } = fiveMinuteFill(13, [6]);
   assert.equal(searchGrid({ ...args, blockSeconds: 300, random: again }).sitLimitRelaxed, false, 'the default budget finds it');
+});
+
+// #281: once the complete search without a sit limit proves that no plan exists, the last level (the quick search at
+// the same limits) cannot find one, so it is skipped; it took most of a live change's time for 14 and 15 players in
+// the 5-minute schedule. Each quick level draws one number per player, so the draws show which ones ran. The input is
+// a live change of plan-five-15-seed-2: player 7 goes uit at the 3rd quarter, and every level is proven impossible.
+test('searchGrid skips the last quick level when the complete search without a sit limit proved no plan exists (#281)', () => {
+  const players = range(15);
+  const plan = makePlan({ players, start: [1, 2, 3, 4, 5], schedule: 'five', seed: 2 });
+  const available = players.filter((p) => p !== 7);
+  const targets = evenTargets({ grid: plan.grid, players, available, fromBlock: 5 });
+  const input = { prefix: plan.grid.slice(0, 5), players, available, targets, blocks: 8 };
+  assert.equal(completeFill({ ...input, maxSit: 8, maxStint: 8 }).outcome, 'impossible');
+  let draws = 0;
+  const inner = seededRandom(5);
+  const random = () => { draws += 1; return inner(); };
+  assert.throws(() => searchGrid({ ...input, blockSeconds: 300, random }), PlanError);
+  assert.equal(draws, 3 * 15, 'only the three quick levels with the 15:00 sit limit drew');
 });
 
 // #187: decision 21 allows a 3rd sub only where 2 cannot keep every sit at 15:00. With 11 players in the equal
@@ -413,24 +443,24 @@ test('makePlan moves: each [to, from] pair moves one block; a bad list is refuse
   }
 });
 
-// #41: when the plain plan only fits with the sit limit relaxed (the last search level), catch-up moves are tried
-// up to that level only; a move list that does not fit there gives no error.
+// #41: when the plain plan only fits with the sit limit relaxed, catch-up moves are tried up to that level only; a
+// move list that does not fit there gives no error. #281: the plain plan's longest sit is 20:00 here; the move [1, 2]
+// fits only with 35:00 sits, so it is left out ([3, 5] fits within 20:00 since #281, so it no longer shows this).
+const sixteenFive = { players: range(16), start: [1, 2, 14, 11, 4], schedule: 'five', seed: 3 };
 test('makePlan moves: when the plain plan relaxes the sit limit and no move fits, it is the plain plan', () => {
-  const base = { players: range(16), start: [1, 2, 14, 11, 4], schedule: 'five', seed: 3 };
-  const plain = makePlan(base);
+  const plain = makePlan(sixteenFive);
   assert.equal(plain.sitLimitRelaxed, true);
-  assert.deepEqual(makePlan({ ...base, moves: [[3, 5]] }), plain);
+  assert.equal(planStats(plain).longestBenchSeconds, 1200);
+  assert.deepEqual(makePlan({ ...sixteenFive, moves: [[1, 2]] }), plain);
 });
 
-// The case from #40's review: priority and moves are what catchUp gives for scripts/fixtures/history-sit-relaxed.json
-// with these players, the five-minute schedule and seed 3. All four moves do not fit at the last level; the plan
-// takes the first three, which do.
+// The contract from #40's review: the plan takes as many moves from the front as still fit. Its case (the catch-up
+// for scripts/fixtures/history-sit-relaxed.json, which took three of four moves) has needed 30:00 sits since #281, and
+// none of its moves fits within them; here [3, 5] fits within the plain plan's 20:00 sits and [1, 2] does not.
 test('makePlan moves: when the plain plan relaxes the sit limit, it takes the moves from the front that still fit', () => {
-  const base = {
-    players: range(16), start: [15, 8, 16, 7, 13], schedule: 'five', seed: 3,
-    extraPriority: [14, 9, 4, 2, 5, 6, 10, 1, 3, 12, 11, 13, 7, 16, 8, 15],
-  };
-  assert.equal(makePlan(base).sitLimitRelaxed, true);
-  const moves = [[3, 15], [12, 8], [11, 16], [13, 7]];
-  assert.deepEqual(makePlan({ ...base, moves }), makePlan({ ...base, moves: moves.slice(0, 3) }));
+  const plain = makePlan(sixteenFive);
+  const first = makePlan({ ...sixteenFive, moves: [[3, 5]] });
+  assert.notDeepEqual(first, plain, 'the first move fits');
+  assert.equal(planStats(first).longestBenchSeconds, 1200, 'within the plain plan\'s sit limit');
+  assert.deepEqual(makePlan({ ...sixteenFive, moves: [[3, 5], [1, 2]] }), first);
 });

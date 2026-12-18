@@ -55,14 +55,23 @@ export const EXAMPLES = [
   ['plan-equal-11-use-history-empty', ['plan', ...P(11, '1,2,3,4,5', 'equal', '--history', FIXTURE('history-empty.json'), '--use-history')]],
   // #169: 13 players in the 5-minute schedule keep the 15:00 sit limit (the exhaustive search finds the plan).
   ['plan-five-13', ['plan', ...P(13, '1,2,3,4,5', 'five')]],
+  // #281: 14 and 15 players in the 5-minute schedule cannot keep 15:00 sits; the sit limit is relaxed one block at a
+  // time, so the longest sit is 20:00 (it was 30:00). After an uit at the 3rd quarter the replan needs 25:00.
+  ['plan-five-14', ['plan', ...P(14, '1,2,3,4,5', 'five')]],
+  ['plan-five-15-seed-2', ['plan', ...P(15, '1,2,3,4,5', 'five', '--seed', '2')]],
+  ['match-five-15-uit-sit-relaxed', ['match', ...P(15, '1,2,3,4,5', 'five', '--seed', '2', '--actions', 'wissel*4,uit=4,wissel*4')]],
   ['plan-five-16-sit-relaxed', ['plan', ...P(16, '15,8,16,7,13', 'five', '--seed', '3')]],
   ['plan-five-16-use-history-sit-relaxed', ['plan', ...P(16, '15,8,16,7,13', 'five', '--seed', '3', '--history', FIXTURE('history-sit-relaxed.json'), '--use-history')]],
   // Was invalid-plan-equal-16-no-plan: since #169 the exhaustive search finds a plan within every limit here.
   ['plan-equal-16-use-history', ['plan', ...P(16, '1,2,3,4,5', 'equal', '--history', FIXTURE('history-sit-relaxed.json'), '--use-history')]],
   // Was invalid-plan-equal-17-no-plan: since #187 the complete search proves or finds plans with bounds on the changes
-  // to come, and finds one with 3 subs at every change here. 18 players keep the no-plan output covered.
+  // to come, and finds one with 3 subs at every change here.
   ['plan-equal-17', ['plan', ...P(17, '1,2,3,4,5', 'equal')]],
-  ['invalid-plan-equal-18-no-plan', ['plan', ...P(18, '1,2,3,4,5', 'equal')]],
+  // Was invalid-plan-equal-18-no-plan: since #281 the sit limit is relaxed one block at a time with the complete
+  // search, which finds a plan with 16:40 sits where the quick search without a sit limit found none. ⚠ No input we
+  // tried (16 to 20 players, both schedules, start 1-5) gives the no-plan error any more, so no plan example shows it;
+  // that is a measurement, not a proof. A live change that cannot be planned falls back to the repair.
+  ['plan-equal-18', ['plan', ...P(18, '1,2,3,4,5', 'equal')]],
   // The match engine: wissel, undo, in the zone, Extra minuten, uit and terug, the last block.
   ['match-equal-10-start', ['match', ...P(10, '1,2,3,4,5', 'equal')]],
   ['match-equal-10-wissel', ['match', ...P(10, '1,2,3,4,5', 'equal', '--actions', 'wissel')]],
