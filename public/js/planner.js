@@ -347,14 +347,24 @@ export function searchGrid({ prefix, players, available, targets, blocks, blockS
     { maxSubs: 3, maxSit: blocks, maxStint: blocks, budget: NODE_BUDGET, sitLimitRelaxed: true },
   ];
   const keep = maxLevel === null ? null : levels[maxLevel];
+  const atLeastAsLoose = (a, b) => a.maxSubs >= b.maxSubs && a.maxSit >= b.maxSit && a.maxStint >= b.maxStint;
+  const proven = []; // the complete levels that proved no plan exists
   for (const [index, level] of levels.entries()) {
     if (keep && index > maxLevel) return null;
     // With maxLevel, a level that is looser than that level in any limit is left out.
     if (keep && (level.maxSubs > keep.maxSubs || level.maxSit > keep.maxSit || level.maxStint > keep.maxStint)) continue;
+    // A quick level can find no plan where a complete one at limits as loose proved none exists (#281: the last level
+    // after the complete search without a sit limit, which took most of a live change's time for 14 and 15 players).
+    if (!level.complete && proven.some((done) => atLeastAsLoose(done, level))) continue;
     const { complete, sitLimitRelaxed, ...limits } = level;
-    const grid = complete
-      ? completeFill({ prefix, players, available, targets, blocks, ...limits }).grid
-      : fillGrid({ prefix, players, available, targets, blocks, ...limits, random });
+    let grid;
+    if (complete) {
+      const result = completeFill({ prefix, players, available, targets, blocks, ...limits });
+      if (result.outcome === 'impossible') proven.push(level);
+      grid = result.grid;
+    } else {
+      grid = fillGrid({ prefix, players, available, targets, blocks, ...limits, random });
+    }
     if (grid) return { grid, sitLimitRelaxed, level: index };
   }
   if (maxLevel !== null) return null;

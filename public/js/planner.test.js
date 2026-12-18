@@ -194,6 +194,24 @@ test('when completeFill runs out of nodes it says exhausted, and searchGrid drop
   assert.equal(searchGrid({ ...args, blockSeconds: 300, random: again }).sitLimitRelaxed, false, 'the default budget finds it');
 });
 
+// #281: once the complete search without a sit limit proves that no plan exists, the last level (the quick search at
+// the same limits) cannot find one, so it is skipped; it took most of a live change's time for 14 and 15 players in
+// the 5-minute schedule. Each quick level draws one number per player, so the draws show which ones ran. The input is
+// a live change of plan-five-15-seed-2: player 7 goes uit at the 3rd quarter, and every level is proven impossible.
+test('searchGrid skips the last quick level when the complete search without a sit limit proved no plan exists (#281)', () => {
+  const players = range(15);
+  const plan = makePlan({ players, start: [1, 2, 3, 4, 5], schedule: 'five', seed: 2 });
+  const available = players.filter((p) => p !== 7);
+  const targets = evenTargets({ grid: plan.grid, players, available, fromBlock: 5 });
+  const input = { prefix: plan.grid.slice(0, 5), players, available, targets, blocks: 8 };
+  assert.equal(completeFill({ ...input, maxSit: 8, maxStint: 8 }).outcome, 'impossible');
+  let draws = 0;
+  const inner = seededRandom(5);
+  const random = () => { draws += 1; return inner(); };
+  assert.throws(() => searchGrid({ ...input, blockSeconds: 300, random }), PlanError);
+  assert.equal(draws, 3 * 15, 'only the three quick levels with the 15:00 sit limit drew');
+});
+
 // #187: decision 21 allows a 3rd sub only where 2 cannot keep every sit at 15:00. With 11 players in the equal
 // schedule, start 2,4,6,8,10 and seed 1, the quick search at the cap of 2 found no plan, so the planner took a 3rd sub
 // at the last two changes; the complete search at the cap of 2 finds a plan with 2 subs at every change (and it even

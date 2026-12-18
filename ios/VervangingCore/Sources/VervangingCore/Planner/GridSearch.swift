@@ -428,19 +428,32 @@ extension Planner {
         // The last resort when every complete search above ran out of budget: the quick search without a sit limit.
         let levels: [Level] = strict + relaxed + [(3, blocks, blocks, nodeBudget, true, false)]
         let keep = maxLevel.map { levels[$0] }
+        func atLeastAsLoose(_ a: Level, _ b: Level) -> Bool {
+            a.maxSubs >= b.maxSubs && a.maxSit >= b.maxSit && a.maxStint >= b.maxStint
+        }
+        var proven: [Level] = [] // the complete levels that proved no plan exists
         for (index, level) in levels.enumerated() {
             if let maxLevel, index > maxLevel { return nil }
             // With maxLevel, a level that is looser than that level in any limit is left out.
             if let keep, level.maxSubs > keep.maxSubs || level.maxSit > keep.maxSit || level.maxStint > keep.maxStint {
                 continue
             }
-            let grid = level.complete
-                ? completeFill(prefix: prefix, players: players, available: available, targets: targets,
-                               blocks: blocks, maxSit: level.maxSit, maxStint: level.maxStint,
-                               maxSubs: level.maxSubs, budget: level.budget).grid
-                : fillGrid(prefix: prefix, players: players, available: available, targets: targets,
-                           blocks: blocks, maxSit: level.maxSit, maxStint: level.maxStint,
-                           maxSubs: level.maxSubs, budget: level.budget, random: &random)
+            // A quick level can find no plan where a complete one at limits as loose proved none exists (#281: the
+            // last level after the complete search without a sit limit, which took most of a live change's time for
+            // 14 and 15 players).
+            if !level.complete && proven.contains(where: { atLeastAsLoose($0, level) }) { continue }
+            let grid: [[Int]]?
+            if level.complete {
+                let result = completeFill(prefix: prefix, players: players, available: available, targets: targets,
+                                          blocks: blocks, maxSit: level.maxSit, maxStint: level.maxStint,
+                                          maxSubs: level.maxSubs, budget: level.budget)
+                if result.outcome == .impossible { proven.append(level) }
+                grid = result.grid
+            } else {
+                grid = fillGrid(prefix: prefix, players: players, available: available, targets: targets,
+                                blocks: blocks, maxSit: level.maxSit, maxStint: level.maxStint,
+                                maxSubs: level.maxSubs, budget: level.budget, random: &random)
+            }
             if let grid {
                 return GridSearchResult(grid: grid, sitLimitRelaxed: level.sitLimitRelaxed, level: index)
             }
