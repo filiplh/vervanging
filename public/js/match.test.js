@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makePlan, planStats, maxSubsFrom, blockCounts } from './planner.js';
+import { makePlan, planStats, maxSubsFrom, blockCounts, evenTargets } from './planner.js';
 import {
   startMatch, wissel, undo, canUndo, applyAction, onCourt, nextChange, subTime, quarterOf, minutesSoFar,
   normaliseMatchState, MatchError, MATCH_VERSION, uit, terug, proposedBench, capHolds, livePlan, replacements,
@@ -612,6 +612,127 @@ test('extra minuten late, with a chosen bench player: the reward is exactly one 
       }
     }
   }
+});
+
+// #280 (audit F001): a later uit or terug re-spreads the plan with the Extra minuten blocks not counted, so the
+// rewarded player ends at the share the re-spread levels them to, plus the reward.
+test('extra minuten then uit or terug: the reward stays on top of the levelled share, 8 to 12 players, both schedules', () => {
+  let replanned = 0;
+  let cases = 0;
+  for (const schedule of ['equal', 'five']) {
+    for (let n = 8; n <= 12; n++) {
+      const plan = planFor(schedule, n, 1);
+      for (const kind of ['uit', 'terug']) {
+        for (let c = 1; c <= plan.blocks - 2; c++) {
+          for (const delay of [0, 1]) {
+            let state = startMatch(plan);
+            const back = n; // terug: the highest number is out from block 1 and comes back after the reward
+            if (kind === 'terug') state = uit(state, back);
+            state = times(state, c - 1);
+            const keep = nextChange(state).off.find((p) => p !== back);
+            state = times(wissel(state, { keep, extra: true }), delay);
+            if (state.block >= plan.blocks) continue;
+            const label = `${schedule} ${n} ${kind} reward at change ${c} for ${keep}, ${delay} later`;
+            let after;
+            if (kind === 'terug') {
+              after = terug(state, back);
+            } else {
+              // A bench player planned later, so the plan is re-spread from the current block.
+              const x = state.players.find((p) => p !== keep && !onCourt(state).includes(p)
+                && state.grid.slice(state.block).some((row) => row.includes(p)));
+              if (x === undefined) continue;
+              after = uit(state, x);
+            }
+            const available = after.players.filter((p) => !after.out.includes(p));
+            const targets = evenTargets({
+              grid: after.grid, players: after.players, available, fromBlock: after.block, bonus: { [keep]: 1 },
+            });
+            const planned = blockCounts(after.grid, after.players);
+            const met = available.every((p) => planned[p] === targets[p]);
+            const end = times(after, plan.blocks);
+            const total = minutesSoFar(end)[keep] / plan.blockSeconds;
+            cases += 1;
+            // The replan meets every target; after the repair, the rewarded player is moved back up to theirs.
+            if (met) { replanned += 1; assert.equal(total, targets[keep], label); } else assert.ok(total >= targets[keep], label);
+            assert.equal(extraSeconds(end)[keep], plan.blockSeconds, label);
+            assert.ok(capHolds(livePlan(after), after.block - 1, after.out), label);
+            // Whatever the targets: without the reward block, the player is never below every teammate who stayed.
+            const stayed = end.players.filter((p) => p !== keep && p !== back && !end.out.includes(p));
+            const lowest = Math.min(...stayed.map((p) => minutesSoFar(end)[p] / plan.blockSeconds));
+            assert.ok(total - 1 >= lowest, `${label}: the reward is not levelled away (${total} vs ${lowest})`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(replanned > 0.8 * cases, `most cases replan to the targets (${replanned} of ${cases})`);
+});
+
+test('extra minuten then uit or terug: the issue\'s reproductions end one block above the same match without it', () => {
+  const plan = planFor('equal', 8, 1);
+  const run = (actions) => times(applyAll(startMatch(plan), actions), plan.blocks);
+  const withUit = run(['wissel', { type: 'wissel', keep: 2, extra: true }, { type: 'uit', player: 3 }]);
+  const withoutUit = run(['wissel', 'wissel', { type: 'uit', player: 3 }]);
+  assert.equal(minutesSoFar(withUit)[2], 1800);
+  assert.equal(minutesSoFar(withoutUit)[2], 1600);
+  assert.equal(extraSeconds(withUit)[2], 200);
+  const withTerug = run([{ type: 'uit', player: 6 }, 'wissel', { type: 'wissel', keep: 1, extra: true }, 'wissel', { type: 'terug', player: 6 }]);
+  const withoutTerug = run([{ type: 'uit', player: 6 }, 'wissel', 'wissel', 'wissel', { type: 'terug', player: 6 }]);
+  assert.equal(minutesSoFar(withTerug)[1], 1800);
+  assert.equal(minutesSoFar(withoutTerug)[1], 1600);
+  assert.equal(extraSeconds(withTerug)[1], 200);
+});
+
+test('extra minuten then uit where only the repair fits: the rewarded player is moved back up to the share plus the reward', () => {
+  // The repair case from #280 (owner decision 17 Dec 2026): 12 players, 5-minute schedule, seed 2.
+  const plan = planFor('five', 12, 2);
+  let state = times(wissel(startMatch(plan), { keep: 2, extra: true }), 3);
+  const available = state.players.filter((p) => p !== 10);
+  const after = uit(state, 10);
+  assert.ok(capHolds(livePlan(after), after.block - 1, after.out));
+  assert.ok(after.grid.slice(after.block).every((row) => !row.includes(10)));
+  // The targets the replan could not meet under the sub rule: player 2 is levelled to 4 blocks, plus the reward.
+  const base = after.grid.map((row) => row.slice());
+  const targets = evenTargets({ grid: base, players: state.players, available, fromBlock: state.block + 1, bonus: { 2: 1 } });
+  assert.equal(targets[2], 5);
+  state = times(after, plan.blocks);
+  assert.equal(minutesSoFar(state)[2], 1500, 'without the move-back the repair gave this block to player 4');
+  assert.equal(extraSeconds(state)[2], 300);
+});
+
+// #280 exception (owner decision 18 Dec 2026): the rewarded player already plays every block left. After the uit on
+// court, the next wissel stays as planned without player 3; player 3 then plays every block after it and still ends
+// level with the others. The difference shows in the minutes; the history keeps the reward.
+test('extra minuten then uit: the rewarded player already plays every block left, so the others catch up', () => {
+  const plan = planFor('equal', 9, 2);
+  const state = times(wissel(startMatch(plan), { keep: 3, extra: true }), 6);
+  const after = uit(state, 2);
+  const fixedNext = after.block; // 0-based index of the next block, which stays as planned
+  assert.ok(!after.grid[fixedNext].includes(3));
+  for (let k = fixedNext + 1; k < plan.blocks; k++) assert.ok(after.grid[k].includes(3), `block ${k + 1}`);
+  const end = times(after, plan.blocks);
+  for (const p of end.players.filter((q) => !end.out.includes(q))) assert.equal(minutesSoFar(end)[p], 1400, `player ${p}`);
+  assert.equal(extraSeconds(end)[3], 200);
+});
+
+// #280 (owner decision 18 Dec 2026): the move-back after the repair never takes a block from another player who got
+// Extra minuten. Here players 3 and 7 both got it; lifting 7 could legally replace 3 (most blocks on court), but player
+// 1 gives up the block instead, and both keep their share plus the reward.
+test('extra minuten twice then uit where only the repair fits: a rewarded player is never the one who gives up the block', () => {
+  const plan = planFor('five', 11, 3);
+  let state = wissel(startMatch(plan));
+  state = wissel(state, { keep: 3, extra: true });
+  state = times(wissel(state, { keep: 7, extra: true }), 2);
+  const after = uit(state, 6);
+  const available = after.players.filter((p) => !after.out.includes(p));
+  const targets = evenTargets({ grid: after.grid, players: after.players, available, fromBlock: after.block, bonus: { 3: 1, 7: 1 } });
+  assert.deepEqual([targets[3], targets[7]], [5, 5]);
+  assert.ok(capHolds(livePlan(after), after.block - 1, after.out));
+  const end = times(after, plan.blocks);
+  assert.equal(minutesSoFar(end)[3], 1500, 'player 3 keeps the share plus the reward');
+  assert.equal(minutesSoFar(end)[7], 1500);
+  assert.equal(minutesSoFar(end)[1], 900, 'player 1 gave up the block');
+  assert.deepEqual([extraSeconds(end)[3], extraSeconds(end)[7]], [300, 300]);
 });
 
 test('minutesOverview: every player in player order, seconds as minutesSoFar, on court as onCourt, out marked', () => {

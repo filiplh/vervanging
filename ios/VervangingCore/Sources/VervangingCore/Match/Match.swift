@@ -402,7 +402,11 @@ extension MatchState {
         var base = grid
         if let fixedNext { base[block] = fixedNext.sorted() }
         let fromBlock = fixedNext != nil ? block + 1 : block
-        let targets = try Planner.evenTargets(grid: base, players: players, available: avail, fromBlock: fromBlock)
+        // The blocks earned through Extra minuten stay on top of the levelled totals (decision #25).
+        var bonus: [Int: Int] = [:]
+        for p in extra { bonus[p, default: 0] += 1 }
+        let targets = try Planner.evenTargets(grid: base, players: players, available: avail, fromBlock: fromBlock,
+                                              bonus: bonus)
         let actual = Match.actualGrid(base, block: block, newReplaced)
         let credited = Planner.blockCounts(Array(base.prefix(fromBlock)), players: players)
         let onCourtCounts = Planner.blockCounts(Array(actual.prefix(fromBlock)), players: players)
@@ -414,11 +418,44 @@ extension MatchState {
                                                   fromBlock: fromBlock, targets: searchTargets,
                                                   blockSeconds: blockSeconds, seed: block)
         } catch {
-            // No plan meets the targets under the sub rule: never refuse a player who is out, repair instead.
+            // No plan meets the targets under the sub rule: never refuse a player who is out, repair instead. The
+            // repair ignores the targets, so a rewarded player is moved back up to theirs where the sub rule allows it.
             planned = try Planner.repairRemaining(grid: actual, players: players, available: avail,
                                                   fromBlock: fromBlock)
+            planned = liftRewarded(planned, bonus: bonus, targets: searchTargets, fromBlock: fromBlock, avail: avail,
+                                   out: newOut)
         }
         planned[block - 1] = grid[block - 1]
         return planned
+    }
+
+    /// After the repair in a re-spread (owner decision on #280, 17 Dec 2026): each available player with Extra
+    /// minuten (lowest number first) who is below their target is moved back into later blocks, latest first, in place
+    /// of the available player with the most blocks in that block (ties: lowest number), as long as the sub rule still
+    /// holds. A player who got Extra minuten in this match is never the one who gives up the block (owner decision,
+    /// 18 Dec 2026). Whatever the sub rule leaves stays, and the minutes on screen show it. The mirror of holdTotal.
+    func liftRewarded(_ grid: [[Int]], bonus: [Int: Int], targets: [Int: Int], fromBlock: Int, avail: [Int],
+                      out newOut: [Int]) -> [[Int]] {
+        var result = grid
+        let rewarded = avail.filter { (bonus[$0] ?? 0) > 0 }.sorted()
+        for keep in rewarded {
+            var k = result.count - 1
+            while k >= fromBlock && Planner.blockCounts(result, players: players)[keep]! < targets[keep]! {
+                defer { k -= 1 }
+                if result[k].contains(keep) { continue }
+                let counts = Planner.blockCounts(result, players: players)
+                let court = result[k].filter { avail.contains($0) && (bonus[$0] ?? 0) <= 0 }
+                    .sorted { counts[$0]! != counts[$1]! ? counts[$0]! > counts[$1]! : $0 < $1 }
+                for p in court {
+                    var swapped = result
+                    swapped[k] = (swapped[k].filter { $0 != p } + [keep]).sorted()
+                    if Match.capHolds(swapped, fromChange: block - 1, out: newOut) {
+                        result = swapped
+                        break
+                    }
+                }
+            }
+        }
+        return result
     }
 }
