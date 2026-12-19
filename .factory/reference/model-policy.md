@@ -20,6 +20,9 @@ expensive model, and rarely the highest effort.
 | Bug hunters | their own settings; the process and domain hunters run higher | `models.agents.hunter`, `.process_hunter`, `.domain_hunter` |
 | [Architecture review](../../.claude/agents/factory-architect.md) | its own setting | `models.agents.architecture_review` |
 | [Maintenance lane](../../.claude/skills/factory-maintain/SKILL.md) | its own setting: it scans and files, and every fix it files is built on its own tier | `models.agents.maintenance` |
+| Lead Auditor, in an audit office | its own setting | `models.agents.audit_lead` |
+| Audit specialist | the depth the audit's plan gives its scope: standard, deep or light | `models.agents.auditor`, `.auditor_deep`, `.auditor_light` |
+| Audit validator | by the discoverer's provider: [Audits](#audits) below | `models.reviews.audit_validation` |
 | Helper for search and lookups | the smallest model | `models.helpers.search` |
 | Helper for reading and summarising | a mid model at low effort, medium when needed | `models.helpers.read` |
 | Helper that makes a decision | its parent's model and effort, never a helper model | the parent |
@@ -140,6 +143,26 @@ first reviews, documentation-only reviews and re-reviews run on Claude.
   reserve. A single spec (a tier's first review, the cross-check) has no choice and is used as it is. A provider
   stopped by a usage limit until its reset is not below its reserve; when every fitting entry is stopped that way, the
   review waits for the runtime's back-off, never on a model that does not fit.
+
+## Audits
+
+An audit office runs the audit engine on these rules; its design is in the factory repo's `docs/audit/DESIGN.md`.
+
+- **The specialist's model follows its scope's depth.** The audit's plan gives each scope a depth, and the depth
+  picks `models.agents.auditor` (standard), `.auditor_deep` or `.auditor_light`. A scope that comes back "too weak"
+  or stuck runs again one depth up, once. The step onto the top model needs the owner, as in rule 3.
+- **The validator runs on another provider than the discoverer.** A candidate's validator takes the first entry of
+  `models.reviews.audit_validation` whose provider differs from the provider of the specialist that found it. Another
+  model of the same provider does not count.
+- **No eligible entry, no validation.** When the list holds no entry on another provider, or that entry's provider
+  cannot run now (not available, or stopped by a usage limit), the validation waits and the owner is told. It never
+  runs on the discoverer's provider, and never on a model outside the list.
+- **A second validation, for a disputed P0 or P1 only:** a list entry whose provider differs from the discoverer's
+  and whose model differs from the first validator's. When the list holds none, the disagreement stands as recorded.
+  Never a third.
+- `factory doctor` refuses tables in which an auditor role has no entry of the list on another provider.
+- Rules 4, 7 and 8 hold as everywhere: no top setting is a default, a usage limit means fewer agents and never weaker
+  ones, and no model is switched silently.
 
 ## Model fit report
 

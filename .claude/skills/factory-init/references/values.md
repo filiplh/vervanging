@@ -167,6 +167,7 @@ given all the same is reported by the apply as `skipped  SANDBOX_<LIST>` and not
 | `deploy/<target>/values/<NAME>` | one file per value in the recipe's `render.values` (its `recipe.yaml`), from `factory.yaml` › `deploy.<target>` as the recipe says; `TARGET`, `SETUP` and `RECIPE_DIR` are filled in for you |
 | `deploy/<target>/values/<NAME>.block` | one file per block in the recipe's `render.blocks`, chosen as the recipe says (an empty file removes the line) |
 | `PACKS` | pack names, one per line, from `packs` in `factory.yaml` |
+| `ADOPT` | optional: `.claude/skills/<name>` paths, one per line, of project skills the owner said yes to adopting as a pack's (the same as `--adopt`); written only after that yes, never derived |
 
 Take each value from the recipe's README, its section on the values factory-init writes, and the comments of its
 `recipe.yaml`: they say where every value comes from and what an empty or absent file means, so none is guessed.

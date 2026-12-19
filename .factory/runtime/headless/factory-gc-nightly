@@ -1,0 +1,23 @@
+#!/bin/sh
+# factory-gc-nightly: the machine's nightly worktree clean-up (runtime/headless.md › The nightly clean-up). Over every
+# factory in the projects folder and the core repo it runs from, it moves idle worktrees into factory gc's quarantine
+# and deletes what has rested there long enough. No model and no tokens; launchd starts it once a night.
+#
+#   factory-gc-nightly run [--projects DIR] [--core DIR|--no-core] [--timeout-minutes M] [--grace-seconds S]
+#                          [--dry-run]
+#   factory-gc-nightly last [--dry-run]                print the last run's record (JSON)
+#   factory-gc-nightly plist [--at HH:MM] [--projects DIR] [--core DIR|--no-core]
+#                                                      print the launchd job
+#   factory-gc-nightly install [--at HH:MM] [--projects DIR] [--core DIR|--no-core]
+#                                                      write the launchd job into ~/Library/LaunchAgents and load it
+#   factory-gc-nightly uninstall                       unload the launchd job and remove its file
+#
+# Everything else is in factory-gc-nightly.py next to this file (python3, standard library only). Exit codes: 0 done
+# (a paused factory is skipped, not an error); 1 a repository or the run had an error; 3 another run is going;
+# 64 bad usage. It never reads, asks for or prints a credential.
+set -u
+unset CDPATH
+here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || { echo "factory-gc-nightly: cannot find its own folder" >&2; exit 1; }
+command -v python3 > /dev/null 2>&1 || { echo "factory-gc-nightly: needs python3 (standard library only); install Python 3" >&2; exit 1; }
+[ -f "$here/factory-gc-nightly.py" ] || { echo "factory-gc-nightly: factory-gc-nightly.py is missing next to it; restore the core files with factory update" >&2; exit 1; }
+exec python3 -I -B "$here/factory-gc-nightly.py" "$@"

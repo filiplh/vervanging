@@ -20,6 +20,7 @@ FACTORY_TEST_WORKERS=<value you exported: the cap, or the lower value your brief
 - `<exact verify command>`: <passed | failed>, <pass> passed, <skip> skipped, <fail> failed
 - `<check name>`: `<exact command>`: <result with counts>
 - regression: <`<test name>` on parent commit <SHA> (throwaway worktree): failed, `<one line of its output>` | not a bug fix>
+- cost split: <before: <top costs with share>, after: <same parts>, on <setup> | no budget criterion>
 - `<heavy check name>`: not run in full (heavy, left to the gate); ran only <files>: <result>
 - not run: <check>, because <reason>
 - CI: <green | failed: job | not started: reason | not in ci.pr | draft>
@@ -61,6 +62,9 @@ Rules for the Checks section:
   diff, the parent commit it ran on (the test alone, copied into a throwaway worktree of that commit, never the fix),
   "failed", and one line of the real output. A test that passed there does not prove the fix: change the test. Work
   that is not a bug fix writes "regression: not a bug fix". The reviewer reads this line.
+- The cost-split line is required in every report too. For an issue with a time or size budget it gives the measured
+  split before the change and after it, on the issue's own setup (SKILL.md › Build, Measure before a budget-bound
+  fix); any other issue writes "cost split: no budget criterion".
 - Keep automated evidence (unit and integration tests, a browser, a simulator, an emulator) apart from evidence on the
   real target.
 
@@ -72,11 +76,15 @@ Same report, with this section after **Built** and the Checks section rerun on t
 ### Fix round <n> (review of <date or comment link>)
 | Finding | Priority | Disposition | Change and test |
 | --- | --- | --- | --- |
-| `<path:line>` <short title> | P1 | fixed | <commit SHA>, regression test `<test name>` |
+| `<path:line>` <short title> | P1 | fixed | <commit SHA>, regression test `<test name>`; same fault elsewhere in the diff: <`path:line` fixed, each \| none found> |
 | `<path:line>` <short title> | P2 | rejected: <evidence> | none |
 | `<path:line>` <short title> | P2 | pre-existing on main: follow-up proposed | none |
 | `<path:line>` <short title> | P3 | follow-up | none |
 ```
+
+A `fixed` row also names the other instances of the same fault that you found in the PR's diff and fixed in the same
+round (`path:line` each), or says "same fault elsewhere in the diff: none found" (SKILL.md › Addressing review
+findings, step 3).
 
 `<n>` counts the fix rounds on this PR: 1 for the first, and so on. Count every earlier `### Fix round <n> (…)` heading
 on the PR, the lead's or solo session's `(lead)` and `(adaptation: …)` comments included, rather than relying on

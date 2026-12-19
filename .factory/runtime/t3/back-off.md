@@ -138,3 +138,71 @@ else.
 - **The same lead after a restart** finds itself as the owner and keeps the wake.
 
 A limit hit by the lead itself stops the lead; it resumes from GitHub when it runs again.
+
+## In an audit office
+
+The [office form](../README.md#office-forms). An office has no status issue, no issue per child and no labels, and
+its recovery path writes nothing to GitHub: no comment, no label, no issue record. Everything above holds unchanged
+(the numbers, the one record and the one wake per provider, the steps and the wake step), except where the record is
+kept, what a parked child's line names, what the retry bound does, and who is told.
+
+- **The record** keeps every field above, with the same header, and is stored with `factory-audit recovery` as
+  `recovery/<provider>.md` in the audit's store, never on a status issue. It is still the only copy: the Lead
+  Auditor writes it through the tool at every step, and a restarted or new Lead Auditor finds everything in it. A
+  child's line names its scope (a validator: its candidate) instead of an issue, and has no branch:
+
+  ```
+  - <scope or candidate id> <role> task <taskId> thread <threadId> spec <spec> resumes <0-3> <queued | running>
+  ```
+
+- **Step 0** (the usage ledger: end the run, record the limit) is the same.
+- **A specialist and a validator are kept apart.** A scope's state belongs to its specialist. Every scope state change
+  below (`parked`, `partial`, back to `assigned`) is for a specialist only. A validator's limit never changes a scope's
+  state, assignment or coverage: its candidate keeps its validator assignment, and its line in the record keeps its
+  resume count.
+- **Step 2, park:**
+  - **A specialist:** its scope is set to `parked` through `factory-audit scope`, and its line in the record holds its
+    resume count. What it filed stays in the store.
+  - **A validator:** its line holds its resume count, and its candidate stays waiting for validation. No scope changes.
+- **Step 3, retry bound:** when the count is already 3, the child is not queued. The Lead Auditor removes its line,
+  tells the owner in one line in its thread, and the audit goes on. No `status:needs-human` label, no comment.
+  - **A specialist:** its scope becomes `partial`, with the reason (the provider, the three resumes, the thread id)
+    stored with it through `factory-audit scope`. The audit goes on with its other scopes.
+  - **A validator:** its candidate stays waiting for validation, and the one line to the owner says so. A candidate
+    never gets an outcome because of a limit, and the specialist's scope is left as it is.
+- **The wake** is the same one-shot `schedule_task`, bound to the Lead Auditor's thread, one per provider and audit:
+
+  ```
+  schedule_task
+    title:               "Back-off wake: <provider> <audit id>"
+    schedule:            { type: "once", runAt: "<eligible from>" }
+    bindToCurrentThread: true
+    prompt:              "Back-off wake for <provider> in audit <audit id>: run the back-off wake step of the runtime adapter, in its office form."
+    clientRequestId:     "<audit id>-backoff-<provider>-<runAt>"
+  ```
+
+- **Resume** at the wake, under the same ceiling and reserve, with `continue`. The new task id goes into the record.
+  No issue comment. A Codex child's message ends with the confinement resume line, so the resumed turn checks again
+  ([`continue`](../t3.md#continue), a Codex child in an audit office); this holds for a wake armed by a new Lead
+  Auditor after a handover too.
+  - **A specialist:** "Resume: your last turn stopped on a usage limit. Continue scope <scope id> of audit <audit id>
+    where you stopped; what you filed is in the store." Its scope goes back from `parked` to `assigned` through
+    `factory-audit scope`.
+  - **A validator:** "Resume: your last turn stopped on a usage limit. Continue the validation of candidate
+    <candidate id> of audit <audit id> where you stopped; your packet is unchanged." No scope changes.
+- **Across a handover:** the outgoing Lead Auditor removes each wake it owns and sets `wake: none` in the stored
+  record, keeping `next wake`, before it launches the new one; the handover note names each open record
+  ([handoff.md › In an audit office](handoff.md#in-an-audit-office)). The new Lead Auditor, at session start, deletes
+  any "Back-off wake" for its own audit id that no open record of that audit names (several audits may share one
+  office, and a wake of another audit is never its to touch), then arms a wake for each open record with `wake: none`
+  at its `next wake` and writes itself in as the owner, as above. Children keep their counts from the record, so the
+  three-resume bound holds across Lead Auditors.
+- **Stopping the audit** has its own order, because the stop comes first and the tool then refuses every record
+  but the closing note. After `factory-audit phase <audit id> stopped`, the Lead Auditor deletes each "Back-off wake"
+  of that audit (`delete_scheduled_task`), resumes no queued child, and writes no record: no `recovery set` with
+  `wake: none`, no `recovery end`. Each open record stays as it was stored, and the closing note names what was
+  released: per provider, the wake deleted and the children the record still holds. A Lead Auditor that finds the
+  audit stopped (a later session, a wake that fires) deletes any "Back-off wake" of that audit still there, arms none,
+  and stops.
+
+A limit hit by the Lead Auditor itself stops it; it resumes from the store when it runs again.

@@ -10,7 +10,7 @@ Hand off **at the first quiet point** (no gate or merge in progress, no PR mid-u
 
 - the harness has summarised the conversation **twice** since you started;
 - you have run **2 days**, counted from your `Lead handoff` record, or from the first status comment when there is
-  none (`factory status` then shows "handoff due");
+  none (`factory handoff-due` exits 3, and `factory status` shows "handoff due");
 - a big new wave of starts is about to begin.
 
 The harness may say that a summarised conversation needs no early wrap-up or handoff mid-task. That means: never drop
@@ -19,6 +19,21 @@ late. A timely handoff is a standing rule, so you do not ask first; you tell the
 
 Handoff is cheap because almost everything is on the board already: labels, "started" comments, review markers,
 evidence comments, back-off records. The record keeps only what the board cannot rebuild.
+
+### The handoff check
+
+`factory handoff-due` turns the time case into a check, so it does not hang on remembering the prose. Run it in every
+wake scan and right after each summary of the conversation (the resume step); act on exit 3 at the next quiet point.
+It reads the status issue and its comments (two reads), posts nothing, and prints one line:
+
+- exit 3, `handoff due: lead since <time> UTC (<source>), over 2 days; ...`;
+- exit 0, `handoff not due: ...; due after <time> UTC`;
+- exit 1, `cannot tell (<why>)` on stderr: a failed read, no status issue or several, or no time to count from. Find
+  your start by hand (your handoff record, the first status comment) and apply the trigger yourself.
+
+It counts the time exactly as the status update's "Lead since" line does (one function behind both), so the two never
+disagree. The summary case stays prose, since no tool sees the harness's summaries: the check running right after
+each one is the moment to count them.
 
 ## Handing off
 
@@ -39,12 +54,20 @@ evidence comments, back-off records. The record keeps only what the board cannot
    - every follow-up task you own, apart from the back-off and night wakes (a scheduled task you created for a promised
      later check, see [Keeping the user informed](../SKILL.md#keeping-the-user-informed)): its id, schedule, what it
      does, when it ends, and whether it continues or ends with your session;
-   - scripts the next lead needs, each in its own comment, linked from the record.
+   - scripts the next lead needs, each in its own comment, linked from the record;
+   - the outgoing lead in its `Lead Agent #<n> (…)` title when it has one (a lead the user started by hand keeps its
+     own name), and the new lead's planned title, so the next lead can read the number from it.
 3. **Release your back-off wakes and night wake**, and delete each follow-up task that ends with your session
    (runtime: `follow-up`). A task that continues stays, listed in the record: it can only be bound to a thread from that
    thread, so the new lead rebinds it. Never leave one out of the record. Then runtime: `launch-lead` on
-   `models.agents.lead`, with the adapter's prompt.
-4. Edit the record with the new lead's link, and tell the user in one line with that link.
+   `models.agents.lead`, with the adapter's prompt. The new lead's title is `Lead Agent #<n> (<YYYY-MM-DD>)`: the
+   number and the local date are worked out once, before the first launch, and written with the launch's request id
+   into the record, so a retry reuses both. Before any retry, look for a thread with the planned title first and launch
+again only when there is none, so a retry never starts a second lead (the adapter says where `<n>` comes from and how
+to search).
+4. Right after the launch returns, add your end date to your own title, `Lead Agent #<n> (<start> → <end>)`, only
+   when your title is already in that form. Edit the record with the new lead's link, and tell the user in one line
+   with that link. A thread the user started by hand, and any title in an older form, is never renamed.
 5. **Become relay-only** (below).
 
 ## Relay
@@ -57,7 +80,9 @@ An outgoing lead does only this, until the user closes the thread:
 - nothing else: no labels, comments, merges, gates or starts.
 
 After a restart or a compaction, an outgoing lead reads the latest handoff record first; when it is named there as the
-outgoing lead, it stays relay-only and runs no session start.
+outgoing lead, it runs no session start. If the record has the new lead's planned title and request id but not yet its
+thread link, the handoff is pending: finish steps 3–4 with the saved title and request id (never a new number or id,
+and searching before the launch is retried), then become relay-only. Otherwise it stays relay-only.
 
 ## Taking over
 
