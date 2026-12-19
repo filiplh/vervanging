@@ -1071,6 +1071,9 @@ final class SpelersUITests: XCTestCase {
     /// Taps an element once it is there, instead of failing at once when the screen is still catching up.
     @MainActor private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(element.appears(timeout: Self.timeout), "\(element) never appeared", file: file, line: line)
+        // A tap on a sheet, button or bar that is still sliding in or out (the keyboard coming up moves the form)
+        // lands beside it (#287: the wait above no longer takes a second, which used to cover this).
+        element.waitUntilStill(timeout: 2)
         element.tap()
     }
 
@@ -1140,6 +1143,7 @@ final class SpelersUITests: XCTestCase {
     /// Clears a text field and types the new text.
     @MainActor private func replace(_ field: XCUIElement, with text: String) {
         XCTAssertTrue(field.appears(timeout: 5))
+        field.waitUntilStill(timeout: 2)
         field.tap()
         if let current = field.value as? String, !current.isEmpty, current != field.placeholderValue {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
