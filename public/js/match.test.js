@@ -735,6 +735,33 @@ test('extra minuten twice then uit where only the repair fits: a rewarded player
   assert.deepEqual([extraSeconds(end)[3], extraSeconds(end)[7]], [300, 300]);
 });
 
+// #289 (owner decision 18 Dec 2026, option 1): the rewarded player who is later taken uit keeps the reward as earned.
+// The Extra minuten block is the block right after the change and counts for the player who started it, so it is
+// always played; the player ends one block above the same match without the reward, and the history (extraSeconds)
+// keeps the full reward, also when the player comes back with terug.
+test('extra minuten then uit of the rewarded player: the reward was played and stays in extraSeconds, with or without terug', () => {
+  const plan = planFor('equal', 8, 1);
+  const run = (actions) => times(applyAll(startMatch(plan), actions), plan.blocks);
+  const reward = { type: 'wissel', keep: 2, extra: true };
+  const uit2 = { type: 'uit', player: 2 };
+  const terug2 = { type: 'terug', player: 2 };
+  const a = run(['wissel', reward, uit2]);
+  const a0 = run(['wissel', 'wissel', uit2]);
+  assert.equal(minutesSoFar(a)[2], 600);
+  assert.equal(minutesSoFar(a0)[2], 400);
+  assert.equal(minutesSoFar(a)[2], minutesSoFar(a0)[2] + plan.blockSeconds, 'one block above the match without the reward');
+  assert.equal(extraSeconds(a)[2], 200);
+  assert.equal(extraSeconds(a0)[2], 0);
+  const c = run(['wissel', reward, uit2, 'wissel', terug2]);
+  const c0 = run(['wissel', 'wissel', uit2, 'wissel', terug2]);
+  assert.equal(minutesSoFar(c)[2], 1800);
+  assert.equal(minutesSoFar(c0)[2], 1600);
+  assert.equal(minutesSoFar(c)[2], minutesSoFar(c0)[2] + plan.blockSeconds, 'one block above the match without the reward');
+  assert.equal(extraSeconds(c)[2], 200);
+  const others = c.players.filter((p) => p !== 2).map((p) => minutesSoFar(c)[p]);
+  assert.ok(others.every((s) => s < 1800), 'after terug the rewarded player ends above everyone');
+});
+
 test('minutesOverview: every player in player order, seconds as minutesSoFar, on court as onCourt, out marked', () => {
   const check = (state, label) => {
     const overview = minutesOverview(state);
