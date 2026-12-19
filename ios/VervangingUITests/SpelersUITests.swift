@@ -762,7 +762,7 @@ final class SpelersUITests: XCTestCase {
         launch()
         let empty = app.staticTexts["spelers.empty"], open = app.buttons["spelers.emptyAdd"]
         expectShown(empty)
-        XCTAssertTrue(open.waitForExistence(timeout: Self.timeout) && open.isHittable, "the button is on screen")
+        XCTAssertTrue(open.appears(timeout: Self.timeout) && open.isHittable, "the button is on screen")
         XCTAssertLessThanOrEqual(empty.frame.maxX, app.frame.maxX, "the sentence is not pushed off the screen")
         XCTAssertGreaterThanOrEqual(empty.frame.minX, app.frame.minX)
         save("spelers-empty-axl")
@@ -775,7 +775,7 @@ final class SpelersUITests: XCTestCase {
         replace(field("spelers.number"), with: "88")
         // The number pad is up: its Toevoegen adds, as the form's button does.
         let add = app.buttons["spelers.keyboardSubmit"]
-        XCTAssertTrue(add.waitForExistence(timeout: Self.timeout) && add.isHittable, "Toevoegen is in reach")
+        XCTAssertTrue(add.appears(timeout: Self.timeout) && add.isHittable, "Toevoegen is in reach")
         tap(add)
         expectValue(field("spelers.name"), "Voornaam")
         // A refusal is readable in the sheet.
@@ -806,8 +806,12 @@ final class SpelersUITests: XCTestCase {
         let list = app.collectionViews.firstMatch
         for _ in 0..<8 where !element.exists { list.swipeUp(velocity: .slow) }
         settle(element)
-        if element.exists, !isReachable(element) { nudgeIntoTheClear(element, in: list) }
-        XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
+        var reachable = element.exists && isReachable(element)
+        if !reachable, element.exists {
+            nudgeIntoTheClear(element, in: list)
+            reachable = isReachable(element)
+        }
+        XCTAssertTrue(reachable, "could not scroll to \(element): \(placeDescription(element))")
     }
 
     /// Whether the element can be tapped where it is: on screen, below the navigation bar and above the tab bar.
@@ -967,7 +971,7 @@ final class SpelersUITests: XCTestCase {
 
     @MainActor private func launch() {
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         // #254: the tree can show Spelers before the window is on screen; a first tap then misses.
         XCTAssertTrue(app.waitUntilTabCanBeTapped("Spelers"), "the Spelers tab can be tapped after launch")
     }
@@ -1041,7 +1045,9 @@ final class SpelersUITests: XCTestCase {
 
     /// Drags a sheet down by its title bar (`bar`), as a coach closes it with a swipe.
     @MainActor private func swipeDown(_ bar: XCUIElement) {
-        XCTAssertTrue(bar.waitForExistence(timeout: Self.timeout))
+        XCTAssertTrue(bar.appears(timeout: Self.timeout))
+        // A swipe on a sheet that is still sliding in does not close it.
+        bar.waitUntilStill()
         let from = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let to = from.withOffset(CGVector(dx: 0, dy: app.frame.height))
         from.press(forDuration: 0.05, thenDragTo: to)
@@ -1064,7 +1070,7 @@ final class SpelersUITests: XCTestCase {
 
     /// Taps an element once it is there, instead of failing at once when the screen is still catching up.
     @MainActor private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(element.waitForExistence(timeout: Self.timeout), "\(element) never appeared", file: file, line: line)
+        XCTAssertTrue(element.appears(timeout: Self.timeout), "\(element) never appeared", file: file, line: line)
         element.tap()
     }
 
@@ -1087,7 +1093,7 @@ final class SpelersUITests: XCTestCase {
         _ element: XCUIElement, _ message: String = "", file: StaticString = #filePath, line: UInt = #line
     ) {
         XCTAssertTrue(
-            element.waitForExistence(timeout: Self.timeout), "\(message) (\(element) never appeared)",
+            element.appears(timeout: Self.timeout), "\(message) (\(element) never appeared)",
             file: file, line: line
         )
     }
@@ -1096,7 +1102,7 @@ final class SpelersUITests: XCTestCase {
         _ element: XCUIElement, _ message: String = "", file: StaticString = #filePath, line: UInt = #line
     ) {
         XCTAssertTrue(
-            element.waitForNonExistence(timeout: Self.timeout), "\(message) (\(element) is still there)",
+            element.waitUntilGone(timeout: Self.timeout), "\(message) (\(element) is still there)",
             file: file, line: line
         )
     }
@@ -1133,7 +1139,7 @@ final class SpelersUITests: XCTestCase {
 
     /// Clears a text field and types the new text.
     @MainActor private func replace(_ field: XCUIElement, with text: String) {
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.appears(timeout: 5))
         field.tap()
         if let current = field.value as? String, !current.isEmpty, current != field.placeholderValue {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
