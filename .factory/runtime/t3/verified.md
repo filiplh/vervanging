@@ -64,6 +64,7 @@ by their lead. Read back from their threads:
 
 | Fact | How it is known |
 | --- | --- |
+| `t3_thread_update` with `action: "rename"`, a `title` and no `threadId` renames the calling thread, a delegated child included: it answers with the `threadId`, `action`, the new `title` and `updatedAt`, and `t3_thread_list` (`titleContains`) then lists the thread under the new title | Seen on 15 Dec 2026: a builder renamed its own thread to "Build #839: rename check" and read it back. Renaming another thread by `threadId` was not tried |
 | `delegate_task` refuses a `target.projectId` of another project (exact error above) | Seen on 14 Nov 2026 |
 | `delegate_task` returns `taskId`, `childThreadId`, `link`, applied `options`, `executedModel` and `next` ("Completion wakes this thread, so end your turn") | Seen on 14 Nov 2026 |
 | A child's completion wakes the parent with "Delegated task "<title>" finished" | Seen on 14 Nov 2026 |
@@ -79,3 +80,5 @@ by their lead. Read back from their threads:
 | `recover-403` | From the incident; a 403 cannot be triggered on demand, so it is documented, not exercised |
 | `back-off` | From the model policy; a usage limit cannot be triggered on demand, so it is documented, not exercised |
 | `schedule_task` with `type: "once"` and `bindToCurrentThread: true` posts into the lead thread at `runAt`; an update by `scheduledTaskId` moves it; `list_scheduled_tasks` shows the whole project's tasks | Tool descriptions only; to exercise on the test bench |
+| The office forms (`check-home`, `start`, `back-off`, `recover-403`, `launch-lead` and `relay`, `send-report` in an audit office) | Written from the audit design, not yet exercised; the audit engine's validation run is the first to use them |
+| T3 with a child's worktree moved into `factory gc`'s quarantine: whether the settled child's thread still opens and reads, and what a continued thread does without its worktree | Not yet tested. The lead runs this check with the owner before the nightly clean-up's first real run ([`../headless.md`](../headless.md) › The nightly clean-up): quarantine one settled child's worktree by hand, open its thread, continue it once, then restore the worktree with `git worktree move`. The result goes here |

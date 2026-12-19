@@ -15,7 +15,7 @@ On a re-run, `factory.yaml`, `AGENTS.md` and `.factory/roles/` answer most of th
 | 5 | **Verify command** (the one command every change must pass)? | the project has its own verify or check script or target, or the repo has [no stack yet](#a-repo-with-no-stack-yet) | the detected script or target; otherwise the chain of lint, type check, unit tests and build, passing `${FACTORY_TEST_WORKERS:-2}` the runner's way |
 | 6 | **A command that serves the app** on `$PORT`, so hunters and the validator can test it black-box? | the repo is a library or a tool with nothing to serve (say so in the findings), or it has [no stack yet](#a-repo-with-no-stack-yet) | the detected preview or start command with the port flag; "none for now" when unsure |
 | 6b | **The browser tool the validator drives the app's screens with?** | the project has no screens a browser shows: no web stack was detected ([detect.md](detect.md) › Browser tool) and the person did not describe a web app | see [below](#the-browser-tool-question-6b) |
-| 6c | **The ui pack, and its screen lines?** | the project has no screens: no web stack and no app shown in a simulator was detected, and the person described none | see [below](#the-ui-pack-and-its-screen-lines-question-6c) |
+| 6c | **Which packs, and the lines they ask for?** (`PACKS`, `packs`) | no row of the [packs table](#packs-question-6c) is recommended for this project and the person asked for no pack | see [below](#packs-question-6c) |
 | 7 | **Checks beyond verify, and what runs nightly?** | no slow suite was detected | each detected slow suite as a check with its `when` paths. In a public repo, nightly (`ci.nightly`), not on every PR. In a private or internal one, `ci.nightly` stays empty: the merge gate runs the check locally whenever a PR touches its paths, and a nightly is an opt-in that spends minutes all private repos of the account share (say how many: the suite's minutes × 30 a month, of `ci.minutes_per_month`). A native app's simulator tests ([detect.md](detect.md) › Swift and Xcode): a heavy check with its `when`, never nightly; offer `ci.pr` with a macOS runner in `ci.runners`, saying that a macOS minute counts as ten of `ci.minutes_per_month` in a private repo (standard runners are free in a public one; larger runners are billed in every repo at their own rate), and the Xcode version for `.xcode-version` |
 | 7b | **Hosted CI runs on every pull request?** (`CI_HOSTED`, `ci.hosted`) | the repo is public (step 1.3): leave `CI_HOSTED` out, `pr` | see [below](#hosted-ci-runs-in-a-private-repo-question-7b) |
 | 7c | **Containers the tests need in CI?** (`ci.services`, `SERVICES`) | the tests need no service (nothing in the repo starts one for them: no compose file, test setup or docs naming one), or the repo has [no stack yet](#a-repo-with-no-stack-yet) | each service the tests start locally, as a pinned image (a version tag or a digest, never `latest`) with its ports, a health command, the env that runs it without a password (its trust or empty-password mode) and the `job_env` that points the tests at it ([values.md › Test services](values.md#test-services)); none when unsure |
@@ -122,16 +122,36 @@ unchecked and the validation cannot pass.
   `command` or `http` assertions instead (`http` also needs `commands.serve`)." Name a browser tool later in
   `AGENTS.md` (a rules change, so a human gate) to make `ui` assertions checkable.
 
+## Packs (question 6c)
+
+A pack is optional: files, skills and builder and reviewer instructions for one kind of work, versioned with the
+core (`docs/factory-yaml.md` › `packs` in the factory repo). One row per pack the core ships; a new pack adds its row.
+factory-update reads this table too, to name a fitting pack a project does not list yet.
+
+| Pack | Recommend it when ([detect.md](detect.md)) | Lines it asks for |
+| --- | --- | --- |
+| `ui` | the project has screens: a web stack ([detect.md](detect.md) › Browser tool) or an app a simulator shows (› Swift and Xcode), or the person described screens | its screen lines, [below](#the-ui-pack-and-its-screen-lines-question-6c) |
+| `writing` | the project's changes carry prose people read: screens (as for `ui`), a string catalogue ([detect.md](detect.md) › Languages), a docs site or user guide in the repo, or a CLI whose help and messages users read; offered to the rest as an alternative | none: it reads the glossary, `.factory/voice.md` and the string catalogue the project already has |
+| `design` | the project has screens, detected as for `ui`; recommend it alongside `ui`, since its critique uses ui's screenshots and simulator captures (without `ui` it reads the source and reports what it could not see) | none: it reads the platform from `AGENTS.md` › Stack and the project's own `DESIGN.md`, `PRODUCT.md` or the conventions file `AGENTS.md` names |
+
+- **Ask** one question for every pack: name each pack whose row fits, with the detection that made it fit, as your
+  recommendation, and the others as alternatives in one line. The person decides; never turn a pack on without their
+  answer. Then, in the same question, the lines each chosen pack asks for.
+- **Record** each chosen pack in `packs` (`PACKS` in the values folder, one name per line) and its lines as its row
+  says.
+- **A project skill in the way.** When the dry run stops because a folder of the project's sits where a pack skill
+  installs, follow [SKILL.md](../SKILL.md) step 4.4: the person renames it, or says yes to `--adopt <path>`.
+
 ## The ui pack and its screen lines (question 6c)
 
 The ui pack gives the reviewer a UI checklist and the agents a way to look at a screen at the project's own sizes
 (the pack's README, in the factory source at `packs/ui/README.md`). It reads its settings from lines in
 `AGENTS.md` › Stack.
 
-- **Ask** when the project has screens: a web stack (question 6b) or an app a simulator shows ([detect.md](detect.md)
-  › Swift and Xcode). First whether to turn the pack on (recommend yes for a product with screens: it adds no
-  dependency), then, only when it is on, the lines below, all in this one question: show your recommendation for each
-  and take corrections in one answer.
+- **Ask** within the packs question, when the project has screens: a web stack (question 6b) or an app a simulator
+  shows ([detect.md](detect.md) › Swift and Xcode). Recommend the pack for a product with screens (it adds no
+  dependency); only when it is on, ask the lines below in the same question: show your recommendation for each and
+  take corrections in one answer.
 - **Recommend** what the repo says ([detect.md](detect.md) › Browser tool); where it says nothing, ask the person to
   name it rather than picking a device or a size for them. Leave out a line the person cannot answer yet: each
   pack file says what an agent does without it.

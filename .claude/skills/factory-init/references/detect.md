@@ -148,7 +148,8 @@ an API with no pages has no browser screens: question 6b is skipped, and the fin
 Xcode has screens too, shown in a simulator instead of a browser: question 6c covers them.
 
 The ui pack ([questions.md](questions.md#the-ui-pack-and-its-screen-lines-question-6c), question 6c) suits any
-project with screens. Note what the repo says about them: a viewport in its styles or test config, the smallest width
+project with screens; [questions.md › Packs](questions.md#packs-question-6c) has the table that recommends each pack
+from these findings. Note what the repo says about them: a viewport in its styles or test config, the smallest width
 its layout supports, light and dark styles, and for a native app the devices its existing CI or UI tests run on.
 
 ## Plan, decisions, spikes

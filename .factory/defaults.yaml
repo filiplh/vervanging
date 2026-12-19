@@ -70,6 +70,9 @@ models:
       - claude/claude-sonnet-5-5/high
       - codex/gpt-6.1-sol/medium
     cross_check: codex/gpt-6.1-sol/high       # when a Claude review asks for one, on the same head
+    audit_validation:                         # an audit's validator: the first entry on another provider than the discoverer's
+      - codex/gpt-6.1-sol/high
+      - claude/claude-opus-5-5/high           # for a candidate that a Codex specialist found
   agents:
     lead: claude/claude-opus-5-5/high
     grill: claude/claude-opus-5-5/high
@@ -80,6 +83,10 @@ models:
     domain_hunter: claude/claude-opus-5-5/high
     architecture_review: claude/claude-opus-5-5/high
     maintenance: claude/claude-sonnet-5-5/high  # weekly upkeep scan; it only files tickets, each fix runs on its tier
+    audit_lead: claude/claude-opus-5-5/high     # the Lead Auditor in an audit office
+    auditor: claude/claude-opus-5-5/medium      # an audit specialist on a standard scope
+    auditor_deep: claude/claude-opus-5-5/high   # a deep scope: architecture, security, data integrity, a cross-component workflow
+    auditor_light: claude/claude-sonnet-5-5/high  # a light scope: documentation consistency, sorting tool output
   helpers:
     search: claude/claude-haiku-5-5           # search and lookups
     read: claude/claude-sonnet-5-5/low        # reading and summarising; up to medium when needed

@@ -85,8 +85,8 @@ status issue, since only they can fix it.
 Read the GitHub mode first ([GitHub access](#leading-the-build)); every GitHub step below follows its answer.
 
 1. **Outgoing lead?** Read the latest `Lead handoff` comment on the status issue. If it names this thread as the
-   outgoing lead, you are relay-only: skip the rest and follow
-   [references/handoff-and-status.md](references/handoff-and-status.md) › Relay.
+   outgoing lead, skip the rest: finish a pending handoff (the record has the new lead's planned title and request id but no thread link yet), then you are
+   relay-only ([references/handoff-and-status.md](references/handoff-and-status.md) › Relay).
 2. **Runtime.** runtime: `resolve` (once), then runtime: `check-home`. If `check-home` fails, stop and tell the user
    which project to start the lead in. The lead's home is the root checkout, or, when the owner is working there, a
    clean worktree of the project at `origin/<default>`; the root checkout is then never touched. If a configured
@@ -94,8 +94,8 @@ Read the GitHub mode first ([GitHub access](#leading-the-build)); every GitHub s
 3. **Setup.** `factory.yaml` exists and `mode` is `team` (otherwise stop: this skill is for team mode). The home is
    clean and current: the root checkout on the default branch with `git pull --ff-only` succeeding, or the home
    worktree at `origin/<default>`. `gh auth status` passes (in mode on,
-   the adapter's preflight). Read the machine settings. Check the [emergency stop](#emergency-stop). Free disk with
-   `factory gc` (in mode on it refuses; the user runs it in their own terminal).
+   the adapter's preflight). Read the machine settings. Check the [emergency stop](#emergency-stop). Don't run
+   `factory gc`: the machine's [nightly clean-up](../../../.factory/runtime/headless.md#the-nightly-clean-up) frees the worktrees.
 4. **Rebuild the state** from GitHub with [reference/board.md](../../../.factory/reference/board.md) › Rebuild: open issues and PRs,
    milestones, "started" comments, the latest review marker per PR, open back-off records and the latest handoff
    record. Then runtime: `link-pr` and `watch-pr` for every open PR, and the adapter's new-lead steps for back-off
@@ -369,6 +369,11 @@ says (evidence, every check finished, gate record, merge of that head): `factory
 the evidence, `factory gate <PR> --record` checks again that nothing moved or is running and writes the gate record,
 and the merge of that head is yours. Never `--admin`, never with a red check, never with a review missing.
 
+**Merge in gate order.** Merge PRs in the order their gate runs finish; a merge while another PR's verify runs voids
+that run, since the default branch moves under it. `factory gate <PR> --record` names each other PR of the repo whose
+`factory verify` runs on this machine and refuses; pass `--override-running <P2>` only when voiding that run is the
+right call (its PR must be updated and verified again).
+
 **A hand gate record for an H4 PR** (a rules or process change merged with records written by hand, because
 `factory gate` could not run or judge it) must still pass the release checker, or it blocks every later release:
 records cannot be repaired after the merge. So follow the checker's exact order: a review record of the final head
@@ -383,7 +388,7 @@ before they start.
 
 1. Check the issue closed (a `Refs` PR leaves it open: say what is left). Remove its `status:*` labels.
 2. runtime: `unwatch-pr`; bring your home up to date (`git pull --ff-only` in the root checkout, or a home worktree
-   moved to `origin/<default>`); `factory gc` (in mode on, left to the user).
+   moved to `origin/<default>`). No `factory gc`: the [nightly clean-up](../../../.factory/runtime/headless.md#the-nightly-clean-up) does it.
 3. **Release checker changed?** When the merge changed the release checker (`.factory/bin/factory-release-check`; a
    `factory-update` PR is the usual case: `git diff --name-only <merge>^ <merge> -- .factory/bin/factory-release-check`
    prints its path), run `factory markers` from the updated home before the next gate. It reads every open PR's
@@ -493,6 +498,7 @@ is merging #X, and its required run is still going". "Waiting for CI" is not a r
     that child's "started" comment (or the comment that named its fix round), and naming the PR's current head, is
     its final report. An earlier round's report on the same PR is not: the running child may still be working, and
     its slot is not given back.
+  - `factory handoff-due`: exit 3 means [hand off](#handoff-and-resuming) at the next quiet point.
 
   A report found there is acted on as if its completion had arrived ([when a child reports](#when-a-child-reports)),
   and its slot is given back.
@@ -514,7 +520,7 @@ Hand off **at the first quiet point** (no gate or merge in progress, no PR mid-u
 
 - the harness has summarised the conversation **twice** since you started;
 - you have run **2 days**, counted from your `Lead handoff` record, or from the first status comment when there is
-  none (`factory status` then shows "handoff due");
+  none (`factory handoff-due` exits 3, and `factory status` shows "handoff due");
 - a big new wave of starts is about to begin.
 
 The harness may say that a summarised conversation needs no early wrap-up or handoff mid-task. That means: never drop
@@ -532,8 +538,9 @@ There is no way to move a running child to the new lead, so children post their 
 new lead works from the board and reads a late child's thread once, and the outgoing lead keeps the adapter's minimal
 relay.
 
-**Resuming** after a restart or a compaction: read the latest handoff record first. An outgoing lead stays
-relay-only and runs no session start. Otherwise run the [session start](#session-start); a running child keeps going.
+**Resuming** after a restart or a compaction: read the latest handoff record first, then run `factory handoff-due`
+([the check](references/handoff-and-status.md#the-handoff-check)). An outgoing lead runs no
+session start: it finishes a pending handoff, then stays relay-only. Otherwise run the [session start](#session-start); a running child keeps going.
 
 ## Keeping the user informed
 

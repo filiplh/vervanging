@@ -13,6 +13,7 @@ for building, reviewing or gating. It runs the shared ones in order:
 | --- | --- | --- |
 | Build, fix rounds | you or a builder child, with the `factory-implement` skill | `.claude/skills/factory-implement/` |
 | Review | a reviewer child on another model, with the `factory-reviewer` agent | `.claude/agents/factory-reviewer.md` |
+| What a pack in `factory.yaml` › `packs` adds to both | the pack's `build.md` (factory-implement) and `review.md` (the reviewer, from the base branch) | `.factory/packs/<pack>/` |
 | Briefs for children | the lead's briefs, used as they are | [`.factory/reference/briefs.md`](../../../.factory/reference/briefs.md) (`core/reference/briefs.md` in the factory repo) |
 | Merge gate | `factory gate <PR>` and `factory verify <PR> --why "<reason>"`, or by hand where merge-gate.md says | [`.factory/reference/merge-gate.md`](../../../.factory/reference/merge-gate.md) (`core/reference/merge-gate.md` in the factory repo) |
 | Labels, unblock, follow-ups, escalation record | `factory ready`, `claim`, `unblock`, `status`; by hand for the rest, or where the tool cannot run | [`.factory/reference/board.md`](../../../.factory/reference/board.md) (`core/reference/board.md` in the factory repo) |
@@ -291,8 +292,8 @@ hand").
 1. Check the issue closed (a `Refs` PR leaves it open: say what is left). Remove its `status:*` labels.
 2. runtime: `unwatch-pr`. Remove your own worktree (`git worktree remove <scratch dir>/solo-<N>`); never one you did
    not make. Bring the home up to date: `git pull --ff-only` in the root checkout only when it is clean and on the
-   default branch; a home worktree moves to `origin/<default>` (runtime: `check-home`). `factory gc`
-   when it exists.
+   default branch; a home worktree moves to `origin/<default>` (runtime: `check-home`). No `factory gc`: the
+   machine's [nightly clean-up](../../../.factory/runtime/headless.md#the-nightly-clean-up) frees old worktrees.
 3. **Unblock** the merged issue's dependents: `factory unblock --apply` (by hand: [board.md](../../../.factory/reference/board.md) › Unblock).
 4. **Follow-ups:** file the real ones from the reports and reviews (P3 findings, gaps moved out of the PR,
    pre-existing defects), each with a tier from its work kind and everything else [board.md](../../../.factory/reference/board.md)

@@ -582,7 +582,9 @@ TIERS = ("deep", "standard", "light")
 TOP_EFFORTS = {"xhigh", "max", "ultra", "ultrathink"}
 TOP_MODELS = {"claude-fable-5-2"}
 CROSS_PROVIDER_TIERS = ("deep", "standard")   # a first review of this work runs on another provider than the builder
-REVIEW_LISTS = ("re_review", "docs_only")     # models.reviews keys that hold a list of candidate specs
+REVIEW_LISTS = ("re_review", "docs_only", "audit_validation")   # models.reviews keys holding a list of specs
+MODEL_LISTS = ("re_review", "docs_only")      # the lists that review a builder's, fixer's or the lead's work
+AUDITOR_ROLES = ("auditor", "auditor_deep", "auditor_light")   # discoverers whose candidates audit_validation checks
 EFFORT_RANK = {"minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5, "ultra": 6, "ultrathink": 6}
 SPEC = re.compile(r"([a-z0-9][a-z0-9-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)(?:/([a-z]+))?")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -834,7 +836,7 @@ def check_models(project_models, defaults, errs, warns):
             authors.append(("models.tiers.%s.build" % tier, ident(t["build"])))
     if ident((m.get("agents") or {}).get("lead")):
         authors.append(("models.agents.lead", ident(m["agents"]["lead"])))
-    for k in REVIEW_LISTS:
+    for k in MODEL_LISTS:
         v = (m.get("reviews") or {}).get(k)
         cands = [ident(x) for x in v] if str_list(v, empty=False) else []
         if not cands or None in cands:
@@ -847,6 +849,20 @@ def check_models(project_models, defaults, errs, warns):
             errs.append("models.reviews.%s: no entry can review work by %s (%s): every candidate is that model; add one"
                         " on another model (set in %s)" % (key(k), shown("%s/%s" % who, quote=False), path,
                                                            origin("models.reviews." + k)))
+    # An audit's validator runs on another provider than the specialist that found the candidate: another model of the
+    # same provider never counts, and nothing falls back to the discoverer's provider. So each auditor role needs an
+    # entry of audit_validation on another provider.
+    v = (m.get("reviews") or {}).get("audit_validation")
+    vals = [ident(x) for x in v] if str_list(v, empty=False) else []
+    if v is None or (vals and None not in vals):   # a bad list or a bad spec is reported above
+        for role in AUDITOR_ROLES:
+            who = ident((m.get("agents") or {}).get(role))
+            if who and not any(c[0] != who[0] for c in vals):
+                errs.append("models.agents.%s: no entry of models.reviews.audit_validation can validate its findings:"
+                            " none is on another provider than %s; add one (set in %s)"
+                            % (role, shown(who[0], quote=False),
+                               " and ".join(sorted({origin("models.agents." + role),
+                                                    origin("models.reviews.audit_validation")}))))
     for path, mm in defaults_list:
         if mm and (mm.group(3) in TOP_EFFORTS or mm.group(2) in TOP_MODELS):
             errs.append("%s: %s is a top setting, for escalation only, never a default (set in %s)"

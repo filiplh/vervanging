@@ -114,7 +114,16 @@ recommended value. The helper sets `RULES_MERGE` and, when the lock records a fa
 `CI_HOSTED` comes from `factory.yaml` › `ci.hosted` alone, never from the repo's visibility: with the key absent,
 leave the file out, so a project whose `factory-ci.yml` runs on pull requests keeps that trigger after the update.
 Only its lead switches it, with `ci.hosted: manual` in `factory.yaml` (H4); the update never edits `factory.yaml`
-for it. A private or internal repo (`gh repo view --json visibility`) without `ci.hosted: manual` whose
+for it.
+
+**Packs.** `PACKS` is `factory.yaml` › `packs`, as it is: the update never edits `packs`. When the new core ships a
+pack the project does not list and its row in the new source's
+`core/skills/factory-init/references/questions.md` › Packs recommends it for this repo, add one line to the PR body:
+the pack, why it fits (the detection), and how to turn it on (add it to `packs`, a factory.yaml change, then the next
+update or a factory-init re-run installs it). When a run stops because a folder of the project's sits where a pack
+skill installs, show the person each path and both ways out the message gives (rename their skill, or adopt an
+identical copy); only after their explicit yes for a path, write it into `<values>/ADOPT` (one path per line) and run
+again with a new state folder. A private or internal repo (`gh repo view --json visibility`) without `ci.hosted: manual` whose
 `factory-ci.yml` runs on pull requests gets the doctor's `hosted-ci` warning: say it in the PR's "Hosted CI" section
 (references/pr-body.md).
 
@@ -136,8 +145,10 @@ for it. A private or internal repo (`gh repo view --json visibility`) without `c
 
 3. Check what changed: `git -C <target> status --short` and `git -C <target> diff --stat`. Expect only core paths
    (`.claude/skills/factory-*`, `.claude/agents/factory-*`, `.factory/` apart from the overlay files, the
-   `factory-*` workflows), `.factory/core.lock` and the version in `factory.yaml`'s pin line. Anything else: stop and
-   tell the person. The summary's "Proposed, not written" table lists what the installer would add or change in
+   `factory-*` workflows), `.factory/core.lock` and the version in `factory.yaml`'s pin line. A changed path under
+   another `.claude/skills/<name>/` is a core path too, but only when it is a pack skill's: the new
+   `.factory/core.lock` records that path, and `<source>/packs/<pack>/skills/<name>/` ships it for a pack `packs`
+   lists (an adopted skill included). Anything else, such as a project's own skill: stop and tell the person. The summary's "Proposed, not written" table lists what the installer would add or change in
    project files; show the person those proposals in the PR, and apply one in the PR only when they ask, as a
    visible overlay change.
 4. **Rendered files.** A changed `factory-*` workflow or recipe file must come from the new core's template, not from

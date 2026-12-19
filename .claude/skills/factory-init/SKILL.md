@@ -124,7 +124,10 @@ Do not ask for anything that needs an account, a secret or money; those are huma
    with that version, since the case, the branch name and the PR title all name it. If the source keeps moving, ask
    the person to hold it still (no pull of the clone during the run) or to run from the installed plugin. A refusal that names
    skills or agents "whose names belong to the core" is for the person: see
-   [references/brownfield.md](references/brownfield.md).
+   [references/brownfield.md](references/brownfield.md). So is one that names skill folders of the project's "where a
+   skill of a pack in PACKS installs": show the person each path and the two ways out the message gives (rename their
+   skill, or adopt an identical copy), and add `--adopt <path>` to the preview and the apply only after their explicit
+   yes for that path.
 5. `sh <source>/core/bin/factory-install check --target <target>` must print `ok` and nothing else, apart from files
    the apply reported as `differs`.
 
@@ -168,7 +171,8 @@ When question 6b was answered, add its line under `## Stack`, worded exactly as
 draft nothing else there: the validator reads the browser tool from `AGENTS.md`. Leave every other `fill in` comment
 for people.
 
-When question 6c turned the ui pack on, add each screen line it answered under `## Stack` the same way, worded
+When question 6c turned a pack on, add the lines its row in [questions.md › Packs](references/questions.md#packs-question-6c)
+asks for. For the ui pack, add each screen line it answered under `## Stack` the same way, worded
 exactly as [questions.md › The ui pack](references/questions.md#the-ui-pack-and-its-screen-lines-question-6c) gives
 them. When a recipe or stack needs a toolchain version file the repo lacks (the recipe's README, in its section on the
 values factory-init writes, names it and the version), write that file at the repo root, one line, and name it in the

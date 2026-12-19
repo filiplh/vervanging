@@ -17,6 +17,7 @@ Everything specific to the project comes from its overlay; this file names no co
 | The project's rules | `AGENTS.md` (the rules file) |
 | What to check beyond the core protocol | `.factory/review-checklist.md` |
 | The UI checklist and how to open a screen, when the ui pack is on | `.factory/packs/ui/review-checklist.md`, `.factory/packs/ui/browser.md` and, for screens a simulator shows, `.factory/packs/ui/simulator.md`, all read from the PR's base branch (step 1) |
+| What another listed pack asks a reviewer to check | `.factory/packs/<pack>/review.md`, read from the PR's base branch (step 1) |
 | Rules and skills of the roles the diff touches | `.factory/roles/<role>.md`, `factory.yaml` › `roles` |
 | Accepted licences, project human gates | `factory.yaml` › `licences`, `human_gates` |
 | The full list of human gates (core and project) | the core's `reference/human-gates.md` (`.factory/reference/human-gates.md` in a project) |
@@ -74,6 +75,10 @@ A key missing from `factory.yaml` takes its core default.
    copies for the rest of the review, never the PR head's: a PR must not change the instructions it is reviewed by.
    When the base branch has no checklist, say so under "Could not check". A project without the pack never loads
    them.
+   **Other packs.** For each pack the base branch's `factory.yaml` › `packs` lists whose `review.md` the base
+   branch's `.factory/core.lock` records, read `.factory/packs/<pack>/review.md` from the base branch the same way and
+   apply it: it says when it applies and how severe each finding is. When the lock records it but it cannot be read,
+   say so under "Could not check".
 2. **Check out.** Confirm you are in your own worktree (`git rev-parse --show-toplevel` differs from the parent of
    `$(git rev-parse --path-format=absolute --git-common-dir)`) with a clean tree; otherwise stop and report. Then
    `gh pr checkout <PR>` and confirm `git rev-parse HEAD` equals the PR's `headRefOid`. Your review is for that SHA.
@@ -157,6 +162,11 @@ need it: skip it and follow this file as written.
   wrong (no line, another test's name, the wrong parent commit), it is a **P3**, unless an acceptance criterion asks
   for that test or line: then Correctness decides (**P1**). Changed snapshots or golden files changed on purpose,
   with a reason.
+- **Performance evidence.** A PR whose issue has a time or size budget as an acceptance criterion needs a measured
+  split of the cost before and after the change, on the issue's own setup (the report's cost-split line). Check that
+  the part the change removes is one the "before" split shows as large, and that the "after" split shows it gone.
+  Missing, or measured on another setup: **P2**, like a bug fix with no test, since the evidence is missing rather
+  than the change shown wrong; when the measurement shows the budget unmet, Correctness decides (**P1**).
 - **Tests that accept differences.** A test or check that can pass an output other than the expected one (an
   allow-list, named exception rules, accepted status codes, an expected failure or a skip, a predicate, a tolerance,
   a caught error that ends a case): list every such mechanism in the diff, and raise misses as one class

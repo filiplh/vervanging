@@ -635,6 +635,11 @@ judges the merges after it, and proves releases from the release after the one t
 
    In mode on, `pr-merge <P> --head <H>` does the same. Never `--admin`. Then the skill's "after every merge" steps.
 
+**Merge in gate order.** A merge moves `<default>`, so another PR's `factory verify` that is still running then tests
+a base that is no longer the tip, and its evidence never passes rule 1. `factory gate <P> --record` refuses while
+`factory verify` runs for another PR of the same repo on this machine, and names each one; it records anyway only
+when `--override-running <P2>` names every such PR (the plain `factory gate <P>` names them too, as a warning).
+
 **A gate record written by hand** (a rule the tool cannot judge, see the top of this page) is the same record, and
 keeps `<default>` provable for rule 1 and for releases only in this exact shape: the comment's first line (or the
 line right after a first-line `#` heading) is the whole marker, and anything you say about the gate goes on later
@@ -725,6 +730,8 @@ cd "$wt"            # fix, then run commands.verify and the required checks with
 git commit -am "fix(<area>): <what>" && git push origin HEAD:<headRefName>
 cd - && git worktree remove "$wt" && git branch -D lead-fix-<P>
 ```
+
+Before you push, do what factory-implement › Addressing review findings, step 3 says about the same fault elsewhere in the PR's diff, and name in the fix-round comment what you found (`path:line` each) or say none found.
 
 Link the PR to your thread (runtime `link-pr`), and comment what you changed and why under the heading
 `### Fix round <n> (lead)`, with `<n>` counted as the fix-round report counts it: that comment is a fix-round report

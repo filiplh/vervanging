@@ -1519,8 +1519,10 @@ def review_step(pr, comments):
     return "the review says %s (%s): a fix round is next" % (verdict, counts)
 
 
-def lead_line(comments, now):
-    """The "Lead since" line from the status issue's comments ({body, url}, oldest first) at UTC time `now`."""
+def lead_start(comments):
+    """When the current lead started, from the status issue's comments ({body, url}, oldest first): (start, stamp,
+    source), or (None, None, why it cannot tell). The one reading behind the "Lead since" line and factory
+    handoff-due, so the two never disagree."""
     handoff = first_status = None
     for c in comments:
         first = next((ln.strip() for ln in c["body"].splitlines() if ln.strip()), "")
@@ -1533,17 +1535,30 @@ def lead_line(comments, now):
         t = HEAD_TIME.search(handoff)
         stamp, source = (t.group(1) + " " + t.group(2) if t else None), "its Lead handoff record"
         if stamp is None:
-            return "Lead since: cannot tell (the latest Lead handoff record has no UTC time in its heading)"
+            return None, None, "the latest Lead handoff record has no UTC time in its heading"
     elif first_status is not None:
         stamp, source = first_status, "the first status comment; no Lead handoff record yet"
     else:
-        return "Lead since: cannot tell (no Lead handoff record or status comment on this issue yet)"
+        return None, None, "no Lead handoff record or status comment on this issue yet"
     try:
         start = datetime.datetime.strptime(stamp, "%Y-%m-%d %H:%M").replace(tzinfo=datetime.timezone.utc)
     except ValueError:
-        return "Lead since: cannot tell (%s UTC is not a real time)" % stamp
+        return None, None, "%s UTC is not a real time" % stamp
+    return start, stamp, source
+
+
+def handoff_due(start, now):
+    """The trigger's second case (handoff-and-status.md › When to hand off): over HANDOFF_DAYS since `start`."""
+    return now - start > datetime.timedelta(days=HANDOFF_DAYS)
+
+
+def lead_line(comments, now):
+    """The "Lead since" line from the status issue's comments ({body, url}, oldest first) at UTC time `now`."""
+    start, stamp, source = lead_start(comments)
+    if start is None:
+        return "Lead since: cannot tell (%s)" % source
     line = "Lead since %s UTC (%s)" % (stamp, source)
-    if now - start > datetime.timedelta(days=HANDOFF_DAYS):
+    if handoff_due(start, now):
         line += ": **handoff due** (over %d days; hand off at the next quiet point)" % HANDOFF_DAYS
     return line
 
@@ -1766,6 +1781,39 @@ def cmd_status(args):
     except GitHubError as e:
         raise Stop("the status update was not posted: %s" % e)
     say(posted_line("posted the status update on the Factory status issue", project, s, answer))
+    return 0
+
+
+# --- handoff-due -----------------------------------------------------------------------------------------------------
+# factory handoff-due: the time trigger of factory-lead › Handoff and resuming, as a check the lead runs at every wake
+# scan and right after each summary. Two reads (the status issue, then its comments), no post and no pause check (it
+# changes nothing). The time comes from lead_start(), as the status update's "Lead since" line counts it. One line:
+# exit 3 "handoff due: ...", exit 0 "handoff not due: ...", exit 1 "cannot tell (...)" on stderr. A checkout without
+# factory.yaml (the factory repo itself, #872) names its repository from a github.com origin (use_remote_repo).
+
+def cmd_handoff_due(args):
+    _parse_flags(args, set(), COMMANDS["handoff-due"][1])
+    project = Project()
+    use_remote_repo(project, any_checkout=True)
+    github = StatusGitHub(project)
+    try:
+        status = github.labelled(STATUS_LABEL, limit=10)
+        if len(status) != 1:
+            raise Stop("cannot tell (%s open issues are labelled %s; factory status says what to do)"
+                       % ("no" if not status else "several", STATUS_LABEL))
+        _, comments = github.issue_raw_comments(status[0]["number"])
+    except GitHubError as e:
+        raise Stop("cannot tell (%s)" % one_line(str(e)))
+    start, stamp, source = lead_start(comments)
+    if start is None:
+        raise Stop("cannot tell (%s)" % source)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if handoff_due(start, now):
+        say("handoff due: lead since %s UTC (%s), over %d days; hand off at the next quiet point"
+            % (stamp, source, HANDOFF_DAYS))
+        return 3
+    say("handoff not due: lead since %s UTC (%s); due after %s UTC"
+        % (stamp, source, (start + datetime.timedelta(days=HANDOFF_DAYS)).strftime("%Y-%m-%d %H:%M")))
     return 0
 
 
@@ -3307,6 +3355,169 @@ def report_failure(step, why_failed, output, head, log):
             note("  " + ln)
 
 
+# The running verifies (#860): while `factory verify <P>` runs, it keeps a marker file under
+# ~/.factory/verify-running/<owner>__<name>/ (the repository in lower case; one folder per repository, on this machine
+# only) named <P>-<pid>.json, holding the pull request, its head, the start time and the pid. The run holds an exclusive
+# flock on that file from before it appears under its name (it is written as .new-<pid>, locked, then renamed) until
+# it ends, and removes it on every way out (pass, fail, a stop signal). A run that died without that (SIGKILL, a crash
+# of the machine) leaves the file with no lock on it: a reader that can take the lock knows that run is gone, ignores
+# the marker and removes it. So a dead run never blocks a gate, and a reused pid never makes one look alive.
+# factory gate reads the markers: merging another pull request moves the default branch under a running verify and
+# voids its evidence (merge-gate.md rule 1), so `factory gate <P> --record` refuses while one runs, unless
+# --override-running names it.
+RUNNING_DIR = "verify-running"
+RUNNING_NAME = re.compile(r"([1-9][0-9]{0,9})-([1-9][0-9]{0,9})\.json")
+RUNNING_MAX = 4096        # bytes of a marker read at most; a longer one is unreadable (its pull request still counts)
+
+
+def _running_key(repo):
+    return repo.lower().replace("/", "__")
+
+
+def _running_folder(paths, repo, create):
+    """~/.factory/verify-running/<owner>__<name>/ as a folder descriptor, every folder from ~/.factory down opened and
+    checked by factory-safe-paths.py's rule (created 0700 when missing and `create`); None when missing otherwise."""
+    key = _running_key(repo)
+    fds = [paths.open_home("the running verifies (~/.factory/%s/)" % RUNNING_DIR)]
+    try:
+        for name, where in ((".factory", "~/.factory"), (RUNNING_DIR, "~/.factory/" + RUNNING_DIR),
+                            (key, "~/.factory/%s/%s" % (RUNNING_DIR, key))):
+            fd = paths.open_at(fds[-1], name, where, True, create)
+            if fd is None:
+                return None
+            fds.append(fd)
+        return fds.pop()
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _same_file(name, fd, folder):
+    try:
+        a, b = os.stat(name, dir_fd=folder, follow_symlinks=False), os.fstat(fd)
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+class RunningMarker:
+    """This run's marker (the comment above): write() makes it, remove() takes it away; both are safe to call when the
+    other failed."""
+
+    def __init__(self, repo, n, head):
+        self.repo, self.n, self.head = repo, n, head
+        self.fd = self.folder = self.name = None
+
+    def write(self):
+        paths = _load_paths()
+        pid = os.getpid()
+        self.folder = _running_folder(paths, self.repo, True)
+        where = "~/.factory/%s/%s/" % (RUNNING_DIR, _running_key(self.repo))
+        new, name = ".new-%d" % pid, "%d-%d.json" % (self.n, pid)
+        for old in (new, name):       # left by an earlier run with this pid, which is over: this process is the pid now
+            try:
+                os.unlink(old, dir_fd=self.folder)
+            except FileNotFoundError:
+                pass
+        self.fd = paths.open_at(self.folder, new, where + new, False, True, write=True, exclusive=True)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)       # held until remove() closes it, or the process ends
+        data = json.dumps({"repo": self.repo.lower(), "pr": self.n, "head": self.head, "start": int(time.time()),
+                           "pid": pid}).encode() + b"\n"
+        while data:
+            data = data[os.write(self.fd, data):]
+        os.rename(new, name, src_dir_fd=self.folder, dst_dir_fd=self.folder)
+        self.name = name
+
+    def remove(self):
+        try:
+            for name in (self.name, ".new-%d" % os.getpid()):
+                if name and self.fd is not None and _same_file(name, self.fd, self.folder):
+                    try:
+                        os.unlink(name, dir_fd=self.folder)
+                    except OSError:
+                        pass
+        finally:
+            for fd in (self.fd, self.folder):
+                if fd is not None:
+                    os.close(fd)
+            self.fd = self.folder = self.name = None
+
+
+def _running_fields(fd, n, pid):
+    """(head, start) from a marker's bytes, each None when it cannot be read as written (decoded totally: a wrong
+    type, size or value of any field, or a pull request or pid that is not its name's, makes both None)."""
+    try:
+        raw = os.pread(fd, RUNNING_MAX + 1, 0)
+        doc = json.loads(raw.decode("utf-8")) if len(raw) <= RUNNING_MAX else None
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(doc, dict) or doc.get("pr") != n or doc.get("pid") != pid or \
+            not (isinstance(doc.get("pr"), int) and not isinstance(doc.get("pr"), bool)):
+        return None, None
+    head, start = doc.get("head"), doc.get("start")
+    if not isinstance(head, str) or not SHA.fullmatch(head) or not isinstance(start, int) or \
+            isinstance(start, bool) or not 0 < start < 2 ** 40:
+        return None, None
+    return head, start
+
+
+def running_verifies(repo):
+    """[{n, pid, head, start, why}] for each factory verify of `repo` running on this machine, in pull request order
+    (the comment above RUNNING_DIR). head and start are None when its marker cannot be read; a marker that cannot even
+    be opened safely still counts, with `why` saying so (fail closed: it may be a live run). A marker with no lock on
+    it is a dead run's: ignored, and removed. Unsafe when the folder itself is not safe to use."""
+    paths = _load_paths()
+    folder = _running_folder(paths, repo, False)
+    if folder is None:
+        return []
+    where = "~/.factory/%s/%s/" % (RUNNING_DIR, _running_key(repo))
+    found = []
+    try:
+        for name in sorted(os.listdir(folder)):
+            m = RUNNING_NAME.fullmatch(name)
+            if not m:
+                continue
+            n, pid = int(m.group(1)), int(m.group(2))
+            entry = {"n": n, "pid": pid, "head": None, "start": None, "why": None}
+            try:
+                fd = paths.open_at(folder, name, where + name, False, False)
+            except paths.Unsafe as e:
+                found.append(dict(entry, why=str(e)))
+                continue
+            if fd is None:                      # it ended while this read the folder
+                continue
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except OSError as e:
+                    if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):
+                        found.append(dict(entry, why="its lock cannot be read (%s)" % e.__class__.__name__))
+                        continue
+                    entry["head"], entry["start"] = _running_fields(fd, n, pid)
+                    found.append(entry)
+                    continue
+                if _same_file(name, fd, folder):          # no lock: that run is gone
+                    try:
+                        os.unlink(name, dir_fd=folder)
+                    except OSError:
+                        pass
+            finally:
+                os.close(fd)
+    finally:
+        os.close(folder)
+    return sorted(found, key=lambda e: (e["n"], e["pid"]))
+
+
+def running_line(e):
+    """One running verify, as the gate names it."""
+    if e["why"]:
+        return "#%d (pid %d; its marker cannot be read: %s)" % (e["n"], e["pid"], e["why"])
+    if e["head"] is None:
+        return "#%d (pid %d; its marker does not say which head or since when)" % (e["n"], e["pid"])
+    return "#%d (head %s, pid %d, running since %s)" % (
+        e["n"], e["head"][:12], e["pid"], time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(e["start"])))
+
+
 def parse_verify_args(args, usage):
     n, why, i, no_heavy = None, None, 0, False
     while i < len(args):
@@ -3500,9 +3711,21 @@ def cmd_verify(args):
     env["FACTORY_TEST_WORKERS"] = str(workers)
     folder = _private_temp()
     wt = os.path.join(folder, "tree")
-    lines, added, slot = [], False, None
+    lines, added, slot, marker = [], False, None, None
     old = on_signals(_raise_on)
     try:
+        # With a pull request, the running-marker (above RUNNING_DIR) lets factory gate see this run until it ends: a
+        # merge of another pull request meanwhile moves the base and voids it. One that cannot be written is named and
+        # the run goes on; only that warning is lost.
+        if n is not None:
+            try:
+                marker = RunningMarker(project.repo(), n, head)
+                marker.write()
+            except Signalled:
+                raise
+            except Exception as e:  # Unsafe, OSError, Stop (no project.repo), a broken helper
+                note("factory verify: its running-marker could not be written (%s), so factory gate cannot see this "
+                     "run" % (getattr(e, "message", None) or str(e) or e.__class__.__name__))
         git(root, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet", wt, head,
             what="the clean tree of %s cannot be made" % head[:12])
         added = True
@@ -3624,6 +3847,8 @@ def cmd_verify(args):
         raise Stop("stopped by signal %d; nothing was posted" % e.signum, 128 + e.signum)
     finally:
         restore_signals(old)
+        if marker:
+            marker.remove()
         if slot:
             slot.give_back()
         if added:
@@ -4414,20 +4639,64 @@ class GateGitHub(GitHub):
 
 
 def gate_args(args, usage):
-    n, record = None, False
-    for a in args:
+    """(n, record, overrides): the pull request, --record, and the pull requests each --override-running names."""
+    n, record, overrides, i = None, False, [], 0
+    while i < len(args):
+        a = args[i]
         if a in ("-h", "--help"):
             say(usage)
             raise Stop("", 0)
         if a == "--record" and not record:
             record = True
+        elif a == "--override-running" and i + 1 < len(args) and re.fullmatch(r"#?[1-9][0-9]{0,9}", args[i + 1]) \
+                and int(args[i + 1].lstrip("#")) not in overrides:
+            overrides.append(int(args[i + 1].lstrip("#")))
+            i += 1
         elif n is None and re.fullmatch(r"#?[1-9][0-9]{0,9}", a):
             n = int(a.lstrip("#"))
         else:
             raise Stop("unknown argument (not shown); usage: %s" % usage, 64)
+        i += 1
     if n is None:
         raise Stop("give one pull request number; usage: %s" % usage, 64)
-    return n, record
+    if n in overrides:
+        raise Stop("--override-running names another pull request whose factory verify runs, not #%d itself; usage: %s"
+                   % (n, usage), 64)
+    return n, record, overrides
+
+
+def gate_running(project, n, record, overrides):
+    """The other pull requests of this repository whose factory verify runs on this machine (RUNNING_DIR): a merge of
+    #n now moves the default branch under them and voids each run. Named on every gate; with --record, a refusal
+    unless --override-running names each one. A folder that cannot be read safely refuses a record too (it cannot
+    tell)."""
+    try:
+        running = [e for e in running_verifies(project.repo()) if e["n"] != n]
+    except Signalled:
+        raise
+    except Exception as e:  # Unsafe, OSError, a broken helper
+        why = str(e) or e.__class__.__name__
+        if record:
+            raise Stop("refused: the running verifies of this repository cannot be read (%s), so the gate cannot tell "
+                       "whether merging #%d voids one; nothing was posted" % (why, n), 3)
+        gate_say("factory gate: warning: the running verifies of this repository cannot be read (%s); --record "
+                 "refuses until they can" % why)
+        return
+    open_ = [e for e in running if e["n"] not in overrides]
+    for e in running:
+        if e["n"] in overrides:
+            gate_say("factory gate: --override-running %d: factory verify of %s runs, and merging #%d voids it"
+                     % (e["n"], running_line(e), n))
+    if not open_:
+        return
+    names = "; ".join(running_line(e) for e in open_)
+    flags = " ".join("--override-running %d" % e["n"] for e in open_)
+    if record:
+        raise Stop("refused: factory verify runs for %s on this machine; merging #%d now moves the default branch under "
+                   "it and voids that run. Merge in the order the gate runs finish: wait for it to end, or pass %s to "
+                   "record anyway; nothing was posted" % (names, n, flags), 3)
+    gate_say("factory gate: warning: factory verify runs for %s on this machine; merging #%d now moves the default "
+             "branch under it and voids that run, so --record refuses unless %s" % (names, n, flags))
 
 
 def gate_manifests(root, commit, text, folder):
@@ -6106,7 +6375,7 @@ def gate_say(text):
 
 def cmd_gate(args):
     usage = COMMANDS["gate"][1]
-    n, record = gate_args(args, usage)
+    n, record, overrides = gate_args(args, usage)
     project = Project()
     github = GateGitHub(project)
     if record:
@@ -6127,11 +6396,14 @@ def cmd_gate(args):
     run = GateRun(project, github, pr)
     run.prepare()
     gate_say("factory gate #%d: head %s, %s at %s" % (n, run.head, run.default, run.base))
+    if not record:
+        gate_running(project, n, False, overrides)      # before the rules, so the last line stays the verdict
     code = run.run()
     if code != 0 or not record:
         if record:
             note("factory gate: the gate did not pass; nothing was posted")
         return code
+    gate_running(project, n, True, overrides)
     run.write_record()
     return 0
 
@@ -6256,12 +6528,13 @@ def markers_checker(root, base, default, done):
     return verified_checker(root, base, default, done, path)
 
 
-def use_remote_repo(project):
+def use_remote_repo(project, any_checkout=False):
     """The factory repo has no factory.yaml: name its repository (owner/name) from origin's address, which must be a
     github.com one in the plain shape; anything else is refused, never guessed. A project with a factory.yaml, or a
-    checkout whose tool is not at core/bin, keeps reading factory.yaml. Mode on never asks for the name (the broker
-    reads the repository it registered), so a refusal waits until something asks: Project.config() says it."""
-    if os.path.isfile(os.path.join(project.root, "factory.yaml")) or not in_factory_repo(project.root):
+    checkout whose tool is not at core/bin (unless `any_checkout`), keeps reading factory.yaml. Mode on never asks for
+    the name (the broker reads the repository it registered), so a refusal waits until something asks:
+    Project.config() says it."""
+    if os.path.isfile(os.path.join(project.root, "factory.yaml")) or not (any_checkout or in_factory_repo(project.root)):
         return
     try:
         url = git(project.root, "config", "--get", "remote.origin.url", what="origin's address cannot be read")
@@ -9530,9 +9803,11 @@ COMMANDS = {
              "slot) its own claim is dead: use the older ticket's claim if you still have it, else give that ticket "
              "back with its claim, or run --wait-only again, which gives it back first; --give-back, with the claim "
              "set, gives the ticket back now"),
-    "gate": (cmd_gate, "factory gate <P> [--record]",
+    "gate": (cmd_gate, "factory gate <P> [--record] [--override-running <P2>]...",
              "check merge-gate rules 1-5 on PR P's head: print pass, or each rule that fails and why; --record then "
-             "writes the gate record after checking that nothing moved or is running (refuses while paused)"),
+             "writes the gate record after checking that nothing moved or is running (refuses while paused). It names "
+             "each other PR of the repo whose factory verify runs on this machine, since merging P voids that run; "
+             "--record refuses while one runs, unless --override-running names it"),
     "markers": (cmd_markers, "factory markers [<P>...]  or  factory markers --draft <file>  or  factory markers "
                 "--posted <P> <comment>",
                 "read every open PR's description and comments (or PR P's) with the default branch's release checker, "
@@ -9542,6 +9817,10 @@ COMMANDS = {
                 "id or its link) read back from PR P, and that it was never edited"),
     "status": (cmd_status, "factory status [--dry-run] [--note \"<section>: <text>\"]...",
                "build the status update from the board, validate it and post it on the status issue"),
+    "handoff-due": (cmd_handoff_due, "factory handoff-due",
+                    "whether the lead's handoff is due by time (over 2 days since its Lead handoff record, else the "
+                    "first status comment, as factory status counts them): exit 3 due, 0 not due, 1 cannot tell, "
+                    "one line; two reads, posts nothing"),
     "deploy": (cmd_deploy, "factory deploy <target> <env> [--rollback [<version>] | --status]",
                "a ci recipe: start its workflow on the default branch and follow the run GitHub names for the "
                "start to its end (--rollback likewise; --status lists the latest runs). A machine recipe: --status, "

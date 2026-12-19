@@ -74,7 +74,8 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
    that apply are those whose `owns` matches the issue's owned paths.
 3. Read the issue with its comments: `gh issue view <N> --comments`. Find its acceptance criteria (and its acceptance
    contract, when it has one), its owned paths, its "Blocked by" line and its tier. Read the docs it points to.
-4. Load the skills listed in `roles.<role>.skills` for each role that applies.
+4. Load the skills listed in `roles.<role>.skills` for each role that applies, and read
+   `.factory/packs/<pack>/build.md` of each pack `factory.yaml` › `packs` lists that ships one: it says when it applies.
 5. Read `.factory/review-checklist.md`, so you build what the reviewer will check.
 6. **Check the blockers.** Take every issue in the "Blocked by" line and in the issue's native dependencies
    (`gh api repos/<owner>/<repo>/issues/<N>/dependencies/blocked_by`). For each one, confirm its code is **merged on
@@ -126,6 +127,12 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   - a test or check that can accept an output other than the expected one follows the reviewer's rule for tests that
     accept differences (same link): before you push it, plant one wrong output per acceptance mechanism, see the test
     turn red, and put the table (mechanism, planted output, result) under Checks in your report.
+- **Measure before a budget-bound fix.** When an acceptance criterion is a time or size budget (a duration, a frame
+  time, a bundle or payload size, a memory ceiling), the issue's cause line is a lead, not a fact. Before you choose a
+  design, measure where the cost goes on the issue's own setup (a profile, or a timing or size split by part), name
+  the top costs with their share, and design against the largest one you can remove. After the change, measure again
+  on the same setup. Both splits go on the report's cost-split line ([references/report.md](references/report.md) ›
+  Checks). This is not a load or performance experiment in the sense of step 5.2: it measures only the issue's case.
 - **Spikes.** Throwaway code stays out of production paths; the findings (question, what you tried, numbers,
   recommendation) go where `AGENTS.md` says spike write-ups live, or in the PR body if it names no place. A spike's PR
   merges the write-up, not production code.
@@ -254,7 +261,10 @@ When the task is "address review findings on PR #N":
 2. Read the latest review comment and the earlier ones (`gh pr view <N> --comments`). The findings to handle are the
    P0–P2 findings your brief lists, or, without a list, every open P0–P2 finding in the latest review.
 3. Check each finding against the current head before you change anything. Then either:
-   - **fix it** with the narrowest correct change, plus a regression test when it is a defect; or
+   - **fix it** with the narrowest correct change, plus a regression test when it is a defect. Before you push,
+     search the PR's own diff for other instances of the same fault (the same wrong value, citation, pattern or
+     missing guard), fix them in the same round, and list them in the report's row for that finding; code outside the
+     diff stays as it is; or
    - **reject it** with evidence (the code, a test, the issue's criteria) when it is wrong. Never implement a
      suggestion only to satisfy a reviewer.
    A defect that was already on main before this PR is not yours to fix here: propose a follow-up issue, and flag it

@@ -58,6 +58,9 @@ Each run's files are under `~/.factory/headless/runs/<run>/`: `run.json`, the br
 | `recover-403` | None: a run that dies on a transient error ends as `failed`, with its report; it is not resumed |
 | `record` | None: the acceptance demo is the lead's, and no lead runs headless. A lead that finds no `record` says so and the milestone waits |
 
+**Office forms:** none ([README](README.md#office-forms)). Audits do not run headless in the first version, so every
+headless run is a project's, and every operation above has only its project form.
+
 ## `start`: one run, explicit model and effort
 
 ### Refusals first
@@ -113,9 +116,10 @@ the same way, with status `error: …` and exit 1.
 
 **Finished worktrees and `factory gc`.** A kept worktree is an ordinary, unlocked worktree of the project, outside its
 folder: `factory gc` judges it by its own rules, as any other (`factory gc --apply --remove-worktrees` moves it into
-quarantine once its PR is merged or closed and it is clean, with no commit outside GitHub). Uncommitted work, or
-commits on no remote branch, are never eligible: those stay for a person. A hunter's clean worktree at
-`origin/<default>` is removed by the runner itself.
+quarantine once its PR is merged or closed and it is clean, with no commit outside GitHub; [the nightly
+clean-up](#the-nightly-clean-up) does that once it is idle 3 days). Uncommitted work, or commits on no remote branch,
+are never eligible: those stay for a person. A hunter's clean worktree at `origin/<default>` is removed by the runner
+itself.
 
 **Claude** (Claude Code 2.1.322):
 
@@ -324,6 +328,112 @@ rm ~/Library/LaunchAgents/"local.factory-headless.<job>.plist"
 - The rules at night are the day's: the emergency stop, the reserve, the caps and every gate. A human gate found at
   night waits for the morning.
 
+## The nightly clean-up
+
+One launchd job per machine cleans the worktrees of every factory on it, so no lead has to: leads do not run
+`factory gc`. It is a plain script, [`headless/factory-gc-nightly`](headless/factory-gc-nightly) (with
+`factory-gc-nightly.py` next to it), with no model, no CLI session and no tokens. It is not a job of
+`~/.factory/headless.yaml`.
+
+```
+factory-gc-nightly run [--projects DIR] [--core DIR|--no-core] [--timeout-minutes M] [--grace-seconds S]
+                       [--dry-run]
+factory-gc-nightly last [--dry-run]                 the last run's record (JSON)
+factory-gc-nightly plist [--at HH:MM] [--projects DIR] [--core DIR|--no-core]
+factory-gc-nightly install [--at HH:MM] [--projects DIR] [--core DIR|--no-core]
+factory-gc-nightly uninstall
+```
+
+Exit codes: 0 done (a paused factory is skipped, not an error); 1 a repository or the run had an error; 3 another
+run is going, nothing done; 64 bad usage.
+
+**Which repositories.** Every entry of the projects folder (`--projects`, default `~/.t3/projects`; links followed)
+that holds `factory.yaml` and `.factory/core.lock`, the rule the dashboard uses, plus the core repo: the main checkout
+of the repository the script is in, when that holds `core/bin/factory-gc` (or `--core`; `--no-core` for none). A
+second entry for the same folder or the same GitHub repository, and an entry that is the core itself, are skipped and
+listed in the record. Nothing else is cleaned.
+
+**Per repository**, from its root checkout, one after the other:
+
+1. **The emergency stop.** Its `factory-pause status`: exit 3 (paused) skips the repository; exit 1 (cannot tell),
+   twice, skips it too and counts as an error.
+2. **Quarantine:** `factory-gc --apply --remove-worktrees --include-detached --min-age 4320`. Worktrees idle for 3
+   days move into `<git dir>/factory-gc-quarantine/`; nothing is deleted.
+3. **Purge:** `factory-gc --purge-quarantine --apply --min-age 10080`. What has rested 7 days untouched in quarantine
+   is deleted. It runs after a failed quarantine too: it only deletes what rested its time unchanged.
+
+`factory-gc` is the repository's installed `.factory/bin/factory-gc`, or `core/bin/factory-gc` for the core. It judges
+every worktree itself (clean, not in use, every commit on GitHub, its PR merged or closed; detached ones included) and
+never touches the main checkout or the checkout it runs from. A missing tool, a failed call or a summary line the
+script cannot read is an error for that repository; the others run on. Each `factory-gc` call is stopped after
+`--timeout-minutes` (default 180): SIGTERM to its process group, then, after `--grace-seconds` (default 60, 1 to
+300), SIGKILL to every member still there, even when the group's first process has already ended. Its last output
+is read for at most 10 seconds more, so a process outside the group that holds the output open cannot hold the run;
+the repository records the time-out as an error and the next one starts. One run at a time: a second
+`run` while one holds `~/.factory/gc-nightly/run.lock` exits 3.
+
+`--dry-run` makes the same calls without `--apply`, changes nothing and writes its own record (`last-dry-run.json`),
+so the last real run's record stays.
+
+**What it writes**, under `~/.factory/gc-nightly/` (nothing on GitHub):
+
+- `gc-nightly.log`: each run, each repository's pause check, every `factory-gc` call with its exit code and full
+  output. Over 1 MiB at the start of a run, it becomes `gc-nightly.log.1` (one older log is kept). `launchd.log` holds
+  the job's own short output and is capped the same way.
+- `last-run.json`, written whole (a rename) at the end of each run, readable by its owner only. The dashboard reads it.
+  Its shape (schema 1):
+
+| Key | What |
+| --- | --- |
+| `schema` | `1`; a change of shape raises it |
+| `dry_run` | `false` (`true` in `last-dry-run.json`) |
+| `started`, `finished` | ISO 8601 local time with offset, to the second |
+| `status` | `ok`, or `errors` when the run or any repository had an error |
+| `error` | the run's own error (the projects folder cannot be listed), else `null` |
+| `projects_dir`, `core` | the folders it used (`core` is `null` with none) |
+| `repos` | one entry per repository, factories by name, then the core (below) |
+| `skipped` | `{entry, why}` for each entry of the projects folder that is not cleaned (no `factory.yaml`, a broken link, a duplicate, the core) |
+| `totals` | `repos`, `quarantined`, `purged`, `freed_mb`, `paused` (paused or cannot tell), `errors` (repositories with an error) |
+
+Each entry of `repos`:
+
+| Key | What |
+| --- | --- |
+| `name`, `repo` | the name part of its GitHub remote (else its folder's name), and `owner/name` (else `null`) |
+| `kind`, `path`, `gc` | `factory` or `core`; its root checkout; the `factory-gc` that ran |
+| `started`, `finished` | as above |
+| `status` | `done`, `paused`, `pause-unknown` or `error` |
+| `quarantined`, `quarantine_refused` | worktrees moved into quarantine, and those `factory-gc` refused at its last check |
+| `purged`, `purge_waiting`, `purge_kept` | quarantined worktrees deleted, still resting, kept because they changed |
+| `free_mb_before`, `free_mb_after`, `freed_mb` | the disk's free space around the purge as `factory-gc` reports it, and the difference. Other writes to the disk move it too, so it can be below zero; `null` when nothing was deleted or in a dry run |
+| `errors` | one line per error, from the step and `factory-gc`'s last output line; `[]` when none |
+
+A count is `null` when the step did not run or its summary could not be read; it is never guessed. `--sizes` is not
+used: measuring each worktree is slow on large trees, and the free-space figures come with the purge anyway.
+
+**Install.** From the core repo's main checkout (or a project's root checkout, `.factory/runtime/headless/`), never a
+linked worktree, which the job itself might move into quarantine one night (`install` refuses there):
+
+```
+runtime/headless/factory-gc-nightly install            # at 06:15, ~/.t3/projects, this core
+runtime/headless/factory-gc-nightly run --dry-run      # try it once, changing nothing
+runtime/headless/factory-gc-nightly last --dry-run
+runtime/headless/factory-gc-nightly uninstall
+```
+
+`install` writes `~/Library/LaunchAgents/local.factory-gc-nightly.plist` (what `plist` prints: `/bin/sh <this
+script> run --projects <folder> --core <core>`, `PATH` with the folders where `git`, `gh`, `python3` and `lsof` were
+found, and `HOME`), checks it with `plutil -lint`, boots out an earlier one and `launchctl bootstrap`s it into
+`gui/<uid>`. `uninstall` boots it out and removes the file. Install again after moving the checkout, a CLI or the
+projects folder. The time: 06:15 local by default, after a night window that ends by 06:00 (`shifts.night`, the jobs'
+`window`s) and before the working day; choose another with `--at` when your night runs end later. Sleep, logging in
+and daylight saving time behave as for the [jobs above](#scheduling-night-wake).
+
+**Before the first real run**, once per machine with T3: quarantine one settled child's worktree by hand, open its
+thread in T3, continue it once to see what a thread does without its worktree, then put the worktree back with `git
+worktree move <its place in quarantine> <its old path>`. The result is recorded in
+[`t3/verified.md`](t3/verified.md). Until it is, do not install the job; `run --dry-run` by hand changes nothing.
+
 ## Jobs
 
 A **hunt** job (`kind: hunt`, the default) starts one hunter of the `factory-hunt` skill. The runner writes its brief
@@ -400,6 +510,12 @@ On 17 Nov 2026, on the owner's Mac, with Claude Code 2.1.322 and codex-cli 0.167
   runner (its guard ends the run) and a killed runner and guard (the next start ends the run), a signal or an error
   between the CLI's start and the wait (the CLI is stopped), the worktree lock while a run lives, the reset of a usage
   limit read into the ledger (Claude and Codex stubs), a job taking `shifts.night`, the report, cancel, the launchd job;
+- `runtime/headless/factory-gc-nightly.test.sh` (the nightly clean-up, with a fake `factory-gc`, a fake
+  `factory-pause` and stub `launchctl` and `plutil`): which repositories, the flags and their order, the root checkout
+  as the place each call runs from, the pause and a pause that cannot be read, an error or a time-out in one
+  repository while the others run, the record and the log, one run at a time, a dry run, the launchd job, install
+  (refused from a linked worktree) and uninstall. Not yet run for real on a machine (the check before the first real
+  run above);
 - `core/bin/factory-gc.test.sh`: a worktree made as the runner makes it, outside the repository, is kept while locked
   and moved into quarantine once unlocked with its PR merged.
 

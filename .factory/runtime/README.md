@@ -42,6 +42,22 @@ the end of the run: there is no thread to send to and no lead to wake). A skill 
 | `follow-up` | A wake the lead promised for later work: create a scheduled task bound to the lead's thread, list the tasks, rebind one to a new lead's thread, delete one. Rebinding and the handoff are the lead skill's steps; a runtime with no scheduled task says so, and the lead then tells the user the work waits for their next message |
 | `record` | Record one flow of the acceptance demo as it runs, in one take, into a local file the lead uploads: a screen recording for a `ui` flow, a transcript (each command or request, its full output and exit status or response) for a `command` or `http` flow. Never edited; when it cannot record, it says so and returns no file |
 
+## Office forms
+
+An audit office (the factory repo's `docs/audit/DESIGN.md`) is a local folder with no remote, no status issue and no
+GitHub access, where a Lead Auditor and its children read one snapshot and write only through the audit tool,
+`factory-audit`, into the audit's store. Some operations write to a project's board (a status issue, labels, issue
+comments), which an office has not got and may not reach.
+
+An adapter may give an operation an **office form**: the same operation, with its state kept in the audit's store
+instead of on GitHub, and the owner told in the Lead Auditor's thread instead of on an issue. No operation's contract
+in the table above changes, and its project form stays as it is: a project's lead and children never use an office
+form, and an office's sessions use the office form wherever one exists. An office form writes nothing to GitHub.
+
+The T3 adapter has office forms of `check-home`, `start`, `back-off`, `recover-403`, `launch-lead` and `relay`, and
+`send-report`, each under its operation. The headless adapter has none: audits do not run headless in the first
+version.
+
 ## `notify`
 
 For urgent messages only: the emergency stop, a warning before a `cancel`. Every adapter whose children take messages

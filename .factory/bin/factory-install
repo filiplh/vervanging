@@ -4,7 +4,7 @@
 #
 #   factory-install apply  --source DIR --target DIR --values DIR [--report FILE] [--proposals DIR] [--dry-run]
 #                          [--source-stamp FILE] [--update-from VERSION [--keep PATH]... [--discard PATH]...]
-#                          [--rerender]
+#                          [--rerender] [--adopt PATH]...
 #   factory-install labels --source DIR --repo OWNER/NAME --values DIR [--keep-existing [--use-factory NAME]...] [--dry-run]
 #   factory-install status-issue --repo OWNER/NAME [--adopt N] [--not-status N[,N...]] [--dry-run]
 #   factory-install pin    OWNER/REPO TAG
@@ -23,7 +23,13 @@
 #               In a repo that already has rules, CI or agent setup (brownfield), it keeps every existing file: the
 #               factory's sections and the CLAUDE.md pointer are added to the rules file or proposed (RULES_MERGE),
 #               the factory's CI is proposed instead of installed when the repo has its own CI (CI_WORKFLOWS), and a
-#               project skill or agent under a name the core owns (factory-*) stops the install. --proposals DIR
+#               project skill or agent under a name the core owns (factory-*) stops the install, and so does a
+#               project skill folder at the path a pack skill installs to (a name not starting with factory-), even an
+#               identical copy: it stays the project's unless --adopt PATH (repeatable, or the ADOPT answer, one path
+#               per line) names that path with the owner's yes; an identical copy is then locked as the pack's, so
+#               factory-update replaces it and dropping the pack removes it. --adopt takes only such a path
+#               (.claude/skills/<name> of a skill a pack in PACKS ships), in a fresh install and with --update-from
+#               alike. --proposals DIR
 #               (outside the target) receives each proposed file and its unified diff, for the install PR.
 #               --report FILE (outside the target) receives the report lines.
 #               --source-stamp FILE (outside the target) holds the run to one core version: the dry run writes the
@@ -116,7 +122,7 @@ hash_file() {
 # --- arguments ------------------------------------------------------------------------------------------------------
 [ $# -gt 0 ] || usage
 cmd=$1; shift
-SOURCE='' TARGET='' VALUES='' REPORT='' REPO='' DRY=0 PROPOSALS='' PROPOSE_WRITE=1 KEEP_LABELS=0 USE_FACTORY='' ADOPT='' NOT_STATUS=''
+SOURCE='' TARGET='' VALUES='' REPORT='' REPO='' DRY=0 PROPOSALS='' PROPOSE_WRITE=1 KEEP_LABELS=0 USE_FACTORY='' ADOPT='' NOT_STATUS='' ADOPT_PATHS=''
 UPDATE_FROM='' DECISIONS='' SOURCE_STAMP='' SOURCE_VERSION='' SOURCE_DIGEST='' TAG='' PROJECTS='' RERENDER=0
 case $cmd in
   pin)
@@ -153,7 +159,13 @@ case $cmd in
           [ $# -ge 2 ] || usage
           case $2 in '' | *"$newline"* | *"	"*) die "unsupported label name: $2" ;; esac
           USE_FACTORY="$USE_FACTORY$2$newline"; shift ;;
-        --adopt) [ $# -ge 2 ] || usage; ADOPT=$2; shift ;;
+        --adopt)
+          [ $# -ge 2 ] || usage
+          if [ "$cmd" = apply ]; then
+            case $2 in '' | *"$newline"* | *"	"*) die "unsupported path: $2" ;; esac
+            ADOPT_PATHS="$ADOPT_PATHS$2$newline"
+          else ADOPT=$2; fi
+          shift ;;
         --not-status) [ $# -ge 2 ] || usage; NOT_STATUS="$NOT_STATUS,$2"; shift ;;
         --update-from) [ $# -ge 2 ] || usage; UPDATE_FROM=$2; shift ;;
         --keep | --discard)
@@ -1530,13 +1542,22 @@ rules_merge() {
 # Names the core owns: every factory-* skill and agent, and every skill folder this core installs. One that the
 # project has and the lock does not record (and that is not exactly the core's copy) stops the install before
 # anything is written: the core would mix its files into the project's, and factory-update would replace them.
+# A pack skill whose name does not start with factory- is a generic name a project may have installed itself, so a
+# project folder there (in any letter case) is never taken over silently: even an exact copy stops the install
+# unless --adopt names its path (adopt_paths), and the message names both ways out.
 reserved_names() {
-  _rs_bad=
+  _rs_bad='' _rs_pk=''
   while IFS= read -r _rs_n; do
     _rs_lc=$(printf '%s' "$_rs_n" | tr '[:upper:]' '[:lower:]')
     _rs_ships=0
     ! grep -qF "|.claude/skills/$_rs_n/" "$WORK/map" || _rs_ships=1
-    case $_rs_lc in factory-*) ;; *) [ "$_rs_ships" = 1 ] || continue ;; esac
+    case $_rs_lc in
+      factory-*) ;;
+      *)
+        _rs_p=$(_N=$_rs_lc awk 'tolower($0) == ENVIRON["_N"] { print; exit }' "$WORK/pack-skills")
+        if [ -n "$_rs_p" ]; then reserved_pack_skill "$_rs_n" "$_rs_p"; continue; fi
+        [ "$_rs_ships" = 1 ] || continue ;;
+    esac
     _P=".claude/skills/$_rs_n/" awk 'index($0, ENVIRON["_P"]) == 1 { f = 1 } END { exit !f }' "$WORK/locked" && continue
     if [ "$_rs_ships" = 1 ] && [ -d "$TARGET/.claude/skills/$_rs_n" ] && [ ! -L "$TARGET/.claude/skills/$_rs_n" ] \
       && same_as_core ".claude/skills/$_rs_n"; then continue; fi
@@ -1550,10 +1571,74 @@ reserved_names() {
       && same_as_core ".claude/agents/$_rs_n"; then continue; fi
     _rs_bad="$_rs_bad$newline  .claude/agents/$_rs_n"
   done < "$WORK/pre-agents"
-  [ -n "$_rs_bad" ] || return 0
-  printf '%s\n' "$prog: these skills or agents are the project's (no .factory/core.lock records them), but their names belong to the core:$_rs_bad" >&2
-  printf '%s\n' "$prog: factory-* skills and agents, and the skills this core installs, are written by factory-init and replaced by factory-update, so the project's files there would be mixed with the core's or lost. Rename them (keep the content; for example, drop the factory- prefix and update what refers to them), then run again." >&2
+  [ -n "$_rs_bad$_rs_pk" ] || return 0
+  if [ -n "$_rs_bad" ]; then
+    printf '%s\n' "$prog: these skills or agents are the project's (no .factory/core.lock records them), but their names belong to the core:$_rs_bad" >&2
+    printf '%s\n' "$prog: factory-* skills and agents, and the skills this core installs, are written by factory-init and replaced by factory-update, so the project's files there would be mixed with the core's or lost. Rename them (keep the content; for example, drop the factory- prefix and update what refers to them), then run again." >&2
+  fi
+  if [ -n "$_rs_pk" ]; then
+    printf '%s\n' "$prog: these skill folders are the project's (no .factory/core.lock records them), where a skill of a pack in PACKS installs:$_rs_pk" >&2
+    printf '%s\n' "$prog: a project's own skill is never taken over without the owner's yes. Two ways out: rename the project's skill (keep the content and update what refers to it), then run again; or, for a copy identical to the pack's (every file, none more or less) at the pack's exact path and only with the owner's yes, run again with --adopt <path>: the pack then owns it, factory-update replaces it with each new core and dropping the pack removes it." >&2
+  fi
   exit 1
+}
+
+# reserved_pack_skill NAME PACK_SKILL: the project's folder .claude/skills/NAME sits where the pack skill PACK_SKILL
+# installs (the same name, or the same in another letter case). Locked: the pack's already. Adopted (adopt_paths) and
+# exactly the pack's copy (pack_copy_identical): locked from this run on. Otherwise it goes into $_rs_pk with what it
+# is. A folder in another letter case is never adopted: --adopt names the pack's exact path, so its one way to adoption
+# is a rename to that name first.
+reserved_pack_skill() {
+  _P=".claude/skills/$1/" awk 'index($0, ENVIRON["_P"]) == 1 { f = 1 } END { exit !f }' "$WORK/locked" && return 0
+  _rp_d=.claude/skills/$1
+  if [ "$1" != "$2" ]; then _rp_w="the pack skill $2 in another letter case: rename the folder to another name, or to exactly $2 and run again with --adopt .claude/skills/$2 if it is identical and the owner says yes; --adopt never takes it under this name"
+  elif [ -L "$TARGET/$_rp_d" ] || [ ! -d "$TARGET/$_rp_d" ]; then _rp_w="not a plain folder: rename it"
+  elif ! pack_copy_identical "$_rp_d"; then _rp_w="differs from the pack's copy (a file changed, missing or extra): rename it; --adopt takes only an identical copy"
+  elif grep -qxF -- "$_rp_d" "$WORK/adopt"; then return 0
+  else _rp_w="identical to the pack's copy: rename it, or adopt it with --adopt $_rp_d"; fi
+  _rs_pk="$_rs_pk$newline  $_rp_d  ($_rp_w)"
+}
+
+# pack_copy_identical REL: the folder REL in the target holds exactly the files the core installs under REL, no file
+# more or less (a symlink or other non-folder entry counts as a file), each with the core's content. Stricter than
+# same_as_core, which checks only the files already there and stays as it is for the factory-* names.
+pack_copy_identical() {
+  _P="$1/" awk -F '|' 'index($2, ENVIRON["_P"]) == 1 { print substr($2, length(ENVIRON["_P"]) + 1) }' "$WORK/map" \
+    | LC_ALL=C sort > "$WORK/pci.want"
+  (cd "$TARGET/$1" && find . ! -type d -print) > "$WORK/pci.have.raw" || return 1
+  sed 's|^\./||' "$WORK/pci.have.raw" | LC_ALL=C sort > "$WORK/pci.have"
+  [ -s "$WORK/pci.want" ] && cmp -s "$WORK/pci.want" "$WORK/pci.have" || return 1
+  same_as_core "$1"
+}
+
+# pack_skills: the names of the skills the packs in PACKS install ($WORK/map), one per line.
+pack_skills() {
+  awk -F '|' 'index($1, "packs/") == 1 && index($2, ".claude/skills/") == 1 { n = substr($2, 16); sub(/\/.*/, "", n); print n }' "$WORK/map" | LC_ALL=C sort -u
+}
+
+# adopt_paths: the paths --adopt and the ADOPT answer name into $WORK/adopt, each as .claude/skills/<name> of a skill a
+# pack in PACKS installs, whose name does not start with factory- (those keep the core's rule). Anything else is
+# refused before anything is written: an adoption is the owner's yes for one path, never a pattern.
+adopt_paths() {
+  : > "$WORK/adopt"
+  { printf '%s' "$ADOPT_PATHS"; val_lines ADOPT; } > "$WORK/adopt.in"
+  while IFS= read -r _ap; do
+    [ -n "$_ap" ] || continue
+    _ap_n=${_ap#./}; _ap_n=${_ap_n%/}
+    case $_ap_n in
+      .claude/skills/*) _ap_n=${_ap_n#.claude/skills/} ;;
+      *) die "--adopt $_ap: not the path of a pack skill; it takes .claude/skills/<name> of a skill a pack in PACKS installs; nothing was written" ;;
+    esac
+    case $_ap_n in '' | */* | . | ..) die "--adopt $_ap: not the path of a pack skill; it takes .claude/skills/<name> of a skill a pack in PACKS installs; nothing was written" ;; esac
+    _ap_lc=$(printf '%s' "$_ap_n" | tr '[:upper:]' '[:lower:]')
+    case $_ap_lc in factory-*) die "--adopt $_ap: a factory-* name is the core's and is never adopted; nothing was written" ;; esac
+    if ! grep -qxF -- "$_ap_n" "$WORK/pack-skills"; then
+      _ap_p=$(_N=$_ap_lc awk 'tolower($0) == ENVIRON["_N"] { print; exit }' "$WORK/pack-skills")
+      [ -z "$_ap_p" ] || die "--adopt $_ap: the pack skill is named $_ap_p, in another letter case; --adopt takes only its exact path: rename the folder to .claude/skills/$_ap_p first; nothing was written"
+      die "--adopt $_ap: no pack in PACKS installs a skill there; nothing was written"
+    fi
+    printf '%s\n' ".claude/skills/$_ap_n" >> "$WORK/adopt"
+  done < "$WORK/adopt.in"
 }
 
 # same_as_core REL: REL (a file, or a folder of files) in the target is exactly what the core installs there.
@@ -2562,6 +2647,8 @@ apply_run() {
 
   # 3. The core itself.
   core_map > "$WORK/map"
+  pack_skills > "$WORK/pack-skills"
+  adopt_paths
   while IFS='|' read -r _s _d; do
     if [ -x "$SOURCE/$_s" ]; then install_file "$SOURCE/$_s" "$_d" core x
     else install_file "$SOURCE/$_s" "$_d" core; fi
