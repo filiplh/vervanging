@@ -66,7 +66,7 @@ final class TabBarUITests: XCTestCase {
         playToTheEnd()
         newMatch()
         app.openTab("Spelers")
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
         settle()
         save("after-match-01-spelers")
         checkTabs(selected: "Spelers", other: "Match", "after the match")
@@ -87,7 +87,7 @@ final class TabBarUITests: XCTestCase {
         checkTabs(selected: "Spelers", other: "Match", "upright before the match")
         try skipUnlessTheScreenTurns()
         app.openTab("Match")
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
         let upright = (tab("Match").frame, tab("Spelers").frame)
         try turn(to: .landscapeLeft)
         let left = (tab("Match").frame, tab("Spelers").frame)
@@ -116,7 +116,7 @@ final class TabBarUITests: XCTestCase {
         assertSame(tab("Spelers").frame, left.1, "Spelers sits where it sat turned left before the match")
         try turn(to: .portrait)
         app.openTab("Spelers")
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
         checkTabs(selected: "Spelers", other: "Match", "Spelers picked after the tab bar came back")
     }
 
@@ -126,17 +126,17 @@ final class TabBarUITests: XCTestCase {
     /// while the simulator still shows the home screen, and the tabs then read as not hittable.
     @MainActor private func launch() {
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         XCTAssertTrue(app.waitUntilTabCanBeTapped("Spelers"), "the Spelers tab can be tapped after launch")
     }
 
     /// Opens Match, picks the basisvijf and taps Start: the live screen opens at block 1, without the tab bar.
     @MainActor private func startMatch() {
         app.openTab("Match")
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
         for number in ["4", "7", "8", "10", "11"] { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
     }
 
     /// Taps Wissel twelve times, more than 600 ms apart so none is taken as a double tap: the match ends.
@@ -146,7 +146,7 @@ final class TabBarUITests: XCTestCase {
             let wait = 0.7 - Date().timeIntervalSince(last)
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
             let wissel = app.buttons["live.wissel"]
-            XCTAssertTrue(wissel.waitForExistence(timeout: 5))
+            XCTAssertTrue(wissel.appears(timeout: 5))
             wissel.tap()
             last = Date()
         }
@@ -155,9 +155,9 @@ final class TabBarUITests: XCTestCase {
     /// Taps Nieuwe match on the end screen: setup opens with the tab bar back.
     @MainActor private func newMatch() {
         let button = app.buttons["live.newMatch"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.appears(timeout: 5))
         button.tap()
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
     }
 
     /// The selected tab is selected and the other is not, and both are hittable.
@@ -179,7 +179,7 @@ final class TabBarUITests: XCTestCase {
     /// Scrolls until the element is on screen (down first, then up) and taps it, as the other UI tests do: setup's
     /// rows are made only when they scroll into view.
     @MainActor private func tapReveal(_ element: XCUIElement) {
-        _ = element.waitForExistence(timeout: 2)
+        _ = element.appears(timeout: 2)
         func shown() -> Bool {
             guard element.exists, element.isHittable else { return false }
             // The Start bar on setup floats over rows (#150): a tap there would land on Start. Only its own buttons
@@ -256,7 +256,7 @@ final class TabBarUITests: XCTestCase {
     /// Skips the rest of the test, with the reason, when the screen does not turn (the Duo's outer screen in the
     /// simulator): turns it to the left, and back upright when it did turn.
     @MainActor private func skipUnlessTheScreenTurns() throws {
-        XCTAssertTrue(window().waitForExistence(timeout: 5))
+        XCTAssertTrue(window().appears(timeout: 5))
         XCUIDevice.shared.orientation = .landscapeLeft
         let turned = waitUntil { self.windowIs(.landscapeLeft) }
         XCUIDevice.shared.orientation = .portrait

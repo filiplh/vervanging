@@ -59,7 +59,7 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(waitFor(awakeProbe(), value: "on"))
 
         tapWissel(expecting: "Einde match")
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
         for number in numbers.prefix(12) {
             let row = tableRow(number)
             reveal(row)
@@ -69,14 +69,14 @@ final class LiveUITests: XCTestCase {
 
         // Undo of the end goes back to the last block and keeps the screen on again.
         tapReveal(app.buttons["live.undo"])
-        XCTAssertTrue(app.staticTexts["Blok 12 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 12 van 12"].appears(timeout: 5))
         XCTAssertTrue(waitFor(awakeProbe(), value: "on"))
         tapWissel(expecting: "Einde match")
 
         tapReveal(app.buttons["live.newMatch"])
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
         XCTAssertTrue(waitFor(awakeProbe(), value: "off"))
-        XCTAssertFalse(app.buttons["setup.backToMatch"].waitForExistence(timeout: 1), "the match has ended")
+        XCTAssertFalse(app.buttons["setup.backToMatch"].appears(timeout: 1), "the match has ended")
     }
 
     // MARK: - Force-quit
@@ -98,8 +98,8 @@ final class LiveUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.staticTexts["Blok 4 van 12"].waitForExistence(timeout: 10), "the app opens on the match")
-        XCTAssertTrue(wisselButton().waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 4 van 12"].appears(timeout: 10), "the app opens on the match")
+        XCTAssertTrue(wisselButton().appears(timeout: 5))
         // The live screen has no tab bar, so its on-screen signal is the Wissel button (#254, #256).
         waitUntilLiveIsOnScreen()
         XCTAssertEqual(labels("live.court."), court)
@@ -119,15 +119,15 @@ final class LiveUITests: XCTestCase {
 
         wisselButton().doubleTap()
         lastWissel = Date()
-        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["Blok 3 van 12"].waitForExistence(timeout: 2), "the second tap is ignored (#49)")
+        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].appears(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Blok 3 van 12"].appears(timeout: 2), "the second tap is ignored (#49)")
         let wanted = "Wissel gedaan: blok 2. Erin: "
         XCTAssertTrue(message(startingWith: wanted)?.hasPrefix(wanted) == true, message() ?? "no message")
         let courtInTwo = labels("live.court.")
 
         tapWissel(expecting: "Blok 3 van 12")
         app.buttons["live.undo"].tap()
-        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5), "back one block, not two")
+        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].appears(timeout: 5), "back one block, not two")
         XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
         XCTAssertTrue(app.staticTexts["live.message"].exists, "a line that fits stays plain text (#244)")
         XCTAssertFalse(app.buttons["live.message"].exists, "a line that fits is no button (#244)")
@@ -149,7 +149,7 @@ final class LiveUITests: XCTestCase {
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         // The screen keeps its shape with long names too (#239): the confirmations naming them (three lines and more
         // at this size) stay in their two-line slot, so neither the boards nor the stat sheet move.
-        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
+        XCTAssertTrue(timeBoard().appears(timeout: 5))
         let first = shape()
         // Wissel at least once, until three players go off at the next change: the confirmation line is then on screen.
         var block = 1
@@ -170,7 +170,7 @@ final class LiveUITests: XCTestCase {
         XCTAssertGreaterThan(confirmation.count, 60, "a long confirmation: \(confirmation)")
         messageLine().tap()
         let shownWhole = app.staticTexts["live.message.whole"]
-        XCTAssertTrue(shownWhole.waitForExistence(timeout: 5), "a tap shows the whole line")
+        XCTAssertTrue(shownWhole.appears(timeout: 5), "a tap shows the whole line")
         XCTAssertEqual(shownWhole.label, confirmation)
         // The picture shows it whole too: a popover laid out too short once cut its last line. Letters only, with
         // i and l taken as one letter (Vision reads the l of "AmLl" as an I).
@@ -184,7 +184,7 @@ final class LiveUITests: XCTestCase {
         assertShape(first, onScreen: true, sheet: true, "after reading the whole line")
 
         let bar = app.descendants(matching: .any)["live.actions"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.appears(timeout: 5))
         let barTop = bar.frame.minY
         let line = try lineHeight()
         let whole = Set((0..<15).map { "#\(numbers[$0]) \(long[$0])" })
@@ -208,7 +208,7 @@ final class LiveUITests: XCTestCase {
             tapWissel(expecting: "Blok \(block) van 12")
         }
         tapWissel(expecting: "Einde match")
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
         XCTAssertEqual(elements("live.minutes.").count, 15)
         assertOneLine(elements("live.minutes."), line: line, rowPadding: 4, whole: whole, "after the end")
         save("phone-end-long-names")
@@ -225,7 +225,7 @@ final class LiveUITests: XCTestCase {
         try plantRoster(15, names: long)
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXL"]
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
-        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
+        XCTAssertTrue(timeBoard().appears(timeout: 5))
         let first = shape()
 
         // Wissel until a confirmation is cut: the line with three long names is, at this size.
@@ -248,7 +248,7 @@ final class LiveUITests: XCTestCase {
         // The cue answers like the line: a tap shows it whole.
         messageLine().tap()
         let shownWhole = app.staticTexts["live.message.whole"]
-        XCTAssertTrue(shownWhole.waitForExistence(timeout: 5), "a tap on the cut line shows it whole")
+        XCTAssertTrue(shownWhole.appears(timeout: 5), "a tap on the cut line shows it whole")
         XCTAssertEqual(shownWhole.label, looks.last!.label)
         changeBoard().coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
         XCTAssertTrue(waitUntil { !shownWhole.exists }, "a tap elsewhere closes it")
@@ -300,11 +300,11 @@ final class LiveUITests: XCTestCase {
         // screen has its status bar at the side), which apply in the canvas too (see `DebugCanvas`). The line, cut or not,
         // spans the slot's width.
         let line = messageLine()
-        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.appears(timeout: 5))
         let margins = app.windows.firstMatch.frame.width - line.frame.width
         // Back to the block before the cut line's change, which the canvas run makes again.
         app.buttons["live.undo"].tap()
-        XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].appears(timeout: 5))
 
         // The width the line of two names needs at its smallest size (the line shrinks to 80%: the same as full size in a
         // width ÷ 0.8), and the cue's width with its gap.
@@ -335,8 +335,8 @@ final class LiveUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment["VERVANGING_CANVAS"] = "\(Int(width))x\(height)@62,0,34,0"
         app.launch()
-        XCTAssertTrue(app.windows["debug.canvas"].waitForExistence(timeout: 10), "the debug canvas shows the live screen")
-        XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].waitForExistence(timeout: 10), "the app opens on the match")
+        XCTAssertTrue(app.windows["debug.canvas"].appears(timeout: 10), "the debug canvas shows the live screen")
+        XCTAssertTrue(app.staticTexts["Blok \(block - 1) van 12"].appears(timeout: 10), "the app opens on the match")
         tapWissel(expecting: "Blok \(block) van 12")
         XCTAssertTrue(message(startingWith: "Wissel gedaan: blok \(block).") != nil)
         let cut = try lookAtLine("block \(block), three players on")
@@ -368,8 +368,8 @@ final class LiveUITests: XCTestCase {
         try plantRoster(15, names: long)
         app.launchEnvironment["VERVANGING_CANVAS"] = "669x951@50,0,20,0"
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
-        XCTAssertTrue(app.windows["debug.canvas"].waitForExistence(timeout: 10), "the debug canvas shows the live screen")
-        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
+        XCTAssertTrue(app.windows["debug.canvas"].appears(timeout: 10), "the debug canvas shows the live screen")
+        XCTAssertTrue(timeBoard().appears(timeout: 5))
         let first = shape()
 
         var looks: [LineLook] = []
@@ -408,7 +408,7 @@ final class LiveUITests: XCTestCase {
 
     @MainActor private func lookAtLine(_ context: String) throws -> LineLook {
         let line = messageLine()
-        XCTAssertTrue(line.waitForExistence(timeout: 5), context)
+        XCTAssertTrue(line.appears(timeout: 5), context)
         // Settled: the same frame on two reads 0.2 s apart (the cue, when it comes, narrows the line).
         var last = CGRect.null
         XCTAssertTrue(waitUntil {
@@ -501,7 +501,7 @@ final class LiveUITests: XCTestCase {
     /// The height of one line of body text: the "Op het veld" heading, a single line in a font of the same size.
     @MainActor private func lineHeight() throws -> CGFloat {
         let heading = app.staticTexts["Op het veld"].firstMatch
-        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        XCTAssertTrue(heading.appears(timeout: 5))
         return heading.frame.height
     }
 
@@ -662,14 +662,14 @@ final class LiveUITests: XCTestCase {
         let menu = app.buttons["live.menu.\(number)"]
         tapReveal(menu)
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.waitForExistence(timeout: 5), "the row's menu opens")
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5), "the row's menu opens")
         uit.tap()
         XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
         let title = app.staticTexts["Blok 2 van 12"]
-        XCTAssertTrue(title.waitForExistence(timeout: 5), "the block's title is in view after the action")
+        XCTAssertTrue(title.appears(timeout: 5), "the block's title is in view after the action")
         XCTAssertTrue(title.isHittable, "the block's title is on screen: \(title.frame)")
         let line = messageLine()
-        XCTAssertTrue(line.waitForExistence(timeout: 5) && line.isHittable, "the line under the action is in view")
+        XCTAssertTrue(line.appears(timeout: 5) && line.isHittable, "the line under the action is in view")
         XCTAssertGreaterThanOrEqual(line.frame.minY, title.frame.maxY, "the line sits below the title")
         save("phone-reduce-motion-title-after-action")
     }
@@ -707,22 +707,22 @@ final class LiveUITests: XCTestCase {
     func testABiggerChangeAfterInTheZoneFitsTheBoardWithoutMovingAnything() throws {
         try plantRoster(12)
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
-        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
+        XCTAssertTrue(timeBoard().appears(timeout: 5))
         let first = shape()
         XCTAssertEqual(elements("live.off.").count, 2, "the plan's changes have two players")
 
         let keep = try XCTUnwrap(elements("live.off.").first?.label)
         let menu = app.buttons["live.zone.keep"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.appears(timeout: 5))
         // On the iPhone Duo's outer screen In the zone sits under the Wissel bar at scroll 0 with two rows on the board
         // (y 572 against the bar's 578): a tap where it is lands on Wissel. So it is brought into the clear first, as
         // every other control in these tests (#263).
         tapReveal(menu)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
             .firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(keep) in the menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(keep) in the menu")
         item.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["live.zone.note"].waitForExistence(timeout: 5), "In the zone chosen")
+        XCTAssertTrue(app.descendants(matching: .any)["live.zone.note"].appears(timeout: 5), "In the zone chosen")
         tapWissel(expecting: "Blok 2 van 12")
 
         XCTAssertEqual(elements("live.off.").count, 3, "In the zone made the coming change three players")
@@ -735,7 +735,7 @@ final class LiveUITests: XCTestCase {
         save("phone-dense-board")
 
         tapReveal(app.buttons["live.undo"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         XCTAssertTrue(waitUntil { self.elements("live.off.").count == 2 }, "back to the change of two")
         assertShape(first, onScreen: false, sheet: true, "after the undo")
     }
@@ -747,7 +747,7 @@ final class LiveUITests: XCTestCase {
         app.launchEnvironment["VERVANGING_CANVAS"] = "951x669@0,0,31,83"
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         let canvas = app.windows["debug.canvas"]
-        XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the live screen")
+        XCTAssertTrue(canvas.appears(timeout: 10), "the debug canvas shows the live screen")
         // The Duo simulator's outer screen does not turn (#263): known from its window's size, before turning, so a turn
         // that fails anywhere else fails the test.
         try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn to landscape in the simulator")
@@ -763,7 +763,7 @@ final class LiveUITests: XCTestCase {
         try plantRoster(12)
         app.launchEnvironment["VERVANGING_CANVAS"] = "669x951@50,0,20,0"
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
-        XCTAssertTrue(app.windows["debug.canvas"].waitForExistence(timeout: 10), "the debug canvas shows the live screen")
+        XCTAssertTrue(app.windows["debug.canvas"].appears(timeout: 10), "the debug canvas shows the live screen")
         try assertOneShapeThroughTheMatch("inner-upright", onScreen: true, readWords: false)
     }
 
@@ -798,9 +798,9 @@ final class LiveUITests: XCTestCase {
     /// quarter, the last block and after the end. With `readWords`, the board's text is read from a picture of it: the
     /// label row "Wissel op" in every state, and the words whole, not cut.
     @MainActor private func assertOneShapeThroughTheMatch(_ name: String, onScreen: Bool, readWords: Bool) throws {
-        XCTAssertTrue(timeBoard().waitForExistence(timeout: 5))
-        XCTAssertTrue(changeBoard().waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["live.table.heading"].waitForExistence(timeout: 5))
+        XCTAssertTrue(timeBoard().appears(timeout: 5))
+        XCTAssertTrue(changeBoard().appears(timeout: 5))
+        XCTAssertTrue(app.staticTexts["live.table.heading"].appears(timeout: 5))
         XCTAssertFalse(messageLine().exists, "nothing done yet: no confirmation")
         XCTAssertEqual(subTime(), "Wissel op 6:40")
         let first = shape()
@@ -828,7 +828,7 @@ final class LiveUITests: XCTestCase {
         }
 
         tapWissel(expecting: "Einde match")
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
         XCTAssertTrue(waitUntil { self.app.staticTexts["live.subTime"].label == "Einde match" },
                       "the board says the match has ended")
         assertShape(first, onScreen: onScreen, sheet: false, "after the end")
@@ -887,22 +887,22 @@ final class LiveUITests: XCTestCase {
         goBackToSetup()
         XCTAssertTrue(waitFor(awakeProbe(), value: "off"), "the screen may dim on setup")
         tapReveal(app.buttons["setup.backToMatch"])
-        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].appears(timeout: 5))
         XCTAssertTrue(waitFor(awakeProbe(), value: "on"))
 
         goBackToSetup()
         tapReveal(app.buttons["setup.start"])
         let alert = app.alerts["De lopende match stoppen en een nieuwe beginnen?"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.appears(timeout: 5))
         alert.buttons["Annuleren"].tap()
         tapReveal(app.buttons["setup.backToMatch"])
-        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5), "Annuleren keeps the match")
+        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].appears(timeout: 5), "Annuleren keeps the match")
 
         goBackToSetup()
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.appears(timeout: 5))
         alert.buttons["Nieuwe match"].tap()
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5), "a new match at block 1")
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5), "a new match at block 1")
         XCTAssertFalse(app.buttons["live.undo"].isEnabled)
     }
 
@@ -941,7 +941,7 @@ final class LiveUITests: XCTestCase {
     /// animation that never ends it takes XCTest's whole 60 s idle limit, otherwise a second or two.
     @MainActor private func assertNextActionIsNotHeldUp(_ context: String) {
         let bar = app.navigationBars.firstMatch
-        XCTAssertTrue(bar.waitForExistence(timeout: 5), "\(context): the navigation bar")
+        XCTAssertTrue(bar.appears(timeout: 5), "\(context): the navigation bar")
         let started = Date()
         bar.press(forDuration: 0.05)
         let took = Date().timeIntervalSince(started)
@@ -968,7 +968,7 @@ final class LiveUITests: XCTestCase {
     func testVoiceOverReadsTheDrawnPartsInDutchAndTheLineAfterEveryAction() throws {
         try plantRoster(12)
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         app.waitUntilOnScreen()
         let roster = Array(zip(numbers.prefix(12), names.prefix(12)))
 
@@ -1012,10 +1012,10 @@ final class LiveUITests: XCTestCase {
 
         // The live board.
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         XCTAssertEqual(subTime(), "Wissel op 6:40")
         let strip = app.descendants(matching: .any)["live.ledStrip"]
-        XCTAssertTrue(strip.waitForExistence(timeout: 5), "the LED strip is an element for VoiceOver")
+        XCTAssertTrue(strip.appears(timeout: 5), "the LED strip is an element for VoiceOver")
         XCTAssertEqual(strip.label, "Blokken")
         XCTAssertEqual(strip.value as? String, "blok 1 van 12, kwart 1")
         XCTAssertTrue(timeBoard().frame.contains(strip.frame), "the strip is on the time board")
@@ -1056,7 +1056,7 @@ final class LiveUITests: XCTestCase {
         count = announcementCount()
         tapReveal(app.buttons["live.menu.\(number)"])
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.waitForExistence(timeout: 5))
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5))
         uit.tap()
         XCTAssertTrue(waitUntil { self.app.buttons["live.menu.\(number)"].label.hasPrefix("Terug:") }, "\(starter) uit")
         let uitLine = try XCTUnwrap(message())
@@ -1066,7 +1066,7 @@ final class LiveUITests: XCTestCase {
         count = announcementCount()
         tapWissel(expecting: "Einde match")
         assertAnnounced("Einde match", after: count, "the last Wissel")
-        XCTAssertTrue(app.buttons["live.newMatch"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["live.newMatch"].appears(timeout: 5))
         XCTAssertFalse(app.buttons["live.wissel"].exists)
     }
 
@@ -1094,7 +1094,7 @@ final class LiveUITests: XCTestCase {
 
     @MainActor private func announcementCount() -> Int {
         let probe = announcementProbe()
-        guard probe.waitForExistence(timeout: 5), let value = probe.value as? String else { return -1 }
+        guard probe.appears(timeout: 5), let value = probe.value as? String else { return -1 }
         return Int(value.prefix { $0 != ":" }) ?? -1
     }
 
@@ -1146,21 +1146,21 @@ final class LiveUITests: XCTestCase {
         // Spelers: a player added with Toevoegen, her name changed with Bewaren, and removed after the question, each
         // checked in her row (review of PR #268). The planted twelve are as they were afterwards.
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         app.waitUntilOnScreen()
         save("\(pass)-1-spelers")
         let add = app.buttons["spelers.add"]
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.appears(timeout: 5))
         add.tap()
         let done = app.buttons["spelers.addSheet.done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5), "the add sheet opens")
+        XCTAssertTrue(done.appears(timeout: 5), "the add sheet opens")
         try assertWholeTitle("Spelers toevoegen", bar: sheetBar(holding: "spelers.addSheet.done"), "the add sheet")
         replaceText(app.textFields["spelers.name"], with: "Kato")
         replaceText(app.textFields["spelers.number"], with: "50")
         save("\(pass)-2-spelers-add")
         // Toevoegen above the number pad (the form's own button can sit under the keyboard on a short screen).
         let keyboardAdd = app.buttons["spelers.keyboardSubmit"]
-        if keyboardAdd.waitForExistence(timeout: 2), keyboardAdd.isHittable { keyboardAdd.tap() } else {
+        if keyboardAdd.appears(timeout: 2), keyboardAdd.isHittable { keyboardAdd.tap() } else {
             app.buttons["spelers.submit"].tap()
         }
         XCTAssertTrue(waitUntil { (self.app.textFields["spelers.name"].value as? String) == "Voornaam" },
@@ -1173,7 +1173,7 @@ final class LiveUITests: XCTestCase {
 
         tapReveal(app.buttons["spelers.edit.50"])
         let saveEdit = app.buttons["spelers.sheet.save"]
-        XCTAssertTrue(saveEdit.waitForExistence(timeout: 5), "the edit sheet opens")
+        XCTAssertTrue(saveEdit.appears(timeout: 5), "the edit sheet opens")
         try assertWholeTitle("Speler wijzigen", bar: sheetBar(holding: "spelers.sheet.save"),
                              heading: app.staticTexts["spelers.sheet.title"], expectHeading: accessible,
                              "the edit sheet")
@@ -1185,7 +1185,7 @@ final class LiveUITests: XCTestCase {
 
         tapReveal(app.buttons["spelers.remove.50"])
         let question = app.alerts["#50 Kaat verwijderen?"]
-        XCTAssertTrue(question.waitForExistence(timeout: 5), "Verwijder asks first")
+        XCTAssertTrue(question.appears(timeout: 5), "Verwijder asks first")
         save("\(pass)-3b-spelers-remove")
         question.buttons["Verwijder"].tap()
         XCTAssertTrue(waitUntil { !added.exists }, "the player is removed")
@@ -1226,7 +1226,7 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(waitUntil { swapped.exists && swapped.label.hasSuffix("geruild.") }, "the two rows swapped")
         save("\(pass)-6-setup-swapped")
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
 
         // The live screen.
         assertSettings(expected)
@@ -1236,10 +1236,10 @@ final class LiveUITests: XCTestCase {
         tapReveal(zone)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
             .firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(keep) in the In the zone menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(keep) in the In the zone menu")
         item.tap()
         let note = app.descendants(matching: .any)["live.zone.note"]
-        XCTAssertTrue(note.waitForExistence(timeout: 5), "In the zone chosen")
+        XCTAssertTrue(note.appears(timeout: 5), "In the zone chosen")
         // Op de bank: another player of the change stays on the bench, where the change has one.
         let bench = app.buttons["live.zone.bench"]
         reveal(bench)
@@ -1249,7 +1249,7 @@ final class LiveUITests: XCTestCase {
         // The menu's items: "#14 Hanne"; the screen's other buttons with a player's label carry a `live.` identifier.
         let others = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '#' AND label != %@ AND NOT (identifier BEGINSWITH 'live.')",
                                                       current))
-        if others.firstMatch.waitForExistence(timeout: 2) {
+        if others.firstMatch.appears(timeout: 2) {
             let other = others.firstMatch.label
             others.firstMatch.tap()
             XCTAssertTrue(waitUntil { note.label.contains("\(other) blijft op de bank") }, "Op de bank: \(note.label)")
@@ -1275,7 +1275,7 @@ final class LiveUITests: XCTestCase {
         let menu = app.buttons["live.menu.\(number)"]
         tapReveal(menu)
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.waitForExistence(timeout: 5), "the row's menu opens")
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5), "the row's menu opens")
         save("\(pass)-10-live-menu")
         uit.tap()
         XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
@@ -1283,7 +1283,7 @@ final class LiveUITests: XCTestCase {
         save("\(pass)-11-live-table-uit")
         tapReveal(menu)
         let terug = app.buttons["live.terug.\(number)"]
-        XCTAssertTrue(terug.waitForExistence(timeout: 5))
+        XCTAssertTrue(terug.appearsAndStill(timeout: 5))
         terug.tap()
         XCTAssertTrue(waitUntil { self.messageLine().label.contains("terug vanaf het volgende blok") }, "Terug for \(starter)")
         tapReveal(app.buttons["live.undo"])
@@ -1291,19 +1291,19 @@ final class LiveUITests: XCTestCase {
         for block in 3...12 { tapWissel(expecting: "Blok \(block) van 12") }
         save("\(pass)-12-live-last-block")
         tapWissel(expecting: "Einde match")
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
         save("\(pass)-13-end")
         reveal(tableRow(numbers[11]))
         save("\(pass)-14-end-table")
         tapReveal(app.buttons["live.newMatch"])
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5), "Nieuwe match opens setup")
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5), "Nieuwe match opens setup")
     }
 
     /// The live screen sees exactly the settings the pass gave the simulator.
     @MainActor private func assertSettings(_ expected: Set<String>?, file: StaticString = #filePath, line: UInt = #line) {
         guard let expected else { return }
         let probe = app.descendants(matching: .any).matching(identifier: "debug.accessibility").firstMatch
-        XCTAssertTrue(probe.waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertTrue(probe.appears(timeout: 5), file: file, line: line)
         let wanted = ["contrast", "transparency", "motion"]
             .map { "\($0)=\(expected.contains($0) ? "on" : "off")" }.joined(separator: " ")
         XCTAssertTrue(waitFor(probe, value: wanted), "the settings: \(probe.value ?? "none"), not \(wanted)",
@@ -1327,7 +1327,7 @@ final class LiveUITests: XCTestCase {
             app.launchEnvironment["VERVANGING_CANVAS_SHOTS"] = "\(shots)/\(pass)"
         }
         app.launch()
-        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         // Decided before the canvas opens, by name, as in WideLayoutUITests (#263, #265): the Duo's outer screen does
         // not turn, and upright its side column takes part of the canvas, so the canvas does not stand in for the inner
         // screen there (a tap on Wissel missed in this pass's first run). The iPhone 17 Pro runs both.
@@ -1335,7 +1335,7 @@ final class LiveUITests: XCTestCase {
                       : "the Duo's outer screen cuts the upright debug canvas with its side column; runs on the iPhone 17 Pro")
         app.openTab("Match")
         let canvas = app.windows["debug.canvas.setup"]
-        XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the setup")
+        XCTAssertTrue(canvas.appears(timeout: 10), "the debug canvas shows the setup")
         if turned {
             XCUIDevice.shared.orientation = .landscapeLeft
             let phone = app.windows.matching(NSPredicate(format: "NOT (identifier BEGINSWITH %@)", "debug.canvas"))
@@ -1344,7 +1344,7 @@ final class LiveUITests: XCTestCase {
             XCTAssertTrue(waitUntil { canvas.exists && abs(canvas.frame.height - phone.frame.height) < 2 },
                           "the canvas fills the turned phone's height: \(canvas.frame) in \(phone.frame)")
         }
-        XCTAssertTrue(app.buttons["setup.row.\(numbers[0])"].waitForExistence(timeout: 5), "the plan is there")
+        XCTAssertTrue(app.buttons["setup.row.\(numbers[0])"].appears(timeout: 5), "the plan is there")
         let size = ProcessInfo.processInfo.environment["VERVANGING_A11Y_SIZE"] ?? "UICTContentSizeCategoryAccessibilityL"
         if size.hasPrefix("UICTContentSizeCategoryAccessibility") { assertBlockNumbersApart(pass) }
         save("\(pass)-1-setup")
@@ -1360,13 +1360,13 @@ final class LiveUITests: XCTestCase {
         tapMiddle(start)
 
         let live = app.windows["debug.canvas"]
-        XCTAssertTrue(live.waitForExistence(timeout: 10), "Start opens the live screen in its canvas")
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(live.appears(timeout: 10), "Start opens the live screen in its canvas")
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         assertSettings(expected)
         save("\(pass)-3-live")
         let wissel = app.buttons["live.wissel"]
         tapMiddle(wissel)
-        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].appears(timeout: 5))
         lastWissel = Date()
         save("\(pass)-4-live-wissel")
         let starter = try XCTUnwrap(elements("live.court.").first?.label)
@@ -1375,7 +1375,7 @@ final class LiveUITests: XCTestCase {
         bringIntoCanvas(menu, live)
         tapMiddle(menu)
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.waitForExistence(timeout: 5), "the row's menu opens")
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5), "the row's menu opens")
         save("\(pass)-5-live-menu")
         tapMiddle(uit)
         XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
@@ -1386,23 +1386,23 @@ final class LiveUITests: XCTestCase {
         let candidate = try XCTUnwrap(elements("live.off.").first?.label)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", candidate, "live.zone.keep"))
             .firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(candidate) in the In the zone menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(candidate) in the In the zone menu")
         tapMiddle(item)
-        XCTAssertTrue(app.descendants(matching: .any)["live.zone.note"].waitForExistence(timeout: 5), "In the zone chosen")
+        XCTAssertTrue(app.descendants(matching: .any)["live.zone.note"].appears(timeout: 5), "In the zone chosen")
         save("\(pass)-7-live-zone")
         for block in 3...12 {
             Thread.sleep(forTimeInterval: max(0, 0.7 - Date().timeIntervalSince(lastWissel)))
             tapMiddle(wissel)
             lastWissel = Date()
-            XCTAssertTrue(app.staticTexts["Blok \(block) van 12"].waitForExistence(timeout: 5), "Blok \(block) van 12")
+            XCTAssertTrue(app.staticTexts["Blok \(block) van 12"].appears(timeout: 5), "Blok \(block) van 12")
         }
         save("\(pass)-8-live-last-block")
         Thread.sleep(forTimeInterval: 0.7)
         tapMiddle(wissel)
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5), "the end of the match")
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5), "the end of the match")
         save("\(pass)-9-end")
         let newMatch = app.buttons["live.newMatch"]
-        XCTAssertTrue(newMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(newMatch.appears(timeout: 5))
         tapMiddle(newMatch)
         XCTAssertTrue(waitUntil(timeout: 10) { !live.exists }, "Nieuwe match closes the live screen")
     }
@@ -1411,7 +1411,7 @@ final class LiveUITests: XCTestCase {
     /// Accessibility L on the inner screen upright their frames met, and "10", "11" and "12" read as "101112").
     @MainActor private func assertBlockNumbersApart(_ context: String, file: StaticString = #filePath, line: UInt = #line) {
         let blocks = (1...12).map { app.staticTexts["setup.block.\($0)"] }
-        guard blocks.allSatisfy({ $0.waitForExistence(timeout: 5) }) else {
+        guard blocks.allSatisfy({ $0.appears(timeout: 5) }) else {
             return XCTFail("\(context): the twelve block numbers", file: file, line: line)
         }
         for (a, b) in zip(blocks, blocks.dropFirst()) {
@@ -1435,12 +1435,18 @@ final class LiveUITests: XCTestCase {
                                              file: StaticString = #filePath, line: UInt = #line) throws {
         let letters = { (text: String) in text.lowercased().filter(\.isLetter) }
         let isCut = { (text: String) in text.contains("…") || text.contains("...") }
-        XCTAssertTrue(bar.waitForExistence(timeout: 5), "\(context): the bar", file: file, line: line)
-        let inBar = try readText(bar)
+        XCTAssertTrue(bar.appears(timeout: 5), "\(context): the bar", file: file, line: line)
+        // A sheet that is still sliding in, or whose title has not faded in, reads as no text at all.
+        bar.waitUntilStill()
+        var inBar = try readText(bar)
+        for _ in 0..<10 where letters(inBar).isEmpty {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            inBar = try readText(bar)
+        }
         XCTAssertFalse(isCut(inBar), "\(context): the bar shows a cut text: \(inBar)", file: file, line: line)
         if expectHeading {
             let heading = try XCTUnwrap(heading, file: file, line: line)
-            XCTAssertTrue(heading.waitForExistence(timeout: 5), "\(context): the heading", file: file, line: line)
+            XCTAssertTrue(heading.appears(timeout: 5), "\(context): the heading", file: file, line: line)
             let read = try readText(heading)
             XCTAssertFalse(isCut(read), "\(context): the heading is cut: \(read)", file: file, line: line)
             XCTAssertEqual(letters(read), letters(title), "\(context): the heading reads \"\(read)\"", file: file,
@@ -1453,7 +1459,7 @@ final class LiveUITests: XCTestCase {
 
     /// Replaces a text field's text: taps it and deletes what it holds before typing (a placeholder is not text).
     @MainActor private func replaceText(_ field: XCUIElement, with text: String) {
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "\(field) is there")
+        XCTAssertTrue(field.appears(timeout: 5), "\(field) is there")
         field.tap()
         if let current = field.value as? String, !current.isEmpty, current != field.placeholderValue {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
@@ -1463,14 +1469,14 @@ final class LiveUITests: XCTestCase {
 
     /// A tap on the middle of the element's frame, where it is drawn.
     @MainActor private func tapMiddle(_ element: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(element) is there")
+        XCTAssertTrue(element.appears(timeout: 5), "\(element) is there")
         element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     /// Drags the canvas's page in slow, held steps until the element lies inside the canvas, between its navigation bar
     /// and its Wissel bar (at Accessibility L the wide layout scrolls). At most eight drags.
     @MainActor private func bringIntoCanvas(_ element: XCUIElement, _ canvas: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(element) is there")
+        XCTAssertTrue(element.appears(timeout: 5), "\(element) is there")
         let bar = app.descendants(matching: .any)["live.actions"]
         for _ in 0..<8 {
             let area = canvas.frame
@@ -1502,14 +1508,14 @@ final class LiveUITests: XCTestCase {
     /// Opens setup, picks the basisvijf and taps Start: the live screen opens at block 1.
     @MainActor private func startMatch(basisvijf: [String]) throws {
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         app.openTab("Match")
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
         for number in basisvijf { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
-        XCTAssertTrue(wisselButton().waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
+        XCTAssertTrue(wisselButton().appears(timeout: 5))
     }
 
     /// The back button: in the navigation bar on the iPhone 17 Pro; on the iPhone Duo's outer screen the system shows it
@@ -1519,7 +1525,7 @@ final class LiveUITests: XCTestCase {
         let inColumn = app.buttons["BackButton"].firstMatch
         XCTAssertTrue(waitUntil { inBar.exists || inColumn.exists }, "the back button to setup")
         (inBar.exists ? inBar : inColumn).tap()
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
     }
 
     @MainActor private func wisselButton() -> XCUIElement { app.buttons["live.wissel"] }
@@ -1556,20 +1562,20 @@ final class LiveUITests: XCTestCase {
         let wait = 0.7 - Date().timeIntervalSince(lastWissel)
         if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         let button = wisselButton()
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.appears(timeout: 5))
         button.tap()
         lastWissel = Date()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), title)
+        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), title)
     }
 
     @MainActor private func subTime() -> String? {
         let text = app.staticTexts["live.subTime"]
-        return text.waitForExistence(timeout: 5) ? text.label : nil
+        return text.appears(timeout: 5) ? text.label : nil
     }
 
     @MainActor private func message() -> String? {
         let text = messageLine()
-        return text.waitForExistence(timeout: 5) ? text.label : nil
+        return text.appears(timeout: 5) ? text.label : nil
     }
 
     /// The line under the last action: plain text, or a button while the slot cuts it (#244).
@@ -1588,7 +1594,7 @@ final class LiveUITests: XCTestCase {
 
     @MainActor private func message(matching predicate: NSPredicate) -> String? {
         let text = messageLine()
-        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: text)], timeout: 5)
+        _ = text.waitUntil(predicate)
         return text.exists ? text.label : nil
     }
 
@@ -1606,7 +1612,7 @@ final class LiveUITests: XCTestCase {
 
     /// A cell's or row's value is "3:20" or "3:20, op het veld".
     @MainActor private func minutes(_ element: XCUIElement) -> String? {
-        guard element.waitForExistence(timeout: 5), let value = element.value as? String else { return nil }
+        guard element.appears(timeout: 5), let value = element.value as? String else { return nil }
         return value.split(separator: ",").first.map(String.init)
     }
 
@@ -1616,7 +1622,7 @@ final class LiveUITests: XCTestCase {
     }
 
     @MainActor private func labels(_ prefix: String) -> [String] {
-        XCTAssertTrue(app.staticTexts["live.subTime"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["live.subTime"].appears(timeout: 5))
         return elements(prefix).map { $0.label }
     }
 
@@ -1657,14 +1663,18 @@ final class LiveUITests: XCTestCase {
     /// space between the bars (#223, #232). Fails with the element's frame and the clear space when it still cannot be
     /// reached.
     @MainActor private func reveal(_ element: XCUIElement) {
-        if !element.waitForExistence(timeout: 2) {
+        if !element.appears(timeout: 2) {
             // Down first, then back up.
             for _ in 0..<12 where !element.exists { app.swipeUp(velocity: .slow) }
             for _ in 0..<16 where !element.exists { app.swipeDown(velocity: .slow) }
         }
         settle(element)
-        if element.exists, !isReachable(element) { nudgeIntoTheClear(element) }
-        XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
+        var reachable = element.exists && isReachable(element)
+        if !reachable, element.exists {
+            nudgeIntoTheClear(element)
+            reachable = isReachable(element)
+        }
+        XCTAssertTrue(reachable, "could not scroll to \(element): \(placeDescription(element))")
     }
 
     /// Where the element is, against the clear space, for a failure message.
@@ -1829,8 +1839,7 @@ final class LiveUITests: XCTestCase {
     }
 
     @MainActor private func waitFor(_ element: XCUIElement, value: String) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: 5) == .completed
+        element.waitUntil(NSPredicate(format: "value == %@", value))
     }
 
     /// Keeps a screenshot with the test result, and writes it to `TEST_RUNNER_VERVANGING_SHOTS` when that is set.
@@ -1847,8 +1856,6 @@ final class LiveUITests: XCTestCase {
     }
 
     @MainActor private func waitFor(_ element: XCUIElement, enabled: Bool) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == %@", NSNumber(value: enabled)),
-                                                    object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: 5) == .completed
+        element.waitUntil(NSPredicate(format: "enabled == %@", NSNumber(value: enabled)))
     }
 }

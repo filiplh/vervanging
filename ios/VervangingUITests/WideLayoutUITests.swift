@@ -68,7 +68,7 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertGreaterThan(grid.frame.width, 0.7 * window().frame.width, "the grid takes the whole width")
 
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         tapWissel(expecting: "Blok 2 van 12")
         save("live-phone")
         XCTAssertTrue(isPhoneLive(), "the minutes table sits below the court")
@@ -86,7 +86,7 @@ final class WideLayoutUITests: XCTestCase {
         launchOnSetup()
         for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         for block in 2...4 { tapWissel(expecting: "Blok \(block) van 12") }
         XCTAssertTrue(isPhoneLive())
         let before = matchState()
@@ -106,17 +106,17 @@ final class WideLayoutUITests: XCTestCase {
 
         // The setup in the wide layout: the plan grid beside the attendance list.
         let back = app.navigationBars.buttons["Match"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(back.appears(timeout: 5))
         back.tap()
-        XCTAssertTrue(app.buttons["setup.backToMatch"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["setup.backToMatch"].appears(timeout: 5))
         let grid = app.descendants(matching: .any)["setup.grid"]
         let present = app.buttons["setup.present.4"]
-        XCTAssertTrue(grid.waitForExistence(timeout: 5), "the plan grid is in view without scrolling")
-        XCTAssertTrue(present.waitForExistence(timeout: 5))
+        XCTAssertTrue(grid.appears(timeout: 5), "the plan grid is in view without scrolling")
+        XCTAssertTrue(present.appears(timeout: 5))
         XCTAssertGreaterThanOrEqual(grid.frame.minX, present.frame.maxX - 1, "the grid sits beside the attendance list")
         save("setup-wide-landscape")
         app.buttons["setup.backToMatch"].tap()
-        XCTAssertTrue(app.staticTexts["Blok 5 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 5 van 12"].appears(timeout: 5))
 
         // Back to a phone-sized window: the phone layout, the same match.
         XCUIDevice.shared.orientation = .portrait
@@ -133,7 +133,7 @@ final class WideLayoutUITests: XCTestCase {
         try XCTSkipIf(isWideScreen(), "the Duo's inner screen takes the wide layout")
         for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         try turnToLandscape()
         XCTAssertTrue(waitUntil { self.isPhoneLive() }, "a landscape phone keeps the minutes above the court")
     }
@@ -150,7 +150,7 @@ final class WideLayoutUITests: XCTestCase {
         launchOnSetup()
         for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         tapWissel(expecting: "Blok 2 van 12")
         try turnToLandscape()
         XCTAssertTrue(waitUntil { self.isWideLive() }, "the minutes table sits beside the court")
@@ -234,11 +234,11 @@ final class WideLayoutUITests: XCTestCase {
         // status bar on the side); the upright canvas on an upright phone. See `DebugCanvas`.
         tapReveal(app.buttons["setup.start"])
         let canvas = app.windows["debug.canvas"]
-        XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the live screen")
+        XCTAssertTrue(canvas.appears(timeout: 10), "the debug canvas shows the live screen")
         let width = Double(canvasSpec.prefix { $0 != "x" })!
         if canvasSpec.hasPrefix(Self.turnedCanvas.prefix(7)) { try turnForTheCanvas(canvas) }
         let scale = canvas.frame.width / width
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         tapWissel(expecting: "Blok 2 van 12")
         XCTAssertTrue(waitUntil { self.isWideLive() }, "the inner screen takes the wide layout")
 
@@ -250,9 +250,9 @@ final class WideLayoutUITests: XCTestCase {
         let keep = try XCTUnwrap(elements("live.off.").first?.label)
         pick(keep, in: "live.zone.keep")
         let note = app.descendants(matching: .any)["live.zone.note"]
-        XCTAssertTrue(note.waitForExistence(timeout: 5), "In the zone chosen")
+        XCTAssertTrue(note.appears(timeout: 5), "In the zone chosen")
         let extra = app.switches["live.zone.extra"]
-        XCTAssertTrue(extra.waitForExistence(timeout: 5))
+        XCTAssertTrue(extra.appears(timeout: 5))
         extra.switches.firstMatch.tap()
         XCTAssertTrue(waitUntil { note.label.contains("extra blok") }, "Extra minuten on: \(note.label)")
         assertWholeMatchInView(canvas, scale: scale, also: ["live.zone.bench", "live.zone.extra", "live.zone.note"],
@@ -266,13 +266,13 @@ final class WideLayoutUITests: XCTestCase {
         let number = String(starter.dropFirst().prefix { $0 != " " })
         // Uit and Terug sit in each row's menu since #175: the ⋯ button, then the item.
         let menu = app.buttons["live.menu.\(number)"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.appears(timeout: 5))
         menu.tap()
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.waitForExistence(timeout: 5))
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5))
         uit.tap()
         XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "Terug for \(starter)")
-        XCTAssertTrue(app.staticTexts["live.replaced.\(number)"].waitForExistence(timeout: 5), "who came on for \(starter)")
+        XCTAssertTrue(app.staticTexts["live.replaced.\(number)"].appears(timeout: 5), "who came on for \(starter)")
         assertWholeMatchInView(canvas, scale: scale, also: ["live.menu.\(number)", "live.replaced.\(number)"],
                                "\(name), a player uit")
         assertFullSizeTargets(scale: scale, name)
@@ -281,7 +281,7 @@ final class WideLayoutUITests: XCTestCase {
         // The targets take their own taps: Terug answers.
         menu.tap()
         let terug = app.buttons["live.terug.\(number)"]
-        XCTAssertTrue(terug.waitForExistence(timeout: 5), "Terug in the menu of \(starter)")
+        XCTAssertTrue(terug.appearsAndStill(timeout: 5), "Terug in the menu of \(starter)")
         terug.tap()
         XCTAssertTrue(waitUntil { self.app.staticTexts["live.message"].label.contains("terug vanaf het volgende blok") },
                       "Terug was tapped")
@@ -292,7 +292,7 @@ final class WideLayoutUITests: XCTestCase {
     @MainActor private func assertWholeMatchInView(_ canvas: XCUIElement, scale: CGFloat, also ids: [String],
                                                    _ context: String) {
         let bar = app.descendants(matching: .any)["live.actions"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.appears(timeout: 5))
         let bounds = canvas.frame.insetBy(dx: -0.5, dy: -0.5)
         var all = matchElements()
         for id in ids {
@@ -442,10 +442,10 @@ final class WideLayoutUITests: XCTestCase {
     /// Picks an option in one of the zone's menus.
     @MainActor private func pick(_ option: String, in id: String) {
         let menu = app.buttons[id]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.appears(timeout: 5))
         menu.tap()
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", option, id)).firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(option) in the menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(option) in the menu")
         item.tap()
     }
 
@@ -461,8 +461,8 @@ final class WideLayoutUITests: XCTestCase {
         try XCTSkipIf(isWideScreen(), "the Duo's inner screen takes the wide layout")
         let start = app.buttons["setup.start"]
         let bar = app.descendants(matching: .any)["setup.actions"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.appears(timeout: 5))
+        XCTAssertTrue(bar.appears(timeout: 5))
         XCTAssertTrue(start.isHittable, "Start is in view without scrolling")
         XCTAssertFalse(start.isEnabled, "no basisvijf yet")
         let tabBar = app.tabBars.firstMatch
@@ -477,7 +477,7 @@ final class WideLayoutUITests: XCTestCase {
         // Down to the end of the list: the whole plan sits above the bar.
         for _ in 0..<12 { app.swipeUp(velocity: .fast) }
         let grid = app.descendants(matching: .any)["setup.grid"]
-        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        XCTAssertTrue(grid.appears(timeout: 5))
         XCTAssertTrue(waitUntil { grid.frame.maxY <= bar.frame.minY }, "the last plan row scrolls fully above the bar")
         XCTAssertEqual(planRows().count, 15)
         let lastRow = try XCTUnwrap(planRows().max { $0.frame.maxY < $1.frame.maxY })
@@ -494,7 +494,7 @@ final class WideLayoutUITests: XCTestCase {
         try assertOneLineOfText(attendanceRows(), within: clearSetupArea(), "Aanwezig on the phone")
         save("setup-phone-start-bar-top")
         start.tap()
-        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5), "Start opens the live screen")
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5), "Start opens the live screen")
     }
 
     /// ⚠ The same on the wide layout (a turned iPhone 17 Pro with the threshold lowered, as the Duo's inner screen):
@@ -510,8 +510,8 @@ final class WideLayoutUITests: XCTestCase {
         let setupList = app.collectionViews.firstMatch
         let start = app.buttons["setup.start"]
         let bar = app.descendants(matching: .any)["setup.actions"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.appears(timeout: 5))
+        XCTAssertTrue(bar.appears(timeout: 5))
         XCTAssertTrue(start.isHittable, "Start is in view without scrolling")
         XCTAssertFalse(start.isEnabled, "no basisvijf yet")
         XCTAssertGreaterThanOrEqual(bar.frame.minX, setupList.frame.maxX - 1, "the bar sits under the plan column")
@@ -528,14 +528,14 @@ final class WideLayoutUITests: XCTestCase {
 
         for _ in 0..<12 { planList.swipeUp(velocity: .fast) }
         let grid = app.descendants(matching: .any)["setup.grid"]
-        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        XCTAssertTrue(grid.appears(timeout: 5))
         XCTAssertTrue(waitUntil { grid.frame.maxY <= bar.frame.minY }, "the last plan row scrolls fully above the bar")
         let lastRow = try XCTUnwrap(planRows().max { $0.frame.maxY < $1.frame.maxY })
         XCTAssertLessThanOrEqual(lastRow.frame.maxY, bar.frame.minY, "\(lastRow.label) sits above the bar")
         XCTAssertTrue(start.isHittable, "Start is in view at the end of the plan")
         save("setup-wide-start-bar-end")
         start.tap()
-        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5), "Start opens the live screen")
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5), "Start opens the live screen")
     }
 
     /// Turning to the wide layout and back leaves no animation unfinished (#253): after each turn the next action goes
@@ -563,7 +563,7 @@ final class WideLayoutUITests: XCTestCase {
     /// Times one harmless action (a press on the navigation bar, which XCTest only sends once the app is idle): with an
     /// animation that never ends it takes XCTest's whole 60 s idle limit, otherwise a second or two.
     @MainActor private func assertNextActionIsNotHeldUp(on bar: XCUIElement, _ context: String) {
-        XCTAssertTrue(bar.waitForExistence(timeout: 5), "\(context): the navigation bar")
+        XCTAssertTrue(bar.appears(timeout: 5), "\(context): the navigation bar")
         let started = Date()
         bar.press(forDuration: 0.05)
         let took = Date().timeIntervalSince(started)
@@ -573,7 +573,7 @@ final class WideLayoutUITests: XCTestCase {
     /// Drags the list in small steps until the element sits wholly between the navigation bar and `limit`. `isHittable`
     /// does not see the Start bar or the tab bar floating over a row, so a tap there would land on the bar instead.
     @MainActor private func bringIntoClearView(_ element: XCUIElement, in list: XCUIElement, above limit: CGFloat) {
-        XCTAssertTrue(element.waitForExistence(timeout: 5), "\(element) exists")
+        XCTAssertTrue(element.appears(timeout: 5), "\(element) exists")
         let top = app.navigationBars["Match"].frame.maxY
         var misses = 0
         for _ in 0..<30 {
@@ -652,9 +652,9 @@ final class WideLayoutUITests: XCTestCase {
 
         reveal(field, in: list)
         field.tap()
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "the keyboard is up")
+        XCTAssertTrue(keyboard.appears(timeout: 5), "the keyboard is up")
         field.typeText("Ajax")
-        XCTAssertTrue(done.waitForExistence(timeout: 5), "Klaar sits above the keyboard")
+        XCTAssertTrue(done.appears(timeout: 5), "Klaar sits above the keyboard")
         // The Start bar steps aside while typing, so it never sits on Klaar's toolbar (#150).
         let start = app.buttons["setup.start"]
         XCTAssertTrue(waitUntil { !start.exists }, "the Start bar leaves while typing")
@@ -668,7 +668,7 @@ final class WideLayoutUITests: XCTestCase {
 
         reveal(field, in: list)
         field.tap()
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "the keyboard is up again")
+        XCTAssertTrue(keyboard.appears(timeout: 5), "the keyboard is up again")
         // ⚠ On the iPhone Duo simulator's outer screen no keys come up, only the bar with Klaar: the keyboard is laid out
         // below the screen (245 pt tall at y 722 on a 678 pt screen, #265, seen on 9 Dec 2026; whether the outer screen
         // does this or the simulator types from the Mac's keyboard is not known), so a drag has no keyboard to pull
@@ -695,7 +695,7 @@ final class WideLayoutUITests: XCTestCase {
         launchOnSetup()
         for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         try turnToLandscape()
         XCTAssertTrue(waitUntil { self.isWideLive() }, "a window taller than the threshold takes the wide layout")
         for _ in 0..<3 {
@@ -727,11 +727,11 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(grid.frame.minX - basis.frame.maxX, 44, "a clear gap between the two cards")
         let plan = app.staticTexts["Plan"].firstMatch
         let attendance = app.staticTexts["Aanwezig en basisvijf"].firstMatch
-        XCTAssertTrue(plan.waitForExistence(timeout: 5))
-        XCTAssertTrue(attendance.waitForExistence(timeout: 5))
+        XCTAssertTrue(plan.appears(timeout: 5))
+        XCTAssertTrue(attendance.appears(timeout: 5))
         XCTAssertLessThan(abs(plan.frame.minY - attendance.frame.minY), 12, "the plan starts level with the left column")
         let bar = app.navigationBars["Match"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.appears(timeout: 5))
         XCTAssertLessThan(plan.frame.minY - bar.frame.maxY, 60, "no empty band between the title and the plan")
     }
 
@@ -781,23 +781,23 @@ final class WideLayoutUITests: XCTestCase {
         launchOnSetup()
         if canvasSpec == Self.uprightCanvas { try skipWhereTheScreenCutsTheUprightCanvas() }
         let canvas = app.windows["debug.canvas.setup"]
-        XCTAssertTrue(canvas.waitForExistence(timeout: 10), "the debug canvas shows the setup")
+        XCTAssertTrue(canvas.appears(timeout: 10), "the debug canvas shows the setup")
         let width = Double(canvasSpec.prefix { $0 != "x" })!
         if canvasSpec == Self.turnedCanvas { try turnForTheCanvas(canvas) }
         let scale = canvas.frame.width / width
         let roster = long ? longNumbers : Array((numbers + extraNumbers).prefix(players))
         for number in roster.sorted(by: { Int($0)! < Int($1)! }).prefix(5) {
             let basis = app.buttons["setup.basis.\(number)"]
-            XCTAssertTrue(basis.waitForExistence(timeout: 5), "B for #\(number)")
+            XCTAssertTrue(basis.appears(timeout: 5), "B for #\(number)")
             XCTAssertTrue(waitUntil { basis.isHittable }, "B for #\(number) is in view")
             basis.tap()
         }
         let grid = app.descendants(matching: .any)["setup.grid"]
-        XCTAssertTrue(grid.waitForExistence(timeout: 5), "the plan is there with a basisvijf")
+        XCTAssertTrue(grid.appears(timeout: 5), "the plan is there with a basisvijf")
         XCTAssertTrue(waitUntil { self.planRows().count == players }, "a row for each of the \(players) players")
         let bar = app.descendants(matching: .any)["setup.actions"]
         let start = app.buttons["setup.start"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.appears(timeout: 5))
         // Start in view: `isHittable` says no for the bar's buttons in the scaled canvas window, so its frame is read
         // here, and at the end a tap on that spot must start the match (PR #235 review).
         XCTAssertTrue(waitUntil { start.isEnabled }, "Start is on with a basisvijf")
@@ -851,9 +851,9 @@ final class WideLayoutUITests: XCTestCase {
         // here. The match starts: the setup's canvas closes and the live screen's opens on block 1.
         start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let live = app.windows["debug.canvas"]
-        XCTAssertTrue(live.waitForExistence(timeout: 10), "\(name): Start opens the live screen in its canvas")
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5), "\(name): the match starts at block 1")
-        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5), "\(name): with Wissel")
+        XCTAssertTrue(live.appears(timeout: 10), "\(name): Start opens the live screen in its canvas")
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5), "\(name): the match starts at block 1")
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5), "\(name): with Wissel")
         XCTAssertTrue(waitUntil { !canvas.exists }, "\(name): the setup's canvas closes")
     }
 
@@ -868,26 +868,26 @@ final class WideLayoutUITests: XCTestCase {
         launchOnSetup()
         try XCTSkipUnless(isWideScreen(), "needs the iPhone Duo's inner screen; the simulator shows only the outer one")
         let basis = app.buttons["setup.basis.4"]
-        XCTAssertTrue(basis.waitForExistence(timeout: 5))
+        XCTAssertTrue(basis.appears(timeout: 5))
         for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
         let tabBar = app.tabBars.firstMatch
         let bottom = tabBar.exists ? tabBar.frame.minY : window().frame.maxY
         for number in numbers {
             let row = app.buttons["setup.row.\(number)"]
-            XCTAssertTrue(row.waitForExistence(timeout: 5), "row #\(number)")
+            XCTAssertTrue(row.appears(timeout: 5), "row #\(number)")
             XCTAssertTrue(row.isHittable, "row #\(number) is in view")
             XCTAssertLessThanOrEqual(row.frame.maxY, bottom, "row #\(number) sits above the tab bar")
         }
         XCTAssertTrue(app.buttons["setup.start"].isHittable, "Start is in view")
         save("setup-wide-inner")
         app.buttons["setup.start"].tap()
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         tapWissel(expecting: "Blok 2 van 12")
         XCTAssertTrue(waitUntil { self.isWideLive() }, "the minutes table sits beside the court")
         save("live-wide-inner")
         // ⚠ #143: the whole match in view at once, without scrolling, and nothing under the Wissel bar.
         let bar = app.descendants(matching: .any)["live.actions"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.appears(timeout: 5))
         XCTAssertTrue(app.staticTexts["Blok 2 van 12"].isHittable, "the block is in view")
         for element in matchElements() {
             XCTAssertTrue(element.isHittable, "\(element.identifier) is in view")
@@ -907,10 +907,10 @@ final class WideLayoutUITests: XCTestCase {
 
     @MainActor private func matchState() -> MatchState {
         let subTime = app.staticTexts["live.subTime"]
-        XCTAssertTrue(subTime.waitForExistence(timeout: 5))
+        XCTAssertTrue(subTime.appears(timeout: 5))
         let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Blok ' AND label CONTAINS ' van '"))
             .firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.appears(timeout: 5))
         return MatchState(title: title.label, subTime: subTime.label,
                           court: elements("live.court.").map { $0.label }.sorted(),
                           // From the table, whose rows always exist; the minutes at a glance are a lazy grid,
@@ -933,7 +933,7 @@ final class WideLayoutUITests: XCTestCase {
 
     @MainActor private func courtAndTable() -> (CGRect, CGRect)? {
         let table = app.descendants(matching: .any)["live.minutes.\(numbers[0])"]
-        guard table.waitForExistence(timeout: 5), let court = elements("live.court.").first else { return nil }
+        guard table.appears(timeout: 5), let court = elements("live.court.").first else { return nil }
         return (court.frame, table.frame)
     }
 
@@ -954,7 +954,7 @@ final class WideLayoutUITests: XCTestCase {
     /// Always after an action, so the line under it is there: plain text, or a button while it is cut (#244).
     @MainActor private func matchElements() -> [XCUIElement] {
         let message = app.descendants(matching: .any)["live.message"]
-        XCTAssertTrue(message.waitForExistence(timeout: 5), "the line under the last action is there")
+        XCTAssertTrue(message.appears(timeout: 5), "the line under the last action is there")
         return wisselAndCourt() + [message] + minutesElements()
     }
 
@@ -970,7 +970,7 @@ final class WideLayoutUITests: XCTestCase {
     /// Whether the app runs on a screen big enough for the wide layout without the lowered threshold: the Duo's inner
     /// screen, 669 × 951 pt.
     @MainActor private func isWideScreen() -> Bool {
-        XCTAssertTrue(window().waitForExistence(timeout: 5))
+        XCTAssertTrue(window().appears(timeout: 5))
         let frame = window().frame
         return min(frame.width, frame.height) >= 600
     }
@@ -1046,10 +1046,10 @@ final class WideLayoutUITests: XCTestCase {
 
     @MainActor private func launchOnSetup() {
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         app.openTab("Match")
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
     }
 
     /// Taps Wissel more than 600 ms after the last tap, so it is never taken as a double tap, and waits for the block.
@@ -1057,10 +1057,10 @@ final class WideLayoutUITests: XCTestCase {
         let wait = 0.7 - Date().timeIntervalSince(lastWissel)
         if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         let button = app.buttons["live.wissel"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.appears(timeout: 5))
         button.tap()
         lastWissel = Date()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), title)
+        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), title)
     }
 
     @MainActor private func overviewCell(_ number: String) -> XCUIElement {
@@ -1102,24 +1102,32 @@ final class WideLayoutUITests: XCTestCase {
     /// space between the bars (#223, #232). Fails with the element's frame and the clear space when it still cannot be
     /// reached.
     @MainActor private func reveal(_ element: XCUIElement) {
-        if !element.waitForExistence(timeout: 2) {
+        if !element.appears(timeout: 2) {
             // Down first, then back up.
             for _ in 0..<12 where !element.exists { app.swipeUp(velocity: .slow) }
             for _ in 0..<16 where !element.exists { app.swipeDown(velocity: .slow) }
         }
         settle(element)
-        if element.exists, !isReachable(element) { nudgeIntoTheClear(element) }
-        XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
+        var reachable = element.exists && isReachable(element)
+        if !reachable, element.exists {
+            nudgeIntoTheClear(element)
+            reachable = isReachable(element)
+        }
+        XCTAssertTrue(reachable, "could not scroll to \(element): \(placeDescription(element))")
     }
 
     /// Scrolls one list (the wide setup has two) until the element can be tapped where it is, the same way.
     @MainActor private func reveal(_ element: XCUIElement, in list: XCUIElement) {
-        if !element.waitForExistence(timeout: 2) {
+        if !element.appears(timeout: 2) {
             for _ in 0..<12 where !element.exists { list.swipeUp(velocity: .slow) }
         }
         settle(element)
-        if element.exists, !isReachable(element) { nudgeIntoTheClear(element, in: list) }
-        XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
+        var reachable = element.exists && isReachable(element)
+        if !reachable, element.exists {
+            nudgeIntoTheClear(element, in: list)
+            reachable = isReachable(element)
+        }
+        XCTAssertTrue(reachable, "could not scroll to \(element): \(placeDescription(element))")
     }
 
     /// Where the element is, against the clear space, for a failure message.

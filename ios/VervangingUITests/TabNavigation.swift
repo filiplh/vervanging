@@ -24,7 +24,7 @@ extension XCUIApplication {
     @MainActor var isDuoOuterScreen: Bool {
         guard ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else { return false }
         let main = windows.matching(NSPredicate(format: "identifier != %@", "debug.canvas")).firstMatch
-        guard main.waitForExistence(timeout: 5) else { return false }
+        guard main.appears(timeout: 5) else { return false }
         let size = main.frame.size
         return min(size.width, size.height) < 600
     }
@@ -79,7 +79,7 @@ extension XCUIApplication {
             let waited = Date().timeIntervalSince(start)
             if waited > 1 { print("openTab: waited \(String(format: "%.1f", waited)) s for the \(title) tab (try \(attempt))") }
             tabButton(title).tap()
-            if screen.waitForExistence(timeout: 5) {
+            if screen.appears(timeout: 5) {
                 if attempt > 1 { print("openTab: the \(title) screen opened on the second tap") }
                 return
             }
@@ -88,5 +88,69 @@ extension XCUIApplication {
         let tab = tabButton(title)
         XCTFail("The \(title) navigation bar did not appear after two taps on the \(title) tab: exists \(tab.exists), "
                 + "frame \(tab.frame), isHittable \(tab.exists && tab.isHittable)", file: file, line: line)
+    }
+}
+
+/// Waits that answer at once when the thing is already there (#287).
+///
+/// `waitForExistence(timeout:)` and `XCTNSPredicateExpectation` do their first check a full second after they start,
+/// also when the element is already on screen: in the result bundles of the full run on main, every call took 1.0 to
+/// 1.1 s before its first check, about a third of the time of most UI tests (a plain `exists` takes about 50 ms). These
+/// check first, then poll every 0.1 s, so a wait that is already satisfied costs one query, and one that is not
+/// still waits the whole timeout and fails when the element or the value never comes.
+extension XCUIElement {
+    /// `waitForExistence(timeout:)`, with the first check at once and a poll every 0.1 s.
+    @MainActor func appears(timeout: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if exists { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < end
+        return exists
+    }
+
+    /// `appears(timeout:)`, then waits until the element holds still: for the item of a menu that is still opening, a
+    /// tap on it during the opening waits for an idle app that never comes (the full run hung for 54 minutes in the tap
+    /// on an In the zone item, #287, with the app itself idle).
+    @MainActor func appearsAndStill(timeout: TimeInterval) -> Bool {
+        guard appears(timeout: timeout) else { return false }
+        waitUntilStill(timeout: 2)
+        return true
+    }
+
+    /// Waits until the element exists and the predicate holds for it (a property such as its label, value or
+    /// `isEnabled`), checking at once and then every 0.1 s.
+    @MainActor func waitUntil(_ predicate: NSPredicate, timeout: TimeInterval = 5) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if exists, predicate.evaluate(with: self) { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < end
+        return exists && predicate.evaluate(with: self)
+    }
+
+    /// Waits until the element is gone, checking at once and then every 0.1 s.
+    @MainActor func waitUntilGone(timeout: TimeInterval = 5) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if !exists { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < end
+        return !exists
+    }
+
+    /// Waits until the element's frame holds still between two reads 0.2 s apart (a sheet or bar that is still sliding
+    /// in or out has no settled frame, and a tap, a swipe or a screenshot of it then goes wrong). Gives up after the
+    /// timeout, without failing: what the test does next says whether it was ready.
+    @MainActor func waitUntilStill(timeout: TimeInterval = 3) {
+        let end = Date().addingTimeInterval(timeout)
+        var last: CGRect?
+        repeat {
+            guard exists else { return }
+            let now = frame
+            if now == last { return }
+            last = now
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < end
     }
 }

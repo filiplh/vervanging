@@ -39,7 +39,7 @@ final class SetupUITests: XCTestCase {
     func testTwelvePlayersEqualMinutesGiveATwelveByTwelveGridWithFiveBlocksEach() throws {
         try plantRoster(12)
         openSetup()
-        XCTAssertTrue(counts().waitForExistence(timeout: 5))
+        XCTAssertTrue(counts().appears(timeout: 5))
         XCTAssertEqual(countsText(), "Aanwezig: 12 · Basisvijf: 0 van 5", "everyone is ticked before the first match")
         XCTAssertEqual(note(), "Kies precies 5 spelers voor de basisvijf om het plan te zien.")
 
@@ -51,7 +51,7 @@ final class SetupUITests: XCTestCase {
 
         reveal(app.descendants(matching: .any)["setup.grid"])
         for b in 1...12 {
-            XCTAssertTrue(app.staticTexts["setup.block.\(b)"].waitForExistence(timeout: 5), "block column \(b)")
+            XCTAssertTrue(app.staticTexts["setup.block.\(b)"].appears(timeout: 5), "block column \(b)")
         }
         XCTAssertFalse(app.staticTexts["setup.block.13"].exists)
         let rows = gridRows()
@@ -74,7 +74,7 @@ final class SetupUITests: XCTestCase {
         pickBasisvijf(["4", "7", "8", "10", "11"])
         tapReveal(app.buttons["Blokken van 5 minuten"])
         reveal(app.descendants(matching: .any)["setup.grid"])
-        XCTAssertTrue(app.staticTexts["setup.block.8"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["setup.block.8"].appears(timeout: 5))
         XCTAssertFalse(app.staticTexts["setup.block.9"].exists)
         for row in gridRows() {
             XCTAssertEqual(blocks(row).count, 4, row.label)
@@ -92,7 +92,7 @@ final class SetupUITests: XCTestCase {
         pickBasisvijf(["4", "7", "8", "10", "11"])
         tapReveal(app.buttons["Blokken van 5 minuten"])
         reveal(app.descendants(matching: .any)["setup.grid"])
-        XCTAssertTrue(app.staticTexts["setup.block.8"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["setup.block.8"].appears(timeout: 5))
 
         let bench = gridRows().dropFirst(5)
         var pair: (XCUIElement, XCUIElement)?
@@ -157,10 +157,10 @@ final class SetupUITests: XCTestCase {
         try plantRoster(4)
         openSetup()
         let tooFew = app.staticTexts["setup.tooFew"]
-        XCTAssertTrue(tooFew.waitForExistence(timeout: 5))
+        XCTAssertTrue(tooFew.appears(timeout: 5))
         XCTAssertEqual(tooFew.label, "Voeg eerst minstens 5 spelers toe bij Spelers.")
         app.buttons["setup.toSpelers"].tap()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
     }
 
     // MARK: - The last match's attendance and basisvijf (#56)
@@ -172,7 +172,7 @@ final class SetupUITests: XCTestCase {
         tapReveal(present("13"))   // Elise is absent
         pickBasisvijf(["4", "7", "11", "12", "14"])
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5), "Start opens the live screen (#102)")
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5), "Start opens the live screen (#102)")
 
         let stored = try storedSetup()
         XCTAssertEqual(stored["version"] as? Int, 1)
@@ -183,7 +183,7 @@ final class SetupUITests: XCTestCase {
         app.terminate()
         app.launch()
         openSetupFromTheRunningMatch()
-        XCTAssertTrue(counts().waitForExistence(timeout: 5))
+        XCTAssertTrue(counts().appears(timeout: 5))
         XCTAssertEqual(countsText(), "Aanwezig: 7 · Basisvijf: 5 van 5")
         XCTAssertFalse(present("13").isSelected, "Elise stays unticked")
         for number in ["4", "7", "8", "10", "11", "12", "14"] {
@@ -297,7 +297,7 @@ final class SetupUITests: XCTestCase {
         try plantRoster(6)
         openSetup()
         let header = app.descendants(matching: .any)["setup.tableHeader"]
-        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertTrue(header.appears(timeout: 5))
         XCTAssertEqual(header.label, "Nr, Naam, Aanwezig, Basis")
         XCTAssertLessThan(header.frame.maxY, present("4").frame.minY + 1, "the labels sit over the first row")
     }
@@ -353,7 +353,7 @@ final class SetupUITests: XCTestCase {
 
     @MainActor private func waitFor(_ element: XCUIElement, selected: Bool) -> Bool {
         let predicate = NSPredicate(format: "isSelected == %@", NSNumber(value: selected))
-        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: 5) == .completed
+        return element.waitUntil(predicate)
     }
 
     // MARK: - Large text (#200)
@@ -406,8 +406,7 @@ final class SetupUITests: XCTestCase {
             let button = basis(number)
             for _ in 0..<3 where !(button.exists && button.isSelected) {
                 tapReveal(button)
-                let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: button)
-                _ = XCTWaiter().wait(for: [selected], timeout: 2)
+                _ = button.waitUntil(NSPredicate(format: "isSelected == true"), timeout: 2)
             }
             XCTAssertTrue(button.isSelected, "#\(number) in the basisvijf")
         }
@@ -438,7 +437,7 @@ final class SetupUITests: XCTestCase {
     /// ⚠ The limit, an eighth of the screen, is the agent's choice.
     @MainActor private func checkStartBarHeight() {
         let bar = app.descendants(matching: .any)["setup.actions"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.appears(timeout: 5))
         let screen = app.windows.firstMatch.frame.height
         XCTAssertLessThan(bar.frame.height, screen / 8, "the Start bar is \(bar.frame.height) pt of \(screen) pt")
     }
@@ -511,15 +510,15 @@ final class SetupUITests: XCTestCase {
 
     @MainActor private func openSetup() {
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         openSetupTab()
     }
 
     /// The Match tab: in the tab bar on the iPhone 17 Pro, in the system's side rail on the iPhone Duo's outer screen.
     @MainActor private func openSetupTab() {
-        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         app.openTab("Match")
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
     }
 
     /// Back to setup from the live screen the app opens on while a match is running (`VervangingApp`). The live screen
@@ -529,7 +528,7 @@ final class SetupUITests: XCTestCase {
     /// column outside the navigation bar, as the button `BackButton` without a label (#265, seen in the simulator; as
     /// `goBackToSetup` in LiveUITests, #263). Either way leads to the same setup.
     @MainActor private func openSetupFromTheRunningMatch() {
-        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 10), "the app opens on the running match")
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 10), "the app opens on the running match")
         let tab = app.tabButton("Match")
         let back = app.buttons["BackButton"].firstMatch
         let deadline = Date().addingTimeInterval(10)
@@ -539,7 +538,7 @@ final class SetupUITests: XCTestCase {
         } else {
             XCTAssertTrue(back.exists, "the Match tab or the back button to setup")
             back.tap()
-            XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
         }
     }
 
@@ -559,7 +558,7 @@ final class SetupUITests: XCTestCase {
 
     @MainActor private func gridRows() -> [XCUIElement] {
         let query = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.row.'"))
-        XCTAssertTrue(query.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(query.firstMatch.appears(timeout: 5))
         return query.allElementsBoundByIndex
     }
 
@@ -573,8 +572,7 @@ final class SetupUITests: XCTestCase {
     /// changes the text a moment later, so reading it once can still give the previous message, or none yet (#237).
     @MainActor private func message(becoming expected: String) -> String? {
         let text = app.staticTexts["setup.message"]
-        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", expected), object: text)
-        _ = XCTWaiter().wait(for: [shown], timeout: 5)
+        _ = text.waitUntil(NSPredicate(format: "label == %@", expected))
         return text.exists ? text.label : nil
     }
 
@@ -619,7 +617,7 @@ final class SetupUITests: XCTestCase {
     /// from there a measured drag puts it in the clear, as a swipe can carry it past the space between the bars (#223).
     @MainActor private func reveal(_ element: XCUIElement) {
         for i in 0..<12 {
-            if i == 0 ? element.waitForExistence(timeout: 2) : element.exists,
+            if i == 0 ? element.appears(timeout: 2) : element.exists,
                isReachable(element) || nudgeIntoTheClear(element) { return }
             app.swipeUp(velocity: .slow)
         }
@@ -636,8 +634,7 @@ final class SetupUITests: XCTestCase {
     }
 
     @MainActor private func waitFor(_ element: XCUIElement, value: String) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: 5) == .completed
+        element.waitUntil(NSPredicate(format: "value == %@", value))
     }
 
     @MainActor private func storedSetup() throws -> [String: Any] {
