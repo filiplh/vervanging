@@ -109,6 +109,15 @@ extension XCUIElement {
         return exists
     }
 
+    /// `appears(timeout:)`, then waits until the element holds still: for the item of a menu that is still opening, a
+    /// tap on it during the opening waits for an idle app that never comes (the full run hung for 54 minutes in the tap
+    /// on an In the zone item, #287, with the app itself idle).
+    @MainActor func appearsAndStill(timeout: TimeInterval) -> Bool {
+        guard appears(timeout: timeout) else { return false }
+        waitUntilStill(timeout: 2)
+        return true
+    }
+
     /// Waits until the element exists and the predicate holds for it (a property such as its label, value or
     /// `isEnabled`), checking at once and then every 0.1 s.
     @MainActor func waitUntil(_ predicate: NSPredicate, timeout: TimeInterval = 5) -> Bool {

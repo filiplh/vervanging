@@ -213,7 +213,7 @@ final class LiveActionsUITests: XCTestCase {
         // The menu really holds Terug again, with its VoiceOver label; it is not tapped.
         tapReveal(app.buttons["live.menu.\(number(player))"])
         let terug = app.buttons["live.terug.\(number(player))"]
-        XCTAssertTrue(terug.appears(timeout: 5), "Terug is back in the menu of \(player)")
+        XCTAssertTrue(terug.appearsAndStill(timeout: 5), "Terug is back in the menu of \(player)")
         XCTAssertEqual(terug.label, "Terug: \(player)")
     }
 
@@ -282,7 +282,7 @@ final class LiveActionsUITests: XCTestCase {
         let menu = app.buttons[id]
         tapReveal(menu)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", option, id)).firstMatch
-        XCTAssertTrue(item.appears(timeout: 5), "\(option) in the menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(option) in the menu")
         item.tap()
     }
 
@@ -618,7 +618,7 @@ final class LiveActionsUITests: XCTestCase {
     @MainActor private func choose(_ action: String, _ number: String) {
         tapReveal(app.buttons["live.menu.\(number)"])
         let item = app.buttons["live.\(action).\(number)"]
-        XCTAssertTrue(item.appears(timeout: 5), "\(action) in the menu of #\(number)")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(action) in the menu of #\(number)")
         item.tap()
     }
 

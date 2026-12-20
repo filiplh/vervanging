@@ -269,7 +269,7 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(menu.appears(timeout: 5))
         menu.tap()
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.appears(timeout: 5))
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5))
         uit.tap()
         XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "Terug for \(starter)")
         XCTAssertTrue(app.staticTexts["live.replaced.\(number)"].appears(timeout: 5), "who came on for \(starter)")
@@ -281,7 +281,7 @@ final class WideLayoutUITests: XCTestCase {
         // The targets take their own taps: Terug answers.
         menu.tap()
         let terug = app.buttons["live.terug.\(number)"]
-        XCTAssertTrue(terug.appears(timeout: 5), "Terug in the menu of \(starter)")
+        XCTAssertTrue(terug.appearsAndStill(timeout: 5), "Terug in the menu of \(starter)")
         terug.tap()
         XCTAssertTrue(waitUntil { self.app.staticTexts["live.message"].label.contains("terug vanaf het volgende blok") },
                       "Terug was tapped")
@@ -445,7 +445,7 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(menu.appears(timeout: 5))
         menu.tap()
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", option, id)).firstMatch
-        XCTAssertTrue(item.appears(timeout: 5), "\(option) in the menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(option) in the menu")
         item.tap()
     }
 

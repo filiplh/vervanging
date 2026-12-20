@@ -662,7 +662,7 @@ final class LiveUITests: XCTestCase {
         let menu = app.buttons["live.menu.\(number)"]
         tapReveal(menu)
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.appears(timeout: 5), "the row's menu opens")
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5), "the row's menu opens")
         uit.tap()
         XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
         let title = app.staticTexts["Blok 2 van 12"]
@@ -720,7 +720,7 @@ final class LiveUITests: XCTestCase {
         tapReveal(menu)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
             .firstMatch
-        XCTAssertTrue(item.appears(timeout: 5), "\(keep) in the menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(keep) in the menu")
         item.tap()
         XCTAssertTrue(app.descendants(matching: .any)["live.zone.note"].appears(timeout: 5), "In the zone chosen")
         tapWissel(expecting: "Blok 2 van 12")
@@ -1056,7 +1056,7 @@ final class LiveUITests: XCTestCase {
         count = announcementCount()
         tapReveal(app.buttons["live.menu.\(number)"])
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.appears(timeout: 5))
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5))
         uit.tap()
         XCTAssertTrue(waitUntil { self.app.buttons["live.menu.\(number)"].label.hasPrefix("Terug:") }, "\(starter) uit")
         let uitLine = try XCTUnwrap(message())
@@ -1236,7 +1236,7 @@ final class LiveUITests: XCTestCase {
         tapReveal(zone)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
             .firstMatch
-        XCTAssertTrue(item.appears(timeout: 5), "\(keep) in the In the zone menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(keep) in the In the zone menu")
         item.tap()
         let note = app.descendants(matching: .any)["live.zone.note"]
         XCTAssertTrue(note.appears(timeout: 5), "In the zone chosen")
@@ -1275,7 +1275,7 @@ final class LiveUITests: XCTestCase {
         let menu = app.buttons["live.menu.\(number)"]
         tapReveal(menu)
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.appears(timeout: 5), "the row's menu opens")
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5), "the row's menu opens")
         save("\(pass)-10-live-menu")
         uit.tap()
         XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
@@ -1283,7 +1283,7 @@ final class LiveUITests: XCTestCase {
         save("\(pass)-11-live-table-uit")
         tapReveal(menu)
         let terug = app.buttons["live.terug.\(number)"]
-        XCTAssertTrue(terug.appears(timeout: 5))
+        XCTAssertTrue(terug.appearsAndStill(timeout: 5))
         terug.tap()
         XCTAssertTrue(waitUntil { self.messageLine().label.contains("terug vanaf het volgende blok") }, "Terug for \(starter)")
         tapReveal(app.buttons["live.undo"])
@@ -1375,7 +1375,7 @@ final class LiveUITests: XCTestCase {
         bringIntoCanvas(menu, live)
         tapMiddle(menu)
         let uit = app.buttons["live.uit.\(number)"]
-        XCTAssertTrue(uit.appears(timeout: 5), "the row's menu opens")
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5), "the row's menu opens")
         save("\(pass)-5-live-menu")
         tapMiddle(uit)
         XCTAssertTrue(waitUntil { menu.label.hasPrefix("Terug:") }, "\(starter) uit")
@@ -1386,7 +1386,7 @@ final class LiveUITests: XCTestCase {
         let candidate = try XCTUnwrap(elements("live.off.").first?.label)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", candidate, "live.zone.keep"))
             .firstMatch
-        XCTAssertTrue(item.appears(timeout: 5), "\(candidate) in the In the zone menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(candidate) in the In the zone menu")
         tapMiddle(item)
         XCTAssertTrue(app.descendants(matching: .any)["live.zone.note"].appears(timeout: 5), "In the zone chosen")
         save("\(pass)-7-live-zone")
