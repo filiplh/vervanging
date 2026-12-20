@@ -26,6 +26,6 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testLaunchShowsTheFirstScreen() {
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
     }
 }

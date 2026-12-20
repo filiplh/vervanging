@@ -40,7 +40,7 @@ final class EndUITests: XCTestCase {
         try startMatch()
         for next in 2...12 { tapWissel(expecting: "Blok \(next) van 12") }
         tapWissel(expecting: "Einde match")
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
 
         // 12 players, 12 blocks of 3:20 with five on court: every player 5 blocks, 16:40.
         for number in numbers {
@@ -56,9 +56,9 @@ final class EndUITests: XCTestCase {
 
         // Nieuwe match: setup counts the saved match.
         let newMatch = app.buttons["live.newMatch"]
-        XCTAssertTrue(newMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(newMatch.appears(timeout: 5))
         newMatch.tap()
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
         let note = app.staticTexts["setup.historyNote"]
         reveal(note)
         XCTAssertTrue(waitFor(note, labelContaining: "1 match bewaard."))
@@ -75,7 +75,7 @@ final class EndUITests: XCTestCase {
         // A relaunch on the end screen counts nothing twice.
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         app.waitUntilOnScreen()
         XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
@@ -92,7 +92,7 @@ final class EndUITests: XCTestCase {
         let undo = app.buttons["live.undo"]
         XCTAssertTrue(waitFor(undo, enabled: true))
         undo.tap()
-        XCTAssertTrue(app.staticTexts["Blok 12 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 12 van 12"].appears(timeout: 5))
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 0)
         tapWissel(expecting: "Einde match")
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "ending again counts it once")
@@ -105,15 +105,15 @@ final class EndUITests: XCTestCase {
         try plantRoster(12)
         try startMatch()
         for next in 2...12 { tapWissel(expecting: "Blok \(next) van 12") }
-        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5))
         XCTAssertEqual(app.buttons["live.wissel"].label, "Einde match")
         Thread.sleep(forTimeInterval: max(0, 0.7 - Date().timeIntervalSince(lastWissel)))
         app.buttons["live.wissel"].doubleTap()
         let endedAt = Date()
 
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
         let newMatch = app.buttons["live.newMatch"]
-        XCTAssertTrue(newMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(newMatch.appears(timeout: 5))
         XCTAssertTrue(waitFor(app.buttons["live.undo"], enabled: true), "Ongedaan maken is still in reach")
         XCTAssertTrue(app.navigationBars["Einde match"].exists, "still on the end screen")
         XCTAssertFalse(app.navigationBars["Match"].exists, "setup did not open")
@@ -122,7 +122,7 @@ final class EndUITests: XCTestCase {
         // After the interval Nieuwe match opens setup as before.
         Thread.sleep(forTimeInterval: max(0, 0.7 - Date().timeIntervalSince(endedAt)))
         newMatch.tap()
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
     }
 
     // MARK: - Wis geschiedenis
@@ -132,7 +132,7 @@ final class EndUITests: XCTestCase {
         try plantRoster(12)
         try plantHistory(["1": 1000, "2": 4000, "3": 600])
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         app.waitUntilOnScreen()
         XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
         XCTAssertEqual(element("spelers.total.4").label, "speeltijd 16:40 min")
@@ -144,7 +144,7 @@ final class EndUITests: XCTestCase {
         reveal(clear)
         clear.tap()
         let alert = app.alerts["De geschiedenis van alle vorige matchen wissen?"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), "asks first")
+        XCTAssertTrue(alert.appears(timeout: 5), "asks first")
         alert.buttons["Annuleren"].tap()
         XCTAssertTrue(waitForGone(alert))
         reveal(element("spelers.total.4"))
@@ -154,7 +154,7 @@ final class EndUITests: XCTestCase {
         // Wis geschiedenis empties it.
         reveal(clear)
         clear.tap()
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.appears(timeout: 5))
         alert.buttons["Wis geschiedenis"].tap()
         XCTAssertTrue(waitForGone(alert))
         XCTAssertTrue(waitFor(element("spelers.historyMessage"), label: "Geschiedenis gewist."))
@@ -233,24 +233,24 @@ final class EndUITests: XCTestCase {
     /// Opens setup, picks the basisvijf and taps Start: the live screen opens at block 1.
     @MainActor private func startMatch() throws {
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         openSetupTab()
         for number in basisvijf { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5))
     }
 
     @MainActor private func openSetupTab() {
-        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         app.openTab("Match")
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
     }
 
     @MainActor private func openSpelers() {
-        XCTAssertTrue(app.tabButton("Spelers").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.tabButton("Spelers").appears(timeout: 10))
         app.openTab("Spelers")
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
     }
 
     /// Taps Wissel (or Einde match) more than 600 ms after the last tap, and waits for the next block's title.
@@ -258,10 +258,10 @@ final class EndUITests: XCTestCase {
         let wait = 0.7 - Date().timeIntervalSince(lastWissel)
         if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         let button = app.buttons["live.wissel"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.appears(timeout: 5))
         button.tap()
         lastWissel = Date()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), title)
+        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), title)
     }
 
     /// Whether the element can be tapped where it is: on screen, clear of the Start bar on setup (#150: a tap there
@@ -286,14 +286,18 @@ final class EndUITests: XCTestCase {
     /// space between the bars (#223, #232). Fails with the element's frame and the clear space when it still cannot be
     /// reached.
     @MainActor private func reveal(_ element: XCUIElement) {
-        if !element.waitForExistence(timeout: 2) {
+        if !element.appears(timeout: 2) {
             // Down first, then back up.
             for _ in 0..<12 where !element.exists { app.swipeUp(velocity: .slow) }
             for _ in 0..<16 where !element.exists { app.swipeDown(velocity: .slow) }
         }
         settle(element)
-        if element.exists, !isReachable(element) { nudgeIntoTheClear(element) }
-        XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
+        var reachable = element.exists && isReachable(element)
+        if !reachable, element.exists {
+            nudgeIntoTheClear(element)
+            reachable = isReachable(element)
+        }
+        XCTAssertTrue(reachable, "could not scroll to \(element): \(placeDescription(element))")
     }
 
     /// Where the element is, against the clear space, for a failure message.
@@ -458,7 +462,7 @@ final class EndUITests: XCTestCase {
     }
 
     @MainActor private func wait(_ element: XCUIElement, _ predicate: NSPredicate) -> Bool {
-        XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: 5) == .completed
+        element.waitUntil(predicate)
     }
 
     @MainActor private func waitFor(_ element: XCUIElement, label: String) -> Bool {
@@ -474,6 +478,6 @@ final class EndUITests: XCTestCase {
     }
 
     @MainActor private func waitForGone(_ element: XCUIElement) -> Bool {
-        wait(element, NSPredicate(format: "exists == false"))
+        element.waitUntilGone()
     }
 }

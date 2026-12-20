@@ -113,7 +113,7 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertTrue(labels("live.court.").contains(replacement))
         XCTAssertFalse(labels("live.court.").contains(player))
         let note = app.staticTexts["live.replaced.\(number(player))"]
-        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.appears(timeout: 5))
         XCTAssertEqual(note.label, "\(replacement) kwam erin voor \(player) (uit). Het blok telt voor \(player).")
         XCTAssertEqual(rowValue(number(player)), "0:00, uit")
         XCTAssertTrue(waitFor(overviewCell(number(player)), value: "0:00, uit"))
@@ -213,7 +213,7 @@ final class LiveActionsUITests: XCTestCase {
         // The menu really holds Terug again, with its VoiceOver label; it is not tapped.
         tapReveal(app.buttons["live.menu.\(number(player))"])
         let terug = app.buttons["live.terug.\(number(player))"]
-        XCTAssertTrue(terug.waitForExistence(timeout: 5), "Terug is back in the menu of \(player)")
+        XCTAssertTrue(terug.appearsAndStill(timeout: 5), "Terug is back in the menu of \(player)")
         XCTAssertEqual(terug.label, "Terug: \(player)")
     }
 
@@ -233,7 +233,7 @@ final class LiveActionsUITests: XCTestCase {
         scrollToTheBottom()
         XCTAssertFalse(isVisible(line), "scrolled away from the line")
         app.buttons["live.undo"].tap()
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
         XCTAssertTrue(waitForVisible(line), "after Ongedaan maken")
 
@@ -260,14 +260,14 @@ final class LiveActionsUITests: XCTestCase {
     /// Opens setup, picks the basisvijf and taps Start: the live screen opens at block 1.
     @MainActor private func startMatch() throws {
         app.launch()
-        XCTAssertTrue(app.navigationBars["Spelers"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.tabButton("Match").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         app.openTab("Match")
-        XCTAssertTrue(app.navigationBars["Match"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
         for number in basisvijf { tapReveal(app.buttons["setup.basis.\(number)"]) }
         tapReveal(app.buttons["setup.start"])
-        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["live.wissel"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5))
     }
 
     /// "#10 Noor" → "10".
@@ -282,13 +282,13 @@ final class LiveActionsUITests: XCTestCase {
         let menu = app.buttons[id]
         tapReveal(menu)
         let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", option, id)).firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(option) in the menu")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(option) in the menu")
         item.tap()
     }
 
     @MainActor private func chooseZone(_ player: String) {
         pick(player, in: "live.zone.keep")
-        XCTAssertTrue(zoneControl("live.zone.note").waitForExistence(timeout: 5), "In the zone chosen")
+        XCTAssertTrue(zoneControl("live.zone.note").appears(timeout: 5), "In the zone chosen")
     }
 
     @MainActor private func chooseBench(_ player: String) {
@@ -305,7 +305,7 @@ final class LiveActionsUITests: XCTestCase {
 
     @MainActor private func zoneNote() -> String? {
         let note = zoneControl("live.zone.note")
-        return note.waitForExistence(timeout: 5) ? note.label : nil
+        return note.appears(timeout: 5) ? note.label : nil
     }
 
     /// The player the note says stays on the bench.
@@ -320,30 +320,30 @@ final class LiveActionsUITests: XCTestCase {
         let wait = 0.7 - Date().timeIntervalSince(lastWissel)
         if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         let button = app.buttons["live.wissel"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.appears(timeout: 5))
         button.tap()
         lastWissel = Date()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), title)
+        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), title)
     }
 
     /// Wissel from `block` up to and including Einde match.
     @MainActor private func playToTheEnd(from block: Int) {
         if block < 12 { for next in (block + 1)...12 { tapWissel(expecting: "Blok \(next) van 12") } }
         tapWissel(expecting: "Einde match")
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
     }
 
     @MainActor private func undo(expecting title: String) {
         let button = app.buttons["live.undo"]
         XCTAssertTrue(waitFor(button, enabled: true))
         button.tap()
-        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), title)
+        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), title)
         XCTAssertEqual(message(becoming: "Ongedaan gemaakt."), "Ongedaan gemaakt.")
     }
 
     @MainActor private func message() -> String? {
         let text = app.staticTexts["live.message"]
-        return text.waitForExistence(timeout: 5) ? text.label : nil
+        return text.appears(timeout: 5) ? text.label : nil
     }
 
     /// The line under the change once it reads `expected`, or what it reads after 5 s (nil when there is none). A tap
@@ -359,7 +359,7 @@ final class LiveActionsUITests: XCTestCase {
 
     @MainActor private func message(matching predicate: NSPredicate) -> String? {
         let text = app.staticTexts["live.message"]
-        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: text)], timeout: 5)
+        _ = text.waitUntil(predicate)
         return text.exists ? text.label : nil
     }
 
@@ -378,18 +378,18 @@ final class LiveActionsUITests: XCTestCase {
     /// A row's whole value: "3:20", "3:20, op het veld" or "3:20, uit".
     @MainActor private func rowValue(_ number: String) -> String? {
         let row = tableRow(number)
-        guard row.waitForExistence(timeout: 5) else { return nil }
+        guard row.appears(timeout: 5) else { return nil }
         return row.value as? String
     }
 
     /// A cell's or row's minutes: "3:20" from "3:20, op het veld".
     @MainActor private func minutes(_ element: XCUIElement) -> String? {
-        guard element.waitForExistence(timeout: 5), let value = element.value as? String else { return nil }
+        guard element.appears(timeout: 5), let value = element.value as? String else { return nil }
         return value.split(separator: ",").first.map(String.init)
     }
 
     @MainActor private func labels(_ prefix: String) -> [String] {
-        XCTAssertTrue(app.staticTexts["live.subTime"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["live.subTime"].appears(timeout: 5))
         return app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
             .allElementsBoundByIndex.map { $0.label }
     }
@@ -443,14 +443,18 @@ final class LiveActionsUITests: XCTestCase {
     /// space between the bars (#223, #232). Fails with the element's frame and the clear space when it still cannot be
     /// reached.
     @MainActor private func reveal(_ element: XCUIElement) {
-        if !element.waitForExistence(timeout: 2) {
+        if !element.appears(timeout: 2) {
             // Down first, then back up.
             for _ in 0..<12 where !element.exists { app.swipeUp(velocity: .slow) }
             for _ in 0..<16 where !element.exists { app.swipeDown(velocity: .slow) }
         }
         settle(element)
-        if element.exists, !isReachable(element) { nudgeIntoTheClear(element) }
-        XCTAssertTrue(isReachable(element), "could not scroll to \(element): \(placeDescription(element))")
+        var reachable = element.exists && isReachable(element)
+        if !reachable, element.exists {
+            nudgeIntoTheClear(element)
+            reachable = isReachable(element)
+        }
+        XCTAssertTrue(reachable, "could not scroll to \(element): \(placeDescription(element))")
     }
 
     /// Where the element is, against the clear space, for a failure message.
@@ -614,7 +618,7 @@ final class LiveActionsUITests: XCTestCase {
     @MainActor private func choose(_ action: String, _ number: String) {
         tapReveal(app.buttons["live.menu.\(number)"])
         let item = app.buttons["live.\(action).\(number)"]
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(action) in the menu of #\(number)")
+        XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(action) in the menu of #\(number)")
         item.tap()
     }
 
@@ -624,19 +628,14 @@ final class LiveActionsUITests: XCTestCase {
     }
 
     @MainActor private func waitFor(_ element: XCUIElement, value: String) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: 5) == .completed
+        element.waitUntil(NSPredicate(format: "value == %@", value))
     }
 
     @MainActor private func waitFor(_ element: XCUIElement, labelContaining text: String) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", text),
-                                                    object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: 5) == .completed
+        element.waitUntil(NSPredicate(format: "label CONTAINS %@", text))
     }
 
     @MainActor private func waitFor(_ element: XCUIElement, enabled: Bool) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == %@", NSNumber(value: enabled)),
-                                                    object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: 5) == .completed
+        element.waitUntil(NSPredicate(format: "enabled == %@", NSNumber(value: enabled)))
     }
 }
