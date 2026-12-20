@@ -239,14 +239,15 @@ private let a3Cases: [(String, Int, [Int])] = ["equal", "five"].flatMap { schedu
         #expect(Planner.completeFill(prefix: prefix, players: players, available: available, targets: targets,
                                      blocks: 8, maxSit: 8, maxStint: 8).outcome == .impossible)
         var random = SeededRandom(seed: 5)
-        var threw = false
+        var refusal: PlanError?
         do {
             _ = try Planner.searchGrid(prefix: prefix, players: players, available: available, targets: targets,
                                        blocks: 8, blockSeconds: 300, random: &random)
         } catch {
-            threw = true
+            refusal = error
         }
-        #expect(threw, "no level finds a plan")
+        // The JS twin writes the limit as a literal and Swift builds it from maxSubs: the text must not drift (#294).
+        #expect(refusal?.message == "no plan found within the substitution limit of 3", "no level finds a plan")
         var expected = SeededRandom(seed: 5)
         for _ in 0..<(3 * 15) { _ = expected.next() }
         #expect(random.next() == expected.next(), "only the three quick levels with the 15:00 sit limit drew")
