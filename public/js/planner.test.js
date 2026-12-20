@@ -208,7 +208,11 @@ test('searchGrid skips the last quick level when the complete search without a s
   let draws = 0;
   const inner = seededRandom(5);
   const random = () => { draws += 1; return inner(); };
-  assert.throws(() => searchGrid({ ...input, blockSeconds: 300, random }), PlanError);
+  assert.throws(
+    () => searchGrid({ ...input, blockSeconds: 300, random }),
+    (error) => error instanceof PlanError && error.message === 'no plan found within the substitution limit of 3',
+    'the refusal says exactly this, as the Swift twin does (#294)',
+  );
   assert.equal(draws, 3 * 15, 'only the three quick levels with the 15:00 sit limit drew');
 });
 
