@@ -14,6 +14,14 @@ Closes #<the issue for this update>
 <summary.md as written by factory-update run: Core version, Core files, New factory.yaml keys, Human gates,
 Proposed, not written, Installer notes and the factory-install check output>
 
+## Before you merge: agent-token mode
+<When the update brings the broker's `gate-status` (the gate sets the commit status `factory/gate`; merge-gate.md
+step 6, item 4) and the repo is in agent-token mode on (`factory-github mode` answers `on` from the root checkout):
+"Before merging this update, give the agents' token the Commit statuses permission at Read and write, and install the
+broker of the new version on the machine (the factory's agent token guide, \"Before an update that sets the gate's
+status\"). Both are your steps. Without them, every gate after this merge posts its record and then stops with exit 1."
+Otherwise: "Nothing: agent-token mode is off here." or "Nothing: the old core already sets the gate's status.">
+
 ## Local edits
 <One line per edited core file and what the person decided: kept (with a link to the proposal or the upstream
 draft), discarded (and where its content moved in the overlay, if it moved). "None." when there were none.>

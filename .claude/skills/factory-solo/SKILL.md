@@ -289,7 +289,7 @@ hand").
 
 ### Close out
 
-1. Check the issue closed (a `Refs` PR leaves it open: say what is left). Remove its `status:*` labels.
+1. Check the issue closed. Remove its `status:*` labels.
 2. runtime: `unwatch-pr`. Remove your own worktree (`git worktree remove <scratch dir>/solo-<N>`); never one you did
    not make. Bring the home up to date: `git pull --ff-only` in the root checkout only when it is clean and on the
    default branch; a home worktree moves to `origin/<default>` (runtime: `check-home`). No `factory gc`: the

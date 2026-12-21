@@ -196,14 +196,14 @@ need it: skip it and follow this file as written.
   a finding, and neither is its package manager adding them to its own download cache (`~/.npm`, `~/.cache/pip` and
   the like) on the way. The rule builders follow is in the `factory-implement` skill, step 1.3.
 - **Structured input in a guard.** A check that guards safety, a gate or a release (a pin check, an allow-list, an
-  argument or path filter, a structural check on source code) and reads structured input (YAML, JSON, TOML, source
-  code, shell arguments, paths, URLs) must do one of two things: read it with a real parser (the standard library,
-  or the language's own tooling), or accept only a strict, documented subset and refuse everything else. A regex or
-  a substring test over such input is a finding, because the input has more valid spellings than the pattern knows:
-  some slip through, some valid ones are refused. Look at what the check does with an input it did not expect: a
-  subset check refuses it, it does not let it through. The tests list the valid spellings and the refused ones as
-  inputs and expected results. Severity: **P2**; **P1** when the check guards credentials, a release or a human gate
-  (a miss there lets something through that nobody reviewed). Two cases, as tests:
+  argument or path filter, a structural check on source code) and reads structured input (YAML, JSON, TOML,
+  Markdown, source code, shell arguments, paths, URLs) must do one of two things: read it with a real parser (the
+  standard library, or the language's own tooling), or accept only a strict, documented subset and refuse everything
+  else. A regex or a substring test over such input is a finding, because the input has more valid spellings than
+  the pattern knows: some slip through, some valid ones are refused. Look at what the check does with an input it
+  did not expect: a subset check refuses it, it does not let it through. The tests list the valid spellings and the
+  refused ones as inputs and expected results. Severity: **P2**; **P1** when the check guards credentials, a release
+  or a human gate (a miss there lets something through that nobody reviewed). Two cases, as tests:
 
   | Check | Input | Expected | Regex or substring version |
   | --- | --- | --- | --- |
@@ -213,6 +213,7 @@ need it: skip it and follow this file as written.
   | same | `docs/a..b.md` | accepted | refused by a `..` substring test |
 
   A regex that only finds candidates for a parser or a person to confirm is fine; one that decides is not.
+  The rule builders follow is in the `factory-implement` skill, step 4 (Build), under "Tests as you go".
 - **A guard is judged against its stated purpose.** A guard, lint or source-scanning check (the kind in the rule
   above included) exists to stop a named mistake. A miss is a **P1** or **P2** only when you can write the concrete,
   plausible mistake it lets through: a refactor, or a new line that someone on the project could realistically write.

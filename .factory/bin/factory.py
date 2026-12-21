@@ -4040,12 +4040,38 @@ def cmd_verify(args):
 #     post, the pull request and origin's default tip are read again and every rule is judged again from fresh reads;
 #     anything that moved, or a judgement that differs (another head, base or evidence, or a rule that no longer
 #     passes), refuses. The record is the comment's first line; nothing after it, and nothing printed, reads as a
-#     marker.
-# Exit codes: 0 pass (and the record posted, with --record); 2 a rule fails; 1 a rule cannot be judged (a failed read)
-# or the post failed; 3 refused (paused, the pull request is not open, something moved or changed before the post); 64
-# bad usage.
+#     marker. Then the record is read back (its address from the post's answer, on this pull request of this
+#     repository; the latest trusted gate record, with exactly the fields written) and the commit status
+#     GATE_STATUS_CONTEXT is set on <H>, linking it (GateRun.status_flow). The release checker is the one judge of its
+#     history: its own check_problems, cut to that context (GateStatusReads), must find nothing before the first write,
+#     after the pending (set two seconds past the record's time, since GitHub's times are whole seconds) and after the
+#     success, each read back from GitHub first; mode on sets them through the broker's gate-status, and the checker
+#     judges the history it left. A failed read-back, write or judgement exits 1 and says the record is there and the
+#     status does not back it, and what to do (factory gate <P> --status, or a new head when the history can no longer
+#     back any record of this head).
+#   - --status: the status alone, for the latest trusted gate record when it passes for <H> on <B> as read now and no
+#     gate marker stands after it (exit 2 otherwise), set and judged as above (exit 2 when the history cannot back the
+#     record before any write); rules 1-5 are not judged again. Safe to run again.
+# Exit codes: 0 pass (and the record posted and the status set, with --record; the status set, with --status); 2 a rule
+# fails (with --status: no gate record that holds); 1 a rule cannot be judged (a failed read), the post failed, or the
+# record is posted but its status is not; 3 refused (paused, the pull request is not open, something moved or changed
+# before the post); 64 bad usage.
 
 GATE_RECORD = "<!-- factory:gate head=%s base=%s result=pass checks=%s evidence=%s -->"
+# The commit status a branch rule on the default branch can require (merge-gate.md step 6; factory-init proposes the
+# rule). Set on <H> only after the gate record for <H> is posted and read back: `pending`, then `success`, both linking
+# the record comment. The release checker accepts a status context first set after the gate record only when its
+# history starts with pending (factory-release-check, check_problems), so success alone would leave the merge unproved.
+# Mode off posts both with plain gh; mode on, the broker's gate-status, which checks the comment and the head itself.
+GATE_STATUS_CONTEXT = "factory/gate"
+GATE_STATUS_DESCRIPTION = "Merge gate record written for this head"     # the broker's own, word for word
+GATE_STATUS_LEAD = 2     # seconds past the record's time before the first write: GitHub's times are whole seconds,
+#                          and the checker reads a status of the record's own second as in force at the record
+GATE_STATUS_WAIT = 10    # the most seconds to wait for that, and for GitHub to list each status set
+GATE_STATUS_NEW_HEAD = ("that history stays on this head for good, so no gate record of this head can prove: push a new "
+                        "commit or update the branch, and gate the new head")
+GATE_COMMENT_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})/pull/"
+                              r"([1-9][0-9]{0,9})#issuecomment-([1-9][0-9]{0,19})")
 GATE_PR_FIELDS = ("number,state,isDraft,headRefOid,headRefName,baseRefName,body,closingIssuesReferences,labels,"
                   "createdAt")
 # Rule 5: an issue that holds the gap of an unticked criterion (gate_gap_issue): it counts when it was created after
@@ -4312,6 +4338,25 @@ class GateGitHub(GitHub):
     def forget(self):
         """Drop what this run remembered (repository permissions), so a second judgement reads everything again."""
         self._writers = {}
+
+    def post_gate_status(self, head, state, url):
+        """Mode off: one GATE_STATUS_CONTEXT status on `head`, with plain gh, linking `url` (the gate record comment);
+        GitHub's id for it."""
+        what = "setting the commit status %s to %s on %s" % (GATE_STATUS_CONTEXT, state, head[:12])
+        data = self._json(self._gh("api", "--method", "POST", "repos/%s/statuses/%s" % (self.repo, head),
+                                   "-f", "state=" + state, "-f", "context=" + GATE_STATUS_CONTEXT,
+                                   "-f", "target_url=" + url, "-f", "description=" + GATE_STATUS_DESCRIPTION), [], what)
+        sid = data.get("id") if isinstance(data, dict) else None
+        if not _int(sid):
+            raise GitHubError("%s: GitHub's answer has no status id" % what)
+        return sid
+
+    def broker_gate_status(self, n, head, url):
+        """Mode on: the broker's gate-status, which reads the pull request's head and the comment itself, refuses
+        unless the comment is the gate record for `head` by an author with write access, and sets pending, then
+        success, judging the history after each (github-access.md)."""
+        self._run([], ["gate-status", str(n), "--head", head, "--target", url],
+                  "setting the commit status %s on %s" % (GATE_STATUS_CONTEXT, head[:12]))
 
     def _attempt(self, off, on, what):
         """(exit code, stdout, stderr) of one step whose exit code means more than failed or not."""
@@ -4639,8 +4684,9 @@ class GateGitHub(GitHub):
 
 
 def gate_args(args, usage):
-    """(n, record, overrides): the pull request, --record, and the pull requests each --override-running names."""
-    n, record, overrides, i = None, False, [], 0
+    """(n, record, overrides, status): the pull request, --record, the pull requests each --override-running names,
+    and --status (alone with the number)."""
+    n, record, overrides, status, i = None, False, [], False, 0
     while i < len(args):
         a = args[i]
         if a in ("-h", "--help"):
@@ -4648,6 +4694,8 @@ def gate_args(args, usage):
             raise Stop("", 0)
         if a == "--record" and not record:
             record = True
+        elif a == "--status" and not status:
+            status = True
         elif a == "--override-running" and i + 1 < len(args) and re.fullmatch(r"#?[1-9][0-9]{0,9}", args[i + 1]) \
                 and int(args[i + 1].lstrip("#")) not in overrides:
             overrides.append(int(args[i + 1].lstrip("#")))
@@ -4662,7 +4710,9 @@ def gate_args(args, usage):
     if n in overrides:
         raise Stop("--override-running names another pull request whose factory verify runs, not #%d itself; usage: %s"
                    % (n, usage), 64)
-    return n, record, overrides
+    if status and (record or overrides):
+        raise Stop("--status takes the pull request number alone; usage: %s" % usage, 64)
+    return n, record, overrides, status
 
 
 def gate_running(project, n, record, overrides):
@@ -4749,9 +4799,43 @@ def gate_manifests(root, commit, text, folder):
                     f.write(b.stdout)
 
 
+def gate_packs(root, commit, text, folder):
+    """Makes in `folder` the folder .factory/packs/<pack>/ of each pack the factory.yaml in `text` lists, when that
+    commit's tree holds it as a real folder, so factory-doctor's "the listed pack is installed" check (pack_shipped,
+    which looks only for the folder) judges the commit and not the temporary folder. Read from git's objects, never
+    from a working tree. Each part of the path is looked up in that commit's tree: a part that is a link there, a
+    missing part, or a part that is not a folder makes nothing (the doctor then says the pack is not installed). The
+    folder made is empty: the doctor's checks of factory.yaml read nothing inside it. A factory.yaml the reader refuses
+    makes nothing: the doctor fails it anyway. GateUnknown when git cannot read the tree."""
+    try:
+        doc = _doctor.Reader(text.decode("utf-8")).parse()
+    except (UnicodeDecodeError, _doctor.Refused):
+        return
+    packs = doc.get("packs") if isinstance(doc, dict) else None
+    if not isinstance(packs, list):
+        return
+    for pack in sorted({p for p in packs if isinstance(p, str) and _doctor.SLUG.fullmatch(p)}):
+        parts = [".factory", "packs", pack]
+        for i in range(1, len(parts) + 1):
+            rel = "/".join(parts[:i])
+            p = subprocess.run(["git", "--literal-pathspecs", "ls-tree", "-z", commit, "--", rel], cwd=root,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+            if p.returncode != 0:
+                raise GateUnknown("git cannot read the tree of %s" % commit[:12])
+            entry = p.stdout.split(b"\0")[0].decode("utf-8", "replace")
+            meta, _, name = entry.partition("\t")
+            if name != rel:
+                break                                       # not in that commit: the doctor says not installed
+            mode, kind = (meta.split(" ") + ["", ""])[:2]
+            if mode == "120000" or kind != "tree":
+                break                                       # a link or a file: never followed, never made
+            if i == len(parts):
+                os.makedirs(os.path.join(folder, *parts), exist_ok=True)
+
+
 def gate_config(root, commit):
-    """factory.yaml as it is at `commit`, with its deploy targets' recipe manifests from the same commit
-    (gate_manifests), after factory-doctor's check of the whole file (verify_config's rule: a file it fails is never
+    """factory.yaml as it is at `commit`, with its deploy targets' recipe manifests (gate_manifests) and its listed
+    packs' folders (gate_packs) from the same commit, after factory-doctor's check of the whole file (verify_config's rule: a file it fails is never
     used): verify, each check's run, when, gate and heavy (with the core's entry defaults), ci.nightly
     and ci.skip_paths, and ci.external as the file has it (the empty list when it has none)."""
     p = subprocess.run(["git", "cat-file", "blob", "%s:factory.yaml" % commit], cwd=root, stdin=subprocess.DEVNULL,
@@ -4764,6 +4848,7 @@ def gate_config(root, commit):
         with open(os.path.join(folder, "factory.yaml"), "wb") as f:
             f.write(p.stdout)
         gate_manifests(root, commit, p.stdout, folder)
+        gate_packs(root, commit, p.stdout, folder)
         del _doctor.OUT[:]
         doc = _doctor.check_factory_yaml(folder, defaults)
         failed = any(ln.startswith("R\tfactory.yaml\tfail\t") for ln in _doctor.OUT)
@@ -6365,6 +6450,171 @@ class GateRun:
         url = re.search(r"https://\S+#issuecomment-([0-9]+)", answer)
         say("posted the gate record on #%d%s" % (n, ": %s (gate record comment id %s)" % (url.group(0), url.group(1))
                                                   if url else ": %s" % issue_link(self.project, n, pull=True)))
+        self.set_status(answer, kind, evidence_id)
+
+    def no_status(self, why, new_head=False):
+        """The gate record is on the pull request but no status that backs it is: a gate error (exit 1), never a pass."""
+        return Stop("the gate record is on #%d, but the commit status %s on %s does not back it: %s. A branch rule that "
+                    "requires it refuses the merge until it does; %s" % (
+                        self.n, GATE_STATUS_CONTEXT, self.head, why, GATE_STATUS_NEW_HEAD if new_head else
+                        "run factory gate %d --status, which sets it for that record and changes nothing else (running "
+                        "it again is safe)" % self.n))
+
+    def set_status(self, answer, kind, evidence_id):
+        """After the record: its address from the post's answer (this repository, this pull request), the record read
+        back with the release checker's strict reading (the latest trusted gate record, with exactly the fields just
+        written), then the status on <H>, linking it (status_flow)."""
+        m = GATE_COMMENT_URL.search(answer or "")
+        if not m or m.group(1).lower() != self.project.repo().lower() or int(m.group(2)) != self.n:
+            raise self.no_status("the answer to the post gave no address of a comment on #%d" % self.n)
+        url, cid = m.group(0), int(m.group(3))
+        PROGRESS.step("reading the gate record on #%d back" % self.n)
+        try:
+            comments, _ = self.github.conversation(self.n, None)
+            records = self.trust.records(comments, "gate")
+        except self.unknown as e:
+            raise self.no_status("the record could not be read back (%s)" % (str(e) or e.__class__.__name__))
+        want = {"head": self.head, "base": self.base, "result": "pass", "checks": kind, "evidence": evidence_id}
+        if not records or records[-1].id != cid or records[-1].fields != want:
+            raise self.no_status("comment %d does not read back as the latest gate record for this head and base"
+                                 % cid)
+        try:
+            self.status_flow(url, records[-1])
+        except GateStatusProblem as e:
+            raise self.no_status(e.why, e.new_head)
+        say("set the commit status %s to success on %s, linking %s; its history backs the gate record, as the "
+            "release checker reads it" % (GATE_STATUS_CONTEXT, self.head, url))
+
+    def status_problems(self, recorded, final):
+        """The release checker's own check_problems on <H>, cut to GATE_STATUS_CONTEXT (GateStatusReads), against a
+        gate record written at `recorded`: up to the record's time, or, with `final`, to any later merge."""
+        reads = self.rc.GhReads() if self.github.mode == "off" else GateTipReads(self.github, self.rc, self.n)
+        return self.rc.check_problems(self.project.repo(), self.head, (), "local", recorded,
+                                      self.rc.FOREVER if final else recorded, GateStatusReads(reads, final))
+
+    def status_ids(self):
+        reads = self.rc.GhReads() if self.github.mode == "off" else GateTipReads(self.github, self.rc, self.n)
+        return {s.get("id") for s in GateStatusReads(reads, False).status_history(self.project.repo(), self.head)}
+
+    def status_flow(self, url, record):
+        """GATE_STATUS_CONTEXT on <H> for `record`, with the release checker as the one judge of its history
+        (merge-gate.md step 6, item 4). Before any write, the history must already back the record (a status of the
+        record's own second, or a failure since, never goes away: GATE_STATUS_NEW_HEAD). Then, waiting until two seconds
+        past the record's time so that the first pending lands in a later second, pending, then success: mode off sets
+        each with plain gh, waits until GitHub lists it, and judges the history after each (no success after a pending
+        it does not back); mode on, the broker's gate-status does the same with its own copy of the reading, and the
+        checker judges the history it leaves. Last, the whole history is judged as any later merge would see it.
+        GateStatusProblem names what stops it."""
+        recorded, errors = record.when, self.unknown + (GitHubError,)
+        try:
+            problems = self.status_problems(recorded, False)
+        except errors as e:
+            raise GateStatusProblem("its history could not be read (%s); nothing was set" % (str(e) or
+                                                                                            e.__class__.__name__))
+        if problems:
+            raise GateStatusProblem("%s; nothing was set" % "; ".join(problems), new_head=True, nothing_set=True)
+        PROGRESS.step("setting %s on %s" % (GATE_STATUS_CONTEXT, self.head[:12]))
+        try:
+            if self.github.mode != "off":
+                try:
+                    self.github.broker_gate_status(self.n, self.head, url)
+                except GitHubError as e:
+                    # Whether the head can still back a record is the checker's call, not the broker's words: the
+                    # history read up to the record's time names what no later status undoes.
+                    try:
+                        lasting = self.status_problems(recorded, False)
+                    except errors:
+                        lasting = []
+                    raise GateStatusProblem("%s%s" % (e, "; as the release checker reads the history: %s"
+                                                      % "; ".join(lasting) if lasting else ""), new_head=bool(lasting))
+            else:
+                deadline = time.time() + GATE_STATUS_WAIT
+                while time.time() < min(recorded.timestamp() + GATE_STATUS_LEAD, deadline):
+                    time.sleep(0.5)
+                for state, final in (("pending", False), ("success", True)):
+                    sid = self.github.post_gate_status(self.head, state, url)
+                    deadline = time.time() + GATE_STATUS_WAIT
+                    while sid not in self.status_ids() and time.time() < deadline:
+                        time.sleep(1)
+                    if sid not in self.status_ids():
+                        raise GateStatusProblem("GitHub does not list the %s status just set (id %d)" % (state, sid))
+                    problems = self.status_problems(recorded, final)
+                    if problems:
+                        raise GateStatusProblem("%s%s" % ("; ".join(problems), "" if final else
+                                                          "; success was not set"), new_head=True)
+            problems = self.status_problems(recorded, True)
+        except GateStatusProblem:
+            raise
+        except errors as e:
+            raise GateStatusProblem(str(e) or e.__class__.__name__)
+        if problems:
+            raise GateStatusProblem("; ".join(problems), new_head=True)
+
+    def status_only(self):
+        """factory gate <P> --status: the status for the gate record already on the pull request, nothing else. The
+        latest trusted gate record must name <H> and <B> (origin's tip now) with result=pass, and no gate marker may
+        stand after it; otherwise nothing is set (exit 2). Rules 1-5 are not judged again: the record says they
+        passed, and a record that no longer holds (a new head, a moved default branch) is refused here. The status is
+        set and judged as after --record (status_flow): a history that cannot back the record is exit 2 when nothing
+        was set, exit 1 after a write."""
+        gh, n = self.github, self.n
+        records = self.trust.records(self.comments, "gate")
+        if not records:
+            raise Stop("#%d has no gate record by a person with write access; nothing was set: run factory gate %d "
+                       "--record" % (n, n), 2)
+        r = records[-1]
+        if r.get("head") != self.head or r.get("base") != self.base or r.get("result") != "pass":
+            raise Stop("the latest gate record on #%d (comment %s) is not a pass for head %s on %s at %s; nothing was "
+                       "set: judge the pull request again with factory gate %d --record"
+                       % (n, r.id, self.head, self.default, self.base, n), 2)
+        if self.rc.contradicted(self.trust.markers(self.everywhere, "gate"), r, lambda marker: False):
+            raise Stop("a gate marker stands after the latest gate record on #%d (comment %s), so it does not hold; "
+                       "nothing was set (merge-gate.md step 6, Leave the records alone)" % (n, r.id), 2)
+        url = "https://github.com/%s/pull/%d#issuecomment-%d" % (self.project.repo(), n, r.id)
+        require_not_paused(self.project, gh)
+        try:
+            self.status_flow(url, r)
+        except GateStatusProblem as e:
+            raise Stop("the commit status %s on %s does not back the gate record %s: %s; %s" % (
+                GATE_STATUS_CONTEXT, self.head, url, e.why, GATE_STATUS_NEW_HEAD if e.new_head else
+                "run it again"), 2 if e.nothing_set else 1)
+        say("set the commit status %s to success on %s, linking the gate record %s; its history backs it, as the "
+            "release checker reads it" % (GATE_STATUS_CONTEXT, self.head, url))
+
+
+class GateStatusProblem(Exception):
+    """What stops GATE_STATUS_CONTEXT backing a gate record (GateRun.status_flow); `new_head` when the head's status
+    history can no longer back any gate record of that head; `nothing_set` when it was found before any write (--status
+    then exits 2, as for any record that does not hold)."""
+
+    def __init__(self, why, new_head=False, nothing_set=False):
+        Exception.__init__(self, why)
+        self.why, self.new_head, self.nothing_set = why, new_head, nothing_set
+
+
+class GateStatusReads:
+    """The release checker's reads of one head (its GhReads, or GateTipReads in mode on), cut to GATE_STATUS_CONTEXT:
+    no check runs, the context's own status history, and, with `final`, its own statuses of the combined status (none
+    before a merge: the judgement then stops at the record). check_problems then reads that one context exactly as it
+    reads every context of a merged head."""
+
+    def __init__(self, reads, final):
+        self.reads, self.final = reads, final
+
+    def check_runs(self, repo, sha):
+        return []
+
+    def status_history(self, repo, sha):
+        return [s for s in self.reads.status_history(repo, sha)
+                if isinstance(s, dict) and s.get("context") == GATE_STATUS_CONTEXT]
+
+    def combined_status(self, repo, sha):
+        if not self.final:
+            return {"state": "success", "total_count": 0}, []
+        _, statuses = self.reads.combined_status(repo, sha)
+        mine = [s for s in statuses if isinstance(s, dict) and s.get("context") == GATE_STATUS_CONTEXT]
+        state = next((s.get("state") for s in mine if s.get("state") != "success"), "success")
+        return {"state": state, "total_count": len(mine)}, mine
 
 
 def gate_say(text):
@@ -6375,10 +6625,10 @@ def gate_say(text):
 
 def cmd_gate(args):
     usage = COMMANDS["gate"][1]
-    n, record, overrides = gate_args(args, usage)
+    n, record, overrides, status = gate_args(args, usage)
     project = Project()
     github = GateGitHub(project)
-    if record:
+    if record or status:
         require_not_paused(project, github)
     # Nothing here runs the release checker before prepare() has verified it against the default branch's copy: the
     # lines printed before then are fixed text, said without holds_marker().
@@ -6388,6 +6638,8 @@ def cmd_gate(args):
     if pr["state"] != "OPEN":
         raise Stop("refused: pull request #%d is %s: the gate judges an open pull request; nothing was checked" %
                    (n, pr["state"].lower()), 3)
+    if pr["draft"] and status:
+        raise Stop("#%d is a draft, which a gate record never names; nothing was set" % n, 2)
     if pr["draft"]:
         say("%s: fail: #%d is a draft, so its CI run skips every job: mark it ready (gh pr ready %d) when the work "
             "is complete, which starts the real checks" % (GateRun.TITLES["2"], n, n))
@@ -6396,6 +6648,9 @@ def cmd_gate(args):
     run = GateRun(project, github, pr)
     run.prepare()
     gate_say("factory gate #%d: head %s, %s at %s" % (n, run.head, run.default, run.base))
+    if status:
+        run.status_only()
+        return 0
     if not record:
         gate_running(project, n, False, overrides)      # before the rules, so the last line stays the verdict
     code = run.run()
@@ -9803,11 +10058,13 @@ COMMANDS = {
              "slot) its own claim is dead: use the older ticket's claim if you still have it, else give that ticket "
              "back with its claim, or run --wait-only again, which gives it back first; --give-back, with the claim "
              "set, gives the ticket back now"),
-    "gate": (cmd_gate, "factory gate <P> [--record] [--override-running <P2>]...",
+    "gate": (cmd_gate, "factory gate <P> [--record] [--override-running <P2>]...  or  factory gate <P> --status",
              "check merge-gate rules 1-5 on PR P's head: print pass, or each rule that fails and why; --record then "
-             "writes the gate record after checking that nothing moved or is running (refuses while paused). It names "
-             "each other PR of the repo whose factory verify runs on this machine, since merging P voids that run; "
-             "--record refuses while one runs, unless --override-running names it"),
+             "writes the gate record after checking that nothing moved or is running (refuses while paused), reads it "
+             "back and sets the commit status factory/gate on the head, linking it. It names each other PR of the repo "
+             "whose factory verify runs on this machine, since merging P voids that run; --record refuses while one "
+             "runs, unless --override-running names it. --status sets factory/gate again for the latest gate record, "
+             "when it names P's head and the default branch's tip (after a failed status, or a hand gate)"),
     "markers": (cmd_markers, "factory markers [<P>...]  or  factory markers --draft <file>  or  factory markers "
                 "--posted <P> <comment>",
                 "read every open PR's description and comments (or PR P's) with the default branch's release checker, "

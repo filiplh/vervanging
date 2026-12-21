@@ -14,7 +14,9 @@ adds only what the template does not say.
   ([merge-gate.md › 5](../../../../.factory/reference/merge-gate.md#5-human-gates-and-acceptance), A planned exit
   ticket). Notes go under Checks. (A project's own copy of the template may be older than this rule: factory-update
   never changes it.)
-- **The issue line.** `Closes #<N>` only when the issue is fully done; otherwise `Refs #<N>` and what is left.
+- **The issue line.** Always `Closes #<N>`: every PR closes its issue, and the gate refuses one that does not
+  ([merge-gate.md › 5](../../../../.factory/reference/merge-gate.md#5-human-gates-and-acceptance)). A criterion you
+  did not meet stays unticked and links its gap issue, opened after the PR, or its planned exit ticket (above).
 - **No template in the repo** (a project that removed it, or kept its own under another name: use that one). Then use
   these `##` headings in this order: What, How, Acceptance criteria (a list of `- [x]` and `- [ ]` items), Checks
   (Head, Automated, Real target, Left to the gate), Known limitations, Data impact, Needs confirmation, Self-check.

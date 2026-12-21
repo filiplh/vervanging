@@ -18,6 +18,7 @@ writes the same way and a re-run changes nothing.
 | 5 | Fill in `factory.yaml` beyond the template | below |
 | 6 | Labels and the status issue | below |
 | 7 | Commit, push, open the install PR | [references/pr-body.md](references/pr-body.md) |
+| 8 | Tell the person; propose the branch rule that requires the gate (H9) | [references/branch-rule.md](references/branch-rule.md) |
 | – | A repo that already has rules, CI or settings | [references/brownfield.md](references/brownfield.md) |
 
 Rules that hold throughout:
@@ -263,11 +264,14 @@ the person, then run it with `--adopt <N>` or `--not-status <N>` ([references/br
    4. the gate record written by hand, as the comment's first line, with prose under it: `head=<H>`, `base=` the
       default branch's tip `<B>` (`git rev-parse origin/<default>` after a fetch), `result=pass`, and
       `checks=ci evidence=-` only when every check and status on `<H>` ran in CI and passed, otherwise
-      `checks=local evidence=<the evidence comment id>`.
+      `checks=local evidence=<the evidence comment id>`;
+   5. read the record back, then set the commit status `factory/gate` on `<H>`, linking it, with the one command of
+      merge-gate.md › 6, item 4 ("Then the status"). A failed post leaves the record standing: run the same command
+      again.
 
-   Then give the person, filled in and following the human-gates list's rules for pasted commands, the merge command
-   of merge-gate.md › 6, item 5 for that exact head (`--match-head-commit <H>`), to run only while the PR head is
-   still `<H>` and the default branch still `<B>`. Anything that moves first voids the gate record: judge the new head
+   Then give the person the one-line command of merge-gate.md › 6, item 5, "When a person merges", filled in for that
+   exact head `<H>` and the gate record's base `<B>`: it merges nothing when the PR head is no longer `<H>` or the
+   default branch is no longer at `<B>`. Anything that moves first voids the gate record: judge the new head
    and write both records again, in order. The PR description and every later comment describe the records in words
    and never quote one (merge-gate.md › 6, Leave the records alone). After the merge `<M>`, prove it as merge-gate.md › 6
    says (on a fresh install with `<M>`'s copy of the checker, since `<B>` has none): no output means the next PR's
@@ -283,3 +287,11 @@ with the merge command for that head, or not written yet, and then the PR is not
 waits for them in it (the human steps and any
 `differs`, `kept` or `replaced` lines, and the `proposed` diffs), and what comes after the merge: `/factory-grill` → `/factory-plan` → `/factory-tickets`, then
 `/factory-lead` in team mode or `factory-solo` in solo mode. The human steps are always in the PR, never only in chat.
+
+**The branch rule (H9).** Propose to the person, as a human step in the PR, the branch ruleset that makes GitHub
+require the gate's status on the default branch, with the blocks of [references/branch-rule.md](references/branch-rule.md)
+filled in for this repo: what it blocks and what it does not, the one line that applies it, the check, the undo, and
+how a bypass is used in an emergency and seen afterwards. The person applies it, after the install PR has merged, with
+their own `gh` login; you write no ruleset and never run those commands. On a re-run, read the rulesets first
+(`gh api repos/<owner/name>/rulesets --jq '.[].name'`): when one named `factory gate` is there, say so and propose
+nothing new.

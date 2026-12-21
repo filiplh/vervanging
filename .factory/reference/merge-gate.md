@@ -17,7 +17,8 @@ Contents:
 
 **The tool does most of it.** `factory gate <P>` checks rules 1 to 5 on the head and prints pass, or each rule that
 fails or cannot be judged and why; `factory gate <P> --record` then writes the gate record of
-[step 6](#6-the-records-then-the-merge) (items 3 and 4). `factory verify <P> --why "<reason>"` runs the required
+[step 6](#6-the-records-then-the-merge) (items 3 and 4), reads it back and sets the gate's commit status on the head
+(item 4). `factory verify <P> --why "<reason>"` runs the required
 checks on a clean tree of the head and posts the local evidence of [rule 2](#2-required-checks-on-the-current-head)
 (item 2). Updating the branch (rule 1), the batch gate and the merge itself (item 5) stay yours. A rule the tool finds
 failing (exit 2) blocks the merge. Check by hand, with the steps below, only where it cannot run or judge, and say
@@ -169,7 +170,8 @@ leaves the tip not shown green until a nightly passes on it.
 The install pull request of `factory-init` and each plan pull request of `factory-plan` merge through the hand gate:
 rules 1 to 3 as the tool judges them (by hand where it cannot), rules 4 and 5 as below, then the records of
 [step 6](#6-the-records-then-the-merge), written by hand in its order and its exact form, before anyone merges. The
-person who merges uses step 6's merge command for that exact head, and only while step 6, item 5 still holds. These
+person who merges uses step 6, item 5's command for a person ("When a person merges"), filled in for that exact head
+and base, which refuses when either moved. These
 records are what keep the default branch provable: the next pull request's rule 1 proves the tip they leave, so the
 first pull request an agent builds on a new project passes rule 1 with `factory gate`, whether or not `ci.nightly`
 is set, as long as no nightly is red.
@@ -625,15 +627,69 @@ judges the merges after it, and proves releases from the release after the one t
      not run by design, or **refused for billing** (a spending limit, minutes used up). The evidence then covers
      those checks one by one, each with its exact command in the comment, as the contract allows; every check that
      did run in CI must still have passed. Local evidence never covers a job that ran and failed.
+
+   **Then the status.** Once the record is posted and reads back, set the commit status `factory/gate` on `<H>`,
+   linking the record comment (`<URL>`: its address, `https://github.com/<repo>/pull/<P>#issuecomment-<id>`). A
+   branch rule on `<default>` that requires it (factory-init proposes one to the person: its
+   `references/branch-rule.md`) then refuses every merge whose head lacks it at `success`, whoever merges. The release
+   checker is the one judge of that status's history, as of every status on a merged head: `factory gate <P> --record`
+   sets it itself and judges the history with the checker's own reading. After a hand record, an agent runs this one
+   command from the home checkout of "Which checker judges":
+
+   ```sh
+   factory gate <P> --status
+   ```
+
+   It takes the latest gate record on the PR that the checker trusts (by a person's account with write access, never
+   edited) and goes on only when it is a pass for `<H>` on `<B>` and the history of `factory/gate` on `<H>` can still
+   back it. It waits until two seconds past the record's time, since GitHub's times are whole seconds and the checker
+   reads a status of the record's own second as in force at the record. Then it sets `pending`, reads it back and
+   judges the history, then `success`, read back and judged as any later merge would see it: the checker accepts a
+   status first set after the gate record only when its history starts with `pending`, and none since may be a
+   failure. Exit 0 only when the history backs the record; 2 when nothing was set (no record that holds, or a history
+   that cannot back it); 1 when a write failed or the history no longer backs the record after a write. Running it
+   again is safe. In mode on it sets the statuses through the broker's `gate-status`, which makes the same checks
+   ([github-access.md](github-access.md)). When it says the history can no longer back a record of this head (a
+   status of the record's own second, or a failure set since by anyone), no later status undoes that: push a new
+   commit or update the branch, and gate the new head.
+
+   Where the tool cannot run (a checkout with no `factory.yaml`, or the install pull request of a new repository,
+   whose base has no release checker: the top of this page), set it by hand. Wait until your clock is at least two
+   seconds past the record comment's `created_at`, then run this one command, every value filled in:
+
+   ```sh
+   gh api --method POST repos/<repo>/statuses/<H> -f state=pending -f context=factory/gate -f target_url=<URL> -f "description=Merge gate record written for this head" && gh api --method POST repos/<repo>/statuses/<H> -f state=success -f context=factory/gate -f target_url=<URL> -f "description=Merge gate record written for this head"
+   ```
+
+   No judge reads that history before the merge then; the proof right after the merge (below) does, with the
+   checker, and a `not-gated:` line that names `factory/gate` goes to the person. A `factory/gate` left at `pending`
+   fails rule 2 for every later gate of `<H>`. Never set `factory/gate` on a head that has no gate record, and never
+   with another state.
 5. **Nothing changed, then merge.** Right before the merge, check that the PR head is still `<H>`, that `<default>`
-   is still at `<B>` (`git fetch origin && git rev-parse origin/<default>`), and that no check or status on `<H>` is
-   running or has failed since step 3. Then merge that exact head:
+   is still at `<B>` (`git fetch origin && git rev-parse origin/<default>`), that `factory/gate` on `<H>` is
+   `success` (item 4), and that no other check or status on `<H>` is running or has failed since step 3. Then merge that exact head. An agent runs the merge as the one command of its
+   shell call (the hook refuses a merge inside a list or an `if`), right after those checks:
 
    ```sh
    gh pr merge <P> -R <repo> --squash --delete-branch --match-head-commit <H>
    ```
 
    In mode on, `pr-merge <P> --head <H>` does the same. Never `--admin`. Then the skill's "after every merge" steps.
+
+   **When a person merges** (the install and plan pull requests, any pull request whose merge you hand to a person),
+   they run only what you hand them, so the base check goes into the command itself. Hand them this one line, every
+   value filled in, as [human-gates.md › Commands a person pastes](human-gates.md#commands-a-person-pastes) says. It
+   merges only when the read of `<default>`'s tip succeeds, that tip is `<B>` and the head is still `<H>`. Otherwise it
+   merges nothing and says why: a failed read, the tip it found next to `<B>`, or gh's own message for a moved head.
+   It sets one shell variable, `factory_tip`, in the person's shell. Every core file that hands a person a merge
+   command points here, and a check in the factory repo refuses any other form:
+
+   ```sh
+   if factory_tip=$(gh api repos/<repo>/git/ref/heads/<default> --jq .object.sha); then if [ "$factory_tip" = "<B>" ]; then gh pr merge <P> -R <repo> --squash --delete-branch --match-head-commit <H>; else echo "Not merged: <default> is at $factory_tip, but the gate judged <B>."; false; fi; else echo "Not merged: could not read the tip of <default>, so the gate record does not hold."; false; fi
+   ```
+
+   A window of about a second remains between the base read and the merge; a `factory merge` subcommand may close it
+   later. Never hand a person the merge button, or the merge line above without its base check.
 
 **Merge in gate order.** A merge moves `<default>`, so another PR's `factory verify` that is still running then tests
 a base that is no longer the tip, and its evidence never passes rule 1. `factory gate <P> --record` refuses while
@@ -650,7 +706,8 @@ lines, never on the marker's line:
 **Hand gate: pass.** <why the tool could not judge it, each rule's state, the approvals it relies on>
 ```
 
-with `checks=ci evidence=-` instead when step 4 says so. Right after the merge `<M>`, prove it as rule 1 and the
+with `checks=ci evidence=-` instead when step 4 says so. Then read it back and set the status with `factory gate <P> --status`, or the
+command of item 4 where the tool cannot run (the gate's status is bound to `<H>`, so a hand gate of any head sets it). Right after the merge `<M>`, prove it as rule 1 and the
 release will, with `<B>`'s checker run as "Which checker judges" says (`python3 -I <that copy> check --from <B> --to <M>
 --repo <repo> --branch <default> --prove`): no output means the merge proves. A `not-gated:` line names the link that
 fails; the records cannot be edited, so tell the person, who decides how to go on.
@@ -659,7 +716,8 @@ fails; the records cannot be edited, so tell the person, who decides how to go o
 update (a new head), a move of `<default>` (update the branch: a new head again), or a check that started and is
 still running all void it. Finish what is running, judge the new head from rule 1, then write both records again,
 in order: a new evidence record for the new head (unless an earlier one names its exact tree) and a new gate record
-after it. Never reuse a gate record for another head; evidence and reviews carry over only as rules 1 and 3 say.
+after it, then its status on the new head (item 4). Never reuse a gate record for another head; evidence and reviews
+carry over only as rules 1 and 3 say.
 
 **Leave the records alone.** No later comment, formal review or edit of the PR description may carry a
 `factory:evidence`, `factory:gate` or `factory:review` marker that says something else (a quoted example, an old

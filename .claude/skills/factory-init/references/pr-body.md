@@ -105,9 +105,23 @@ row; the PR merges only when every row has one.
 - [ ] Review the answers above; change any of them in this PR.
 - [ ] Approve each row in "Human gates" above with a comment on this PR, and link it there.
 - [ ] Give the agents their own fine-grained token for this repo and set up the machine (the factory's agent token
-      guide). Until then, agents use your own `gh` login.
+      guide). Until then, agents use your own `gh` login. The token needs the Commit statuses permission at Read
+      and write: the gate sets the commit status `factory/gate` after every gate record, with or without the branch
+      rule below.
 - [ ] <one line per deploy recipe human step or secret name, or remove this line>
-- [ ] Merge this PR. Nothing else changes until it is merged.
+- [ ] Merge this PR with the one-line command the agent gives you once the records are written, not with the merge
+      button: the command merges nothing when the PR or the default branch moved. Nothing else changes until it is
+      merged.
+- [ ] After the merge, apply the branch rule below from your own terminal (H9), so that GitHub refuses any merge
+      whose head the gate has not passed. <or, on a re-run where the ruleset exists: "The branch rule `factory gate`
+      is already on the default branch.">
+
+## The branch rule (yours to apply)
+
+<from [branch-rule.md](branch-rule.md), every value filled in for this repo: what it blocks and what it does not
+(and, in agent-token mode on, the token's Commit statuses permission), the one line that applies it, the check, the
+undo, and the emergency bypass and how it is seen afterwards. Leave this section out on a re-run where the ruleset
+exists.>
 
 ## Checks
 

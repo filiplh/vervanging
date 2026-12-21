@@ -429,10 +429,12 @@ projects folder. The time: 06:15 local by default, after a night window that end
 `window`s) and before the working day; choose another with `--at` when your night runs end later. Sleep, logging in
 and daylight saving time behave as for the [jobs above](#scheduling-night-wake).
 
-**Before the first real run**, once per machine with T3: quarantine one settled child's worktree by hand, open its
-thread in T3, continue it once to see what a thread does without its worktree, then put the worktree back with `git
-worktree move <its place in quarantine> <its old path>`. The result is recorded in
-[`t3/verified.md`](t3/verified.md). Until it is, do not install the job; `run --dry-run` by hand changes nothing.
+**Before the first real run**, a machine settles how a quarantined child's thread behaves with the T3 it runs. The
+result is recorded in [`t3/verified.md`](t3/verified.md) for T3 0.1.15. When the machine's T3 is 0.1.15 or later, the
+recorded result holds: run `run --dry-run` once and read `last --dry-run`. On an older or unknown T3 version, run the
+test again and add its result to the row: quarantine one settled child's worktree by hand, open its thread in T3,
+continue it once to see what a thread does without its worktree, then put the worktree back with
+`git worktree move <its place in quarantine> <its old path>`.
 
 ## Jobs
 
