@@ -24,6 +24,7 @@ import plistlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -76,6 +77,152 @@ def state_dir():
 
 def record_path(dry):
     return os.path.join(state_dir(), "last-dry-run.json" if dry else "last-run.json")
+
+
+# --- writing outside a repository ---------------------------------------------------------------------------------
+# Every file this tool writes or removes lives under HOME (its state folder and the launchd job); HOME itself is the
+# trust root. Each command first runs a preflight (below) over every folder part, every name and every temporary name
+# it will write or remove, and only then acts. A folder part that is a symlink, a file or a special file, a name that
+# is a symlink, a folder, a FIFO or any other special file, and anything at all at a temporary name are refused with
+# nothing done: never followed, truncated or replaced. A regular file at the tool's own name is its own earlier
+# output. The same checks run again at write time, with O_EXCL and O_NOFOLLOW, for what changes in between.
+
+def refuse(path, what, remove=False):
+    if remove:
+        return Stop("refuses to remove %s: %s; nothing was unloaded or removed. Move it away and run again"
+                    % (path, what))
+    return Stop("refuses to write %s: %s; nothing was written. Move it away and run again" % (path, what))
+
+
+def kind(path):
+    """None when nothing is at path; otherwise "file", "symlink", "folder" or "special file"."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except NotADirectoryError:  # a part of its folder turned into a file after the preflight
+        raise refuse(path, "a part of its folder is not a folder")
+    if stat.S_ISLNK(st.st_mode):
+        return "symlink"
+    if stat.S_ISREG(st.st_mode):
+        return "file"
+    if stat.S_ISDIR(st.st_mode):
+        return "folder"
+    return "special file"
+
+
+def parts_below_home(path):
+    """The folders from HOME down to path, HOME left out: [HOME/a, HOME/a/b, ...]."""
+    base = home()
+    rel = os.path.relpath(path, base)
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        raise Stop("%s is not below HOME (%s)" % (path, base))
+    parts, cur = [], base
+    for part in [] if rel == os.curdir else rel.split(os.sep):
+        cur = os.path.join(cur, part)
+        parts.append(cur)
+    return parts
+
+
+def check_folders(path, remove=False):
+    """Every part of folder path below HOME that exists is a real folder. Creates nothing; a missing part ends the
+    walk, since nothing can be below it."""
+    for cur in parts_below_home(path):
+        k = kind(cur)
+        if k is None:
+            return
+        if k != "folder":
+            raise refuse(("anything below %s" if remove else "below %s") % cur, "it is a %s, not a folder" % k,
+                         remove)
+
+
+def check_file(path):
+    """A name this tool writes: its folder parts are real folders, and nothing is there or a regular file of its own."""
+    check_folders(os.path.dirname(path))
+    k = kind(path)
+    if k not in (None, "file"):
+        raise refuse(path, "it is a %s" % k)
+
+
+def tmp_name(path):
+    return "%s.tmp.%d" % (path, os.getpid())
+
+
+def refuse_tmp(path, tmp, what):
+    return Stop("refuses to write %s: %s is already at its temporary name %s; nothing was written.\n"
+                "Only this tool uses that name, for a moment while it writes (a run that stopped part-way can leave "
+                "one behind): it is safe to delete." % (path, what, tmp))
+
+
+def check_tmp(path):
+    """The temporary name next to path: its folder parts are real folders, and nothing at all is there."""
+    tmp = tmp_name(path)
+    check_folders(os.path.dirname(tmp))
+    k = kind(tmp)
+    if k is not None:
+        raise refuse_tmp(path, tmp, "a " + k)
+
+
+def preflight(folders=(), files=(), replaced=()):
+    """Before a command acts: the folders it makes or uses, the names it writes (logs, lock) and the names it replaces
+    through a temporary name (records, the job file), all checked, nothing created."""
+    for d in folders:
+        check_folders(d)
+    for f in list(files) + list(replaced):
+        check_file(f)
+    for f in replaced:
+        check_tmp(f)
+
+
+def ensure_dirs(path, mode=0o700):
+    """Make path and its missing parents below HOME as real folders; a symlinked or special part is refused."""
+    for cur in parts_below_home(path):
+        k = kind(cur)
+        if k is None:
+            try:
+                os.mkdir(cur, mode)
+            except FileExistsError:
+                pass
+            k = kind(cur)
+        if k != "folder":
+            raise refuse("below %s" % cur, "it is a %s, not a folder" % k)
+
+
+def open_append(path):
+    """Open a log or lock file for appending, never through a symlink, a FIFO or another special file."""
+    check_file(path)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as e:
+        raise refuse(path, e.strerror or str(e))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise refuse(path, "it is not a regular file")
+    return os.fdopen(fd, "a", encoding="utf-8", errors="replace")
+
+
+def write_new(path, data, mode=0o600):
+    """Write data to path through a fresh temporary file next to it, then rename it into place."""
+    check_file(path)
+    tmp = tmp_name(path)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.fchmod(fd, mode)
+    except FileExistsError:
+        raise refuse_tmp(path, tmp, "a %s" % (kind(tmp) or "file"))
+    except OSError as e:
+        raise refuse(tmp, e.strerror or str(e))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        check_file(path)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def git(path, *args):
@@ -166,7 +313,7 @@ class Log:
     def __init__(self, path):
         self.path = path
         cap(path)
-        self.f = open(path, "a", encoding="utf-8", errors="replace")
+        self.f = open_append(path)
 
     def line(self, text):
         self.f.write("%s %s\n" % (now(), text))
@@ -179,11 +326,14 @@ class Log:
 
 
 def cap(path):
-    """Keep a file below LOG_CAP: a bigger one becomes <path>.1, replacing the older one."""
+    """Keep a file below LOG_CAP: a bigger one becomes <path>.1, replacing the older one. A symlink or special file at
+    either name is refused, so rotation never moves or replaces anything but the tool's own log."""
+    check_file(path)
+    check_file(path + ".1")
     try:
-        if os.path.getsize(path) > LOG_CAP:
+        if os.lstat(path).st_size > LOG_CAP:
             os.replace(path, path + ".1")
-    except OSError:
+    except FileNotFoundError:
         pass
 
 
@@ -382,9 +532,12 @@ def cmd_run(args):
     grace = int(grace)
     dry = bool(got.get("--dry-run"))
     sd = state_dir()
-    os.makedirs(sd, mode=0o700, exist_ok=True)
+    preflight(folders=[sd], files=[os.path.join(sd, name) for name in (
+        "launchd.log", "launchd.log.1", "run.lock", "gc-nightly.log", "gc-nightly.log.1")],
+              replaced=[record_path(dry)])  # before the lock, a log line or a gc call
+    ensure_dirs(sd)
     cap(os.path.join(sd, "launchd.log"))
-    lock = open(os.path.join(sd, "run.lock"), "a")
+    lock = open_append(os.path.join(sd, "run.lock"))
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -428,12 +581,7 @@ def cmd_run(args):
 
 
 def write_record(path, rec):
-    tmp = "%s.tmp.%d" % (path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(rec, f, indent=2, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, path)
+    write_new(path, json.dumps(rec, indent=2, sort_keys=True) + "\n")
 
 
 def cmd_last(args):
@@ -512,13 +660,11 @@ def cmd_install(args):
         raise Stop("install from the repository's main checkout, not from a linked worktree (%s): the job keeps "
                    "running this file, and gc may move a worktree away" % HERE)
     data, core = render(args)
-    os.makedirs(state_dir(), mode=0o700, exist_ok=True)
     path = agent_file()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(data)
-    os.replace(tmp, path)
+    preflight(folders=[state_dir()], replaced=[path])  # before a folder is made or launchctl is called
+    ensure_dirs(state_dir())
+    ensure_dirs(os.path.dirname(path), 0o755)
+    write_new(path, data, 0o644)
     if shutil.which("plutil"):
         res = subprocess.run(["plutil", "-lint", path], capture_output=True, text=True)
         if res.returncode != 0:
@@ -535,11 +681,20 @@ def cmd_install(args):
 
 def cmd_uninstall(args):
     parse(args, set(), set())
+    path = agent_file()
+
+    def job_file():  # before bootout, and again right before the removal; creates nothing
+        check_folders(os.path.dirname(path), remove=True)
+        k = kind(path)
+        if k not in (None, "file"):
+            raise Stop("leaves %s alone: it is a %s, not the job file this tool wrote; nothing was unloaded or "
+                       "removed" % (path, k))
+        return k
+    job_file()
     rc, out = launchctl("bootout", "gui/%d/%s" % (os.getuid(), LABEL))
     if rc != 0:
         print("%s: launchctl bootout: %s (not loaded?)" % (PROG, out or "exit %d" % rc))
-    path = agent_file()
-    if os.path.exists(path):
+    if job_file() == "file":
         os.remove(path)
         print("%s: removed %s" % (PROG, path))
     return DONE

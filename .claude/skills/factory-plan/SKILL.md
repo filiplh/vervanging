@@ -208,9 +208,9 @@ Then:
    approval is linked); the evidence record for `<H>` when any check on it did not run in CI
    (`factory verify <P> --why "<reason>"`); every check and status on `<H>` finished and none failed; no H1 label on
    the PR, read again right before; then the gate record, written by hand. When the user merges, you write the records (from your own login, once those hold), then
-   give the user step 6's merge command for that exact head (`--match-head-commit <H>`), filled in, to run only while
-   the head and the default branch have not moved; anything that moves first voids the gate record, and both records
-   are written again for the new head. Describe the records in words, never quote one (merge-gate.md › 6, Leave the
+   give the user the one-line command of step 6, item 5, "When a person merges", filled in for that exact head `<H>`
+   and the gate record's base `<B>`: it merges nothing when the head or the default branch moved. Anything that moves
+   first voids the gate record, and both records are written again for the new head. Describe the records in words, never quote one (merge-gate.md › 6, Leave the
    records alone). After the merge, prove it as step 6 says; a `not-gated:` line goes to the user, with the recovery
    in merge-gate.md › Merged without the records.
 

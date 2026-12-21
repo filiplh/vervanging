@@ -386,7 +386,7 @@ before they start.
 
 **After every merge:**
 
-1. Check the issue closed (a `Refs` PR leaves it open: say what is left). Remove its `status:*` labels.
+1. Check the issue closed. Remove its `status:*` labels.
 2. runtime: `unwatch-pr`; bring your home up to date (`git pull --ff-only` in the root checkout, or a home worktree
    moved to `origin/<default>`). No `factory gc`: the [nightly clean-up](../../../.factory/runtime/headless.md#the-nightly-clean-up) does it.
 3. **Release checker changed?** When the merge changed the release checker (`.factory/bin/factory-release-check`; a

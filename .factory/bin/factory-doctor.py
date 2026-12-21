@@ -1792,6 +1792,66 @@ def xcode_pin_state(pinned):
     return problems, notes, developer
 
 
+def device_types(listed):
+    """The (identifier, name) pairs of a `simctl list devicetypes --json` answer, or None when it cannot be read: not
+    JSON, no "devicetypes" list, or an entry without a string identifier and name."""
+    try:
+        types = json.loads(listed)["devicetypes"] if listed is not None else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(types, list) or not types:
+        return None
+    out = []
+    for t in types:
+        if not (isinstance(t, dict) and isinstance(t.get("identifier"), str) and isinstance(t.get("name"), str)):
+            return None
+        out.append((t["identifier"], t["name"]))
+    return out
+
+
+def pick_runtime(runtimes, rt, dev, load_types):
+    """The runtime for one '<device type> (<runtime>)' entry, by the same rule as the ui pack's simulator-session.sh
+    (its runtime_id; the factory-doctor tests run one fixture matrix through both and compare). Apple ships
+    device-specific runtimes under the same name as the general one ("iOS 27.2" twice), so a name alone is not enough:
+    among the available runtimes named rt (or "<platform> <version>"), the first whose supportedDeviceTypes holds the
+    device type, matched by identifier (dev is the identifier, or a name mapped to it through load_types(), the
+    (identifier, name) pairs of `simctl list devicetypes`, None when unreadable). When none does, a runtime of that
+    name whose support cannot be read (no supportedDeviceTypes, or not a list of entries with an identifier) is named,
+    never guessed. Only when no runtime of that name has supportedDeviceTypes at all (an older simctl) is the first one
+    taken, with the device type as written. Returns ("ok", runtime id, device type for simctl create), ("legacy",
+    runtime id, dev) or ("no", why)."""
+    hits = [r for r in runtimes if isinstance(r, dict) and r.get("isAvailable") is True
+            and rt in (r.get("name"), "%s %s" % (r.get("platform", ""), r.get("version", "")))]
+    if not hits:
+        return "no", "the simulator runtime %s is not installed (needed for %s)" % (rt, dev)
+    if not any("supportedDeviceTypes" in r for r in hits):
+        rid = hits[0].get("identifier")
+        if not isinstance(rid, str) or not rid:
+            return "no", "the simulator runtime %s has no identifier" % rt
+        return "legacy", rid, dev
+    dtypes = load_types()
+    if not dtypes:
+        return "no", "cannot read the simulator device types (xcrun simctl list devicetypes), needed for %s" % dev
+    ids = sorted({i for i, n in dtypes if dev in (i, n)})
+    if not ids:
+        return "no", "the device type %s is not on this machine (xcrun simctl list devicetypes)" % dev
+    if len(ids) > 1:
+        return "no", "the device type %s names more than one device type: %s" % (dev, ", ".join(ids))
+    unread = []
+    for r in hits:
+        supported, rid = r.get("supportedDeviceTypes"), r.get("identifier")
+        if not (isinstance(rid, str) and rid and isinstance(supported, list)
+                and all(isinstance(t, dict) and isinstance(t.get("identifier"), str) for t in supported)):
+            unread.append(rid if isinstance(rid, str) and rid else "no identifier")
+            continue
+        if ids[0] in {t["identifier"] for t in supported}:
+            return "ok", rid, ids[0]
+    if unread:
+        return "no", ("cannot read which device types the simulator runtime %s (%s) supports, and no other runtime of "
+                      "that name supports %s" % (rt, ", ".join(unread), dev))
+    return "no", "no installed %s supports %s" % (rt, dev)
+
+
 def runtime_state(devices):
     """(problems, notes) for the simulator runtimes and device types the devices need."""
     problems, notes = [], []
@@ -1804,16 +1864,19 @@ def runtime_state(devices):
         problems.append("cannot list the simulator runtimes (xcrun simctl), so none of %s was checked"
                         % ", ".join(sorted({r for _, r in devices})))
         return problems, notes
+    loaded = []
+
+    def load_types():  # the device type list, asked of simctl once, and only when an entry needs it
+        if not loaded:
+            loaded.append(device_types(run_tool(["xcrun", "simctl", "list", "devicetypes", "--json"])))
+        return loaded[0]
+
     for dev, rt in devices:
-        hits = [r for r in runtimes if isinstance(r, dict) and r.get("isAvailable") is True
-                and (r.get("name") == rt
-                     or "%s %s" % (r.get("platform", ""), r.get("version", "")) == rt)]
-        if not hits:
-            problems.append("the simulator runtime %s is not installed (needed for %s)" % (rt, dev))
-            continue
-        types = {t.get("name") for r in hits for t in r.get("supportedDeviceTypes") or []
-                 if isinstance(t, dict)}
-        if dev not in types:
+        picked = pick_runtime(runtimes, rt, dev, load_types)
+        if picked[0] == "no":
+            problems.append(picked[1])
+        elif picked[0] == "legacy":
+            # An older simctl cannot say which device types a runtime supports: the doctor's earlier answer.
             problems.append("the simulator runtime %s has no device type %s" % (rt, dev))
     if not problems:
         notes.append("simulator runtimes there: %s" % ", ".join(sorted({r for _, r in devices})))

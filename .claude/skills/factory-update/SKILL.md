@@ -214,5 +214,7 @@ a person names that label.
 
 In a few lines: the PR link, the version change, what waits for them (kept edits, proposals, labels that differ, new
 keys, the own-workflows warning with its `ci.external` fix, the hosted-CI warning with its `ci.hosted: manual` fix, a human-gate or process change that needs the owner's OK), and the upstream drafts waiting for H9, if any.
+When the PR body's "Before you merge: agent-token mode" asks for the token's Commit statuses permission and the new
+broker, say so first: both are the owner's steps, and they come before the merge.
 
 Name the update's issue next to the PR link.

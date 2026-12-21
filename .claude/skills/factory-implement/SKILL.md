@@ -117,10 +117,14 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
     "regression: not a bug fix" there instead;
   - a change to a persisted shape (stored data, a file format, a config schema) gets a migration or compatibility
     path and a test that old data still loads, unless the issue says otherwise.
-  - a guard that reads structured input (YAML, source, arguments, paths) follows the reviewer's
-    [structured-input rule](../../agents/factory-reviewer.md#core-protocol); test it against the plausible
-    mistakes it exists to stop, and when it keeps missing new spellings of one mistake, make it a fail-closed
-    allowlist (the reviewer's guard-purpose rule, same link);
+  - a check that guards safety, a gate or a release and reads structured input (YAML, JSON, TOML, Markdown, source
+    code, shell arguments, paths, URLs) reads it with a real parser, or accepts only a strict, documented subset and
+    refuses everything else; a regex or substring test never decides. Its tests list valid spellings and refused ones as
+    inputs with expected results. The input has more valid spellings than a pattern knows, and such a scanner once
+    took three fix rounds, each closing the forms the last review named. When it keeps missing new spellings of one
+    mistake, make it a fail-closed allowlist. Severity and cases are in the reviewer's
+    [structured-input rule](../../agents/factory-reviewer.md#core-protocol), which also holds the guard-purpose rule
+    that says which misses count;
   - code that reads back state the application stored earlier (rows, records, state files) decodes every field
     totally along the whole read path and fails closed per record, as the reviewer's stored-state rule says (same
     link), with tests that seed each wrong type and an oversized value into each field.
@@ -203,9 +207,10 @@ Run the [pause check](#emergency-stop) right before each push and before `gh pr 
 1. `git fetch origin && git rebase origin/main`; if anything came in, run step 5 again. Then `git push -u origin HEAD`.
    Prefer one complete push to many partial ones: every push to a ready PR costs CI minutes.
 2. Write the PR body from `.github/pull_request_template.md`, or from [references/pr-body.md](references/pr-body.md)
-   when the repo has none. Fill in every section; write "none" rather than leaving one empty. Use `Closes #<N>` only
-   when the issue is fully done; otherwise `Refs #<N>` and say what is left. Follow the
-   [record-tag wording rule](#record-tags-in-prose).
+   when the repo has none. Fill in every section; write "none" rather than leaving one empty. The issue line is always
+   `Closes #<N>` (every PR closes its issue, [merge-gate.md › 5](../../../.factory/reference/merge-gate.md#5-human-gates-and-acceptance)):
+   a criterion you did not meet stays unticked and links a gap issue opened after the PR, or its planned exit ticket
+   ([references/pr-body.md](references/pr-body.md)). Follow the [record-tag wording rule](#record-tags-in-prose).
 3. `gh pr create --base <default> --title "<conventional title>" --body-file <file>`. Add `--draft` when you push
    before the work is complete (to save it, or because the brief asks for an early PR): a draft runs no CI. Mark it
    ready with `gh pr ready <PR>` once verify is green on the head and the body is complete.
