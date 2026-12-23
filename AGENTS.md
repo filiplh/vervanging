@@ -58,7 +58,7 @@ Core skills find the plan, the decisions, the spike write-ups and the grill file
   gets no ui lines: it changes only for bug fixes, and its screens are not checked by the packs.
 - Colour modes for ui: light and dark
 - Simulator devices for ui: iPhone 17 Pro (iOS 27.2); iPhone Duo (iOS 27.2)
-- Simulator build for ui: xcodebuild build -project ios/Vervanging.xcodeproj -scheme Vervanging -destination "generic/platform=iOS Simulator" -derivedDataPath ios/DerivedData -packageCachePath "$PWD/ios/DerivedData/PackageCache" -quiet && echo "$PWD/ios/DerivedData/Build/Products/Debug-iphonesimulator/Vervanging.app"
+- Simulator build for ui: xcodebuild build -project ios/Vervanging.xcodeproj -scheme Vervanging -destination "generic/platform=iOS Simulator" -derivedDataPath ios/DerivedData -quiet && echo ios/DerivedData/Build/Products/Debug-iphonesimulator/Vervanging.app
 
 The commands every agent uses are in `factory.yaml` › `commands` (`setup`, `verify`, `serve`, `checks`). Run them
 from the repo root of your worktree; never invent another way to run the tests.
