@@ -136,7 +136,7 @@ A key missing from `factory.yaml` takes its core default.
 5. **Look around each assertion** for a few minutes: the same action with empty, invalid or repeated input, after a
    reload or a restart. What breaks an acceptance criterion or is plainly wrong goes under "Also seen" with steps a
    person can follow. It does not change the counts or the verdict; the lead routes it. For a `simulator` assertion,
-   look only at the screenshots its two sessions gave (every device, both runs); start no extra session.
+   look only at the screenshots its two sessions gave (every device and display, both runs); start no extra session.
 6. **Holdout scenarios.** If `acceptance/` exists on `origin/<baseRefName>`, read it from there, never from the PR
    head, in two steps that must each succeed: `git archive -o <tar> origin/<baseRefName> acceptance`, then
    `tar -xf <tar> -C <tmp>`, with `<tmp>` a temporary folder and `<tar>` a file, both outside the worktree. Delete
@@ -224,8 +224,14 @@ absolute path:
   assertion that needs those is unchecked, "reached only by taps, which a simulator session cannot do". It reads no
   accessibility tree: a "then" that needs one (a label a screen reader speaks, a trait, an element the screen does
   not show) is unchecked, "needs an accessibility-tree read, which the simulator surface cannot do yet".
-- Read every screenshot (the image) and judge the "then" on each device. Passed needs it on every device, in both
-  runs.
+- Read every screenshot (the image) and judge the "then" on each device. A device with several displays gives one
+  screenshot per display, and its line names the display (`display <id>: <name>`). **Which displays are judged:**
+  when the "then" names the display or displays it is about, only those; otherwise every display. Passed needs the
+  "then" on every judged display, on every device, in both runs. A judged display that shows something else is
+  failed. A judged display that drew nothing (a black or blank capture) is unchecked, "display <id> drew nothing",
+  never passed. A black capture alone never takes a display out of the judging. A display can come out black (seen
+  on a foldable's larger display, while its smaller one showed the screen), so a contract for such a device names
+  the display it is about.
 - **Exit 0:** judge the screenshots. **Exit 1:** one step failed, and the helper's last message names it. The
   preflight showed the machine ready, so a step that depends on the head is the head's failure; unchecked is only for
   a message that shows a machine or tool limit, or that cannot be told apart. Read the rows from the top: the first

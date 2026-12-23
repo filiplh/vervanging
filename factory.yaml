@@ -7,7 +7,7 @@
 # Every key, its type and its default: docs/factory-yaml.md in the factory repo.
 # Changing this file is a human gate (H4): agents propose, a person approves.
 
-factory: 0.116.1        # the core version this repo is pinned to; factory-update bumps it in a PR
+factory: 0.116.4        # the core version this repo is pinned to; factory-update bumps it in a PR
 
 project:
   repo: filiplh/vervanging            # owner/name
@@ -62,4 +62,4 @@ deploy:                             # one entry per thing that gets deployed; ea
     environments:
       production: { when: manual, approve: first, url: 'https://vervanging.filip-lhommelet.workers.dev' }
 
-# packs: []                         # optional packs, off by default
+packs: [ui, design]                 # optional packs: screens checks and design guidance for the iPhone app (owner, 2026-12-23)

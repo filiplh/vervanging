@@ -47,13 +47,19 @@ Core skills find the plan, the decisions, the spike write-ups and the grill file
   read it).
 - Local serving: Python's `http.server` (`commands.serve`), so nothing is installed.
 - The native iPhone app (phase 3, ADR-003) lives in `ios/`: Swift and SwiftUI with the system's Liquid Glass, built
-  with Xcode 27.2, minimum iOS 27.0. The rules are a pure Swift package that imports only Foundation; the screens use
-  it and never compute rules themselves. No third-party Swift packages without a person's approval (see Dependencies).
+  with the Xcode installed on the Mac (no version is pinned; the owner keeps it current), minimum iOS 27.0. The rules
+  are a pure Swift package that imports only Foundation; the screens use it and never compute rules themselves. No
+  third-party Swift packages without a person's approval (see Dependencies).
 - The match rules exist twice while the web app lives: `public/js` and the Swift package. Both test suites run the
   shared examples in `shared/examples/` and must give exactly the same output. While the web app lives, the JS rules
   change only for bug fixes, and each fix lands in Swift too, with an updated example when the runner prints the
   changed behaviour, otherwise with a unit test in each suite (plan decisions #36, #45; ADR-003 says what the examples
   cover).
+- The ui and design packs (`factory.yaml` › `packs`) look at the iPhone app's screens in the simulator. The web app
+  gets no ui lines: it changes only for bug fixes, and its screens are not checked by the packs.
+- Colour modes for ui: light and dark
+- Simulator devices for ui: iPhone 17 Pro (iOS 27.2); iPhone Duo (iOS 27.2)
+- Simulator build for ui: xcodebuild build -project ios/Vervanging.xcodeproj -scheme Vervanging -destination "generic/platform=iOS Simulator" -derivedDataPath ios/DerivedData -quiet && echo ios/DerivedData/Build/Products/Debug-iphonesimulator/Vervanging.app
 
 The commands every agent uses are in `factory.yaml` › `commands` (`setup`, `verify`, `serve`, `checks`). Run them
 from the repo root of your worktree; never invent another way to run the tests.
