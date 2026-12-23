@@ -47,8 +47,9 @@ Core skills find the plan, the decisions, the spike write-ups and the grill file
   read it).
 - Local serving: Python's `http.server` (`commands.serve`), so nothing is installed.
 - The native iPhone app (phase 3, ADR-003) lives in `ios/`: Swift and SwiftUI with the system's Liquid Glass, built
-  with Xcode 27.2, minimum iOS 27.0. The rules are a pure Swift package that imports only Foundation; the screens use
-  it and never compute rules themselves. No third-party Swift packages without a person's approval (see Dependencies).
+  with the Xcode installed on the Mac (no version is pinned; the owner keeps it current), minimum iOS 27.0. The rules
+  are a pure Swift package that imports only Foundation; the screens use it and never compute rules themselves. No
+  third-party Swift packages without a person's approval (see Dependencies).
 - The match rules exist twice while the web app lives: `public/js` and the Swift package. Both test suites run the
   shared examples in `shared/examples/` and must give exactly the same output. While the web app lives, the JS rules
   change only for bug fixes, and each fix lands in Swift too, with an updated example when the runner prints the
