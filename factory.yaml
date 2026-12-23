@@ -62,4 +62,4 @@ deploy:                             # one entry per thing that gets deployed; ea
     environments:
       production: { when: manual, approve: first, url: 'https://vervanging.filip-lhommelet.workers.dev' }
 
-# packs: []                         # optional packs, off by default
+packs: [ui, design]                 # optional packs: screens checks and design guidance for the iPhone app (owner, 2026-12-23)

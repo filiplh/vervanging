@@ -54,6 +54,11 @@ Core skills find the plan, the decisions, the spike write-ups and the grill file
   change only for bug fixes, and each fix lands in Swift too, with an updated example when the runner prints the
   changed behaviour, otherwise with a unit test in each suite (plan decisions #36, #45; ADR-003 says what the examples
   cover).
+- The ui and design packs (`factory.yaml` › `packs`) look at the iPhone app's screens in the simulator. The web app
+  gets no ui lines: it changes only for bug fixes, and its screens are not checked by the packs.
+- Colour modes for ui: light and dark
+- Simulator devices for ui: iPhone 17 Pro (iOS 27.2); iPhone Duo (iOS 27.2)
+- Simulator build for ui: xcodebuild build -project ios/Vervanging.xcodeproj -scheme Vervanging -destination "generic/platform=iOS Simulator" -derivedDataPath ios/DerivedData -packageCachePath "$PWD/ios/DerivedData/PackageCache" -quiet && echo "$PWD/ios/DerivedData/Build/Products/Debug-iphonesimulator/Vervanging.app"
 
 The commands every agent uses are in `factory.yaml` › `commands` (`setup`, `verify`, `serve`, `checks`). Run them
 from the repo root of your worktree; never invent another way to run the tests.
