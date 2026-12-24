@@ -138,6 +138,52 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(waitUntil { self.isPhoneLive() }, "a landscape phone keeps the minutes above the court")
     }
 
+    /// The tabs on a phone-sized screen (#302): the iPhone 17 Pro has the app's bar at the bottom, where the system tab
+    /// bar sat, upright and turned, also with the wide layout's threshold lowered so the turned phone takes the wide
+    /// setup (the tabs follow their own threshold, the inner screen's 600 × 600 pt), with Start above it. The Duo's
+    /// outer screen has the app's own rail on the right, clear of the setup's rows and of Start, with its safe area as
+    /// it was.
+    @MainActor
+    func testThePhoneSizedScreensKeepTheirTabs() throws {
+        try plantRoster(12)
+        app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
+        launchOnSetup()
+        try XCTSkipIf(isWideScreen(), "the Duo's inner screen has the header or the rail")
+        if app.isDuoOuterScreen {
+            XCTAssertTrue(app.showsOwnTabs, "the Duo's outer screen shows the app's own tabs")
+            let spelers = app.tabButton("Spelers").frame, match = app.tabButton("Match").frame
+            XCTAssertLessThanOrEqual(spelers.maxY, match.minY + 1, "Spelers is above Match")
+            let rail = spelers.union(match)
+            let row = app.buttons["setup.present.4"]
+            reveal(row)
+            XCTAssertLessThanOrEqual(row.frame.maxX, rail.minX + 1, "the setup's rows end left of the rail")
+            let start = app.buttons["setup.start"]
+            XCTAssertTrue(start.appears(timeout: 5))
+            XCTAssertFalse(start.frame.intersects(rail), "Start is clear of the rail")
+            save("tabs-setup-duo-outer")
+            return
+        }
+        checkPhoneBar("upright")
+        try turnToLandscape()
+        XCTAssertTrue(waitUntil { abs(self.app.tabButton("Spelers").frame.midY - self.app.tabButton("Match").frame.midY) < 1 },
+                      "turned, the tabs stay side by side")
+        checkPhoneBar("turned")
+        save("tabs-setup-phone-turned")
+    }
+
+    /// The phone's bar: read as a tab bar, the two tabs side by side at the bottom, and setup's Start bar above it.
+    @MainActor private func checkPhoneBar(_ when: String) {
+        let bar = app.tabBars.firstMatch
+        XCTAssertTrue(bar.exists, "the phone's tabs read as a tab bar \(when)")
+        XCTAssertTrue(bar.buttons["tabs.match"].exists, "Match is in it \(when)")
+        let spelers = app.tabButton("Spelers").frame, match = app.tabButton("Match").frame
+        XCTAssertEqual(spelers.midY, match.midY, accuracy: 1, "the tabs sit side by side \(when)")
+        XCTAssertGreaterThan(bar.frame.minY, window().frame.maxY - 120, "the bar is at the bottom \(when)")
+        let actions = app.descendants(matching: .any)["setup.actions"]
+        XCTAssertTrue(actions.appears(timeout: 5), "setup's Start bar is there \(when)")
+        XCTAssertLessThanOrEqual(actions.frame.maxY, bar.frame.minY + 1, "Start's bar sits above the tabs \(when)")
+    }
+
     // MARK: - The wide arrangement (#143)
 
     /// The turned wide live screen puts the boards and the court on the left, the stat sheet on the right, both from the
@@ -651,6 +697,7 @@ final class WideLayoutUITests: XCTestCase {
         let done = app.buttons["setup.keyboardDone"]
 
         reveal(field, in: list)
+        let restingMatch = app.isDuoOuterScreen ? app.tabButton("Match").frame : nil
         field.tap()
         XCTAssertTrue(keyboard.appears(timeout: 5), "the keyboard is up")
         field.typeText("Ajax")
@@ -659,10 +706,23 @@ final class WideLayoutUITests: XCTestCase {
         let start = app.buttons["setup.start"]
         XCTAssertTrue(waitUntil { !start.exists }, "the Start bar leaves while typing")
         save(wide ? "setup-wide-keyboard-typing" : "setup-phone-keyboard-typing")
+        if restingMatch != nil {
+            // The prediction strip above the keys covers part of the screen outside the keyboard's reported frame.
+            for title in ["Spelers", "Match"] {
+                XCTAssertTrue(app.waitUntilTabCanBeTapped(title), "\(title) is reachable while typing")
+                XCTAssertLessThanOrEqual(app.tabButton(title).frame.maxY, done.frame.maxY,
+                                         "\(title) stays above the keyboard and its prediction strip")
+            }
+        }
         XCTAssertTrue(done.isHittable, "Klaar is free to tap")
         done.tap()
         XCTAssertTrue(waitUntil { !keyboard.exists }, "Klaar hides the keyboard")
         XCTAssertTrue(waitUntil { start.exists && start.isHittable }, "the Start bar is back")
+        if let restingMatch {
+            XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"))
+            XCTAssertEqual(app.tabButton("Match").frame.midY, restingMatch.midY, accuracy: 1)
+            XCTAssertTrue(app.tabButton("Match").isSelected)
+        }
         XCTAssertEqual(field.value as? String, "Ajax", "what was typed stays")
         save(wide ? "setup-wide-keyboard-klaar" : "setup-phone-keyboard-klaar")
 
@@ -682,6 +742,17 @@ final class WideLayoutUITests: XCTestCase {
         let to = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0))
         from.press(forDuration: 0.05, thenDragTo: to)
         XCTAssertTrue(waitUntil { !keyboard.exists }, "dragging the setup down hides the keyboard")
+
+        if restingMatch != nil {
+            // A rail centred in just the space above the keyboard can put Spelers under the system status icons.
+            // XCUITest still reports it as hittable there, so check the tap itself.
+            reveal(field, in: list)
+            field.tap()
+            XCTAssertTrue(done.appearsAndStill(timeout: 5))
+            app.tabButton("Spelers").tap()
+            XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
+            XCTAssertTrue(keyboard.waitUntilGone())
+        }
     }
 
     /// The layout is taken from the window, so it does not change while the page scrolls (on the inner screen the
