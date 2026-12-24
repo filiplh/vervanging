@@ -7,7 +7,7 @@
     numeral <path d="M10.6 10.8h11l-.5 2.5a22 22 0 0 0-5.3 9.4h-4a26 26 0 0 1 5.2-8.8h-7Z"/> filled
     hem     <path d="M5.2 25.5a96 96 0 0 0 21.6 0"/> stroke 1.5
   Outlined with CoreGraphics (copy(strokingWithWidth:), union, subtracting), then the 32-unit box scaled to 71, 88
-  and 114 units for the S, M and L scales: M is the ink height of the court symbol it replaces (#138).
+  and 114 units for the S, M and L scales: M is about the ink height of the court symbol it replaces (#138).
 -->
 <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="3300" height="2200">
  <g id="Notes">

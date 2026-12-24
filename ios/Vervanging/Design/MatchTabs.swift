@@ -76,7 +76,8 @@ enum TabPlacement: Equatable {
 ///
 /// VoiceOver reads each tab as its name, a button, and "selected" for the selected one; the marks are decoration and
 /// read nothing, so the 7 on the jersey is never read. The names keep a fixed size, as the system's tab bar does, and
-/// a long press shows the tab enlarged when the text size is one of the accessibility sizes.
+/// the tabs offer the system's large content viewer for the accessibility text sizes (⚠ the long press that shows it
+/// was not tried in the simulator).
 struct MatchTabs: View {
     @Binding var selection: AppTab
     /// `.vertical` for the rail, `.horizontal` for the header.
@@ -99,8 +100,7 @@ struct MatchTabs: View {
         }
         .padding(4)
         .frame(width: axis == .vertical ? Self.railWidth : nil)
-        // The glass is behind the tabs, not around them: wrapped in the glass, each tab showed up a second time for
-        // accessibility, with its mark as a button named after the symbol.
+        // The system's Liquid Glass, in the pair's shape, behind the tabs.
         .background {
             Color.clear.glassEffect(.regular, in: .rect(cornerRadius: axis == .vertical ? 24 : 20))
         }
@@ -132,6 +132,7 @@ struct MatchTabs: View {
         .accessibilityLabel(Text(tab.title))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier(tab.testIdentifier)
+        .accessibilityShowsLargeContentViewer()
     }
 
     @ViewBuilder private func label(_ tab: AppTab, selected: Bool) -> some View {
