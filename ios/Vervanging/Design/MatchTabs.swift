@@ -83,6 +83,11 @@ struct MatchTabs: View {
     let axis: Axis
 
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
+
+    /// The selected tab's edge, so the board stands off the glass: as in the proposal, a little lighter in dark mode,
+    /// and stronger with Increase Contrast.
+    private var ring: Double { contrast == .increased ? 0.55 : scheme == .dark ? 0.3 : 0.2 }
 
     /// The rail's width, which the rail's column on the right must have room for.
     static let railWidth: CGFloat = 70
@@ -116,8 +121,7 @@ struct MatchTabs: View {
                 .background {
                     if selected {
                         shape.fill(WisselColors.board)
-                            .overlay(shape.strokeBorder(WisselColors.boardText.opacity(contrast == .increased ? 0.5 : 0.18),
-                                                        lineWidth: 1))
+                            .overlay(shape.strokeBorder(WisselColors.boardText.opacity(ring), lineWidth: 1))
                     }
                 }
                 .contentShape(shape)

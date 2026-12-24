@@ -21,8 +21,13 @@ final class TabBarUITests: XCTestCase {
     @MainActor override func setUp() async throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
-        XCUIDevice.shared.appearance = ProcessInfo.processInfo.environment["VERVANGING_APPEARANCE"] == "dark"
-            ? .dark : .light
+        // With `TEST_RUNNER_VERVANGING_APPEARANCE=dark` (or `light`) the tests run in that mode; otherwise in the
+        // simulator's own.
+        switch ProcessInfo.processInfo.environment["VERVANGING_APPEARANCE"] {
+        case "dark": XCUIDevice.shared.appearance = .dark
+        case "light": XCUIDevice.shared.appearance = .light
+        default: break
+        }
         storageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("tabbar-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
@@ -33,7 +38,7 @@ final class TabBarUITests: XCTestCase {
 
     @MainActor override func tearDown() async throws {
         XCUIDevice.shared.orientation = .portrait
-        XCUIDevice.shared.appearance = .light
+        if ProcessInfo.processInfo.environment["VERVANGING_APPEARANCE"] != nil { XCUIDevice.shared.appearance = .light }
         app?.terminate()
         if let storageDir { try? FileManager.default.removeItem(at: storageDir) }
     }
@@ -169,10 +174,10 @@ final class TabBarUITests: XCTestCase {
     }
 
     /// ⚠ The Duo's inner screen upright, in the debug canvas on an upright phone (the simulator cannot unfold the Duo):
-    /// the two tabs sit side by side in the header, centred, above the navigation bar, Spelers on the left.
+    /// the two tabs sit side by side in the header, centred, above the navigation bar, Spelers on the left. The canvas
+    /// is the whole window's size, so it runs on the Duo's outer screen too.
     @MainActor
     func testTheInnerScreenUprightCentresTheTabsInTheHeader() throws {
-        try XCTSkipIf(app.isDuoOuterScreen, "the canvas runs on the iPhone 17 Pro; the Duo's outer screen cuts it")
         try plantRoster()
         let canvas = launchInCanvas("669x951@50,0,20,0")
         let scale = canvas.frame.width / 669
@@ -196,10 +201,10 @@ final class TabBarUITests: XCTestCase {
     }
 
     /// ⚠ The Duo's inner screen turned, in the debug canvas on a turned phone: the two tabs are stacked in the rail on
-    /// the right, in the 83 pt column beside the time, Spelers above Match.
+    /// the right, in the 83 pt column beside the time, Spelers above Match. On the Duo's outer screen, which does not
+    /// turn, the canvas is drawn smaller on the upright screen; the checks are the same.
     @MainActor
     func testTheInnerScreenTurnedStacksTheTabsInTheRail() throws {
-        try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn in the simulator")
         try plantRoster()
         XCUIDevice.shared.orientation = .landscapeLeft
         let canvas = launchInCanvas("951x669@0,0,31,83")
