@@ -74,10 +74,18 @@ struct RootView: View {
                     .safeAreaPadding(.trailing, placement == .rail ? railColumn - trailingInset : 0)
             }
             if placement == .rail, tabsShown {
-                MatchTabs(selection: $screen, style: .rail)
+                GeometryReader { proxy in
+                    VStack(spacing: 0) {
+                        // Balance the bottom inset to centre the rail in the window. As the keyboard
+                        // rises, the spacer shrinks so the rail stays above it and below the status icons.
+                        Spacer(minLength: 0).frame(maxHeight: proxy.safeAreaInsets.bottom)
+                        MatchTabs(selection: $screen, style: .rail)
+                            .padding(.vertical, 8)
+                    }
                     .frame(width: railColumn)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                    .ignoresSafeArea()
+                }
+                .ignoresSafeArea(.container, edges: .trailing)
             }
             // The phone's bar sits where the system tab bar sat: centred, its bottom on the safe area's.
             if placement == .tabBar, tabsShown {

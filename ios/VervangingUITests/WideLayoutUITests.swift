@@ -697,6 +697,7 @@ final class WideLayoutUITests: XCTestCase {
         let done = app.buttons["setup.keyboardDone"]
 
         reveal(field, in: list)
+        let restingMatch = app.isDuoOuterScreen ? app.tabButton("Match").frame : nil
         field.tap()
         XCTAssertTrue(keyboard.appears(timeout: 5), "the keyboard is up")
         field.typeText("Ajax")
@@ -705,10 +706,23 @@ final class WideLayoutUITests: XCTestCase {
         let start = app.buttons["setup.start"]
         XCTAssertTrue(waitUntil { !start.exists }, "the Start bar leaves while typing")
         save(wide ? "setup-wide-keyboard-typing" : "setup-phone-keyboard-typing")
+        if restingMatch != nil {
+            // The prediction strip above the keys covers part of the screen outside the keyboard's reported frame.
+            for title in ["Spelers", "Match"] {
+                XCTAssertTrue(app.waitUntilTabCanBeTapped(title), "\(title) is reachable while typing")
+                XCTAssertLessThanOrEqual(app.tabButton(title).frame.maxY, done.frame.maxY,
+                                         "\(title) stays above the keyboard and its prediction strip")
+            }
+        }
         XCTAssertTrue(done.isHittable, "Klaar is free to tap")
         done.tap()
         XCTAssertTrue(waitUntil { !keyboard.exists }, "Klaar hides the keyboard")
         XCTAssertTrue(waitUntil { start.exists && start.isHittable }, "the Start bar is back")
+        if let restingMatch {
+            XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"))
+            XCTAssertEqual(app.tabButton("Match").frame.midY, restingMatch.midY, accuracy: 1)
+            XCTAssertTrue(app.tabButton("Match").isSelected)
+        }
         XCTAssertEqual(field.value as? String, "Ajax", "what was typed stays")
         save(wide ? "setup-wide-keyboard-klaar" : "setup-phone-keyboard-klaar")
 
@@ -728,6 +742,17 @@ final class WideLayoutUITests: XCTestCase {
         let to = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0))
         from.press(forDuration: 0.05, thenDragTo: to)
         XCTAssertTrue(waitUntil { !keyboard.exists }, "dragging the setup down hides the keyboard")
+
+        if restingMatch != nil {
+            // A rail centred in just the space above the keyboard can put Spelers under the system status icons.
+            // XCUITest still reports it as hittable there, so check the tap itself.
+            reveal(field, in: list)
+            field.tap()
+            XCTAssertTrue(done.appearsAndStill(timeout: 5))
+            app.tabButton("Spelers").tap()
+            XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
+            XCTAssertTrue(keyboard.waitUntilGone())
+        }
     }
 
     /// The layout is taken from the window, so it does not change while the page scrolls (on the inner screen the
