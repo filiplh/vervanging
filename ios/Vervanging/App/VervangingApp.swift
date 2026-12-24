@@ -84,6 +84,8 @@ struct RootView: View {
                 TabBarContainer(tabs: MatchTabs(selection: $screen, style: .bar))
                     .fixedSize()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    // Keep the bar behind the keyboard. The form still needs to scroll above it.
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
             }
         }
         #if DEBUG

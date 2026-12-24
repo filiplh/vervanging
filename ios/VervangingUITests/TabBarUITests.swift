@@ -161,6 +161,34 @@ final class TabBarUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Match"].exists, "Match's screen went with its tab")
     }
 
+    /// The phone bar stays at the bottom, behind the keyboard, instead of covering the plan while typing (#308).
+    @MainActor
+    func testThePhoneBarStaysAtTheBottomWhileTypingTheOpponent() throws {
+        try plantRoster()
+        launch()
+        try XCTSkipIf(app.isDuoOuterScreen, "The Duo outer screen uses the side rail.")
+        app.openTab("Match")
+        checkBottomBar("before typing")
+        let bar = app.tabBars.firstMatch
+        let restingFrame = bar.frame
+
+        tapReveal(app.textFields["setup.opponent"])
+        let keyboard = app.keyboards.firstMatch
+        let done = app.buttons["setup.keyboardDone"]
+        XCTAssertTrue(keyboard.appearsAndStill(timeout: 5))
+        XCTAssertTrue(done.appearsAndStill(timeout: 5))
+        save("tabs-opponent-typing")
+        assertSame(bar.frame, restingFrame, "the keyboard must not lift the bar over the plan")
+
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+        XCTAssertTrue(keyboard.waitUntilGone())
+        XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"))
+        assertSame(bar.frame, restingFrame, "the bar is back in place after Klaar")
+        checkTabs(selected: "Match", other: "Spelers", "after Klaar")
+        save("tabs-opponent-done")
+    }
+
     /// On an empty roster (a clean install) the tabs are the same two, and Toevoegen in the page stays clear of them.
     @MainActor
     func testTheTabsOnAnEmptyRoster() throws {
