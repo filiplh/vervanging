@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The app's two destinations, Spelers and Match, in that order (#100, #302).
 enum AppTab: String, CaseIterable, Hashable, Identifiable {
@@ -29,18 +30,20 @@ enum AppTab: String, CaseIterable, Hashable, Identifiable {
     var testIdentifier: String { "tabs.\(rawValue)" }
 }
 
-/// Where the tabs sit (#302, the owner's approved proposal for the iPhone Duo).
+/// Where the tabs sit (#302, the owner's approved proposal).
 ///
-/// - ``tabBar``: the system tab bar, where the phone has it (the iPhone 17 Pro, upright or turned).
-/// - ``rail``: the app's own pair, stacked in a rail on the right, labels below the marks. On a window with a column
-///   on its right edge, which the Duo's outer screen has for the time (its system tab bar was a small, unlabelled rail
-///   in that column), and on the Duo's inner screen turned.
-/// - ``header``: the app's own pair side by side, centred at the top, labels beside the marks: the inner screen upright.
+/// - ``tabBar``: at the bottom, where the phone's system tab bar sits (the iPhone 17 Pro, upright or turned), as the
+///   app's own pair in the ``MatchTabs/Style/bar`` style. The system tab bar itself cannot show the approved selection
+///   (see ``MatchTabs``).
+/// - ``rail``: stacked in a rail on the right, labels below the marks. On a window with a column on its right edge,
+///   which the Duo's outer screen has for the time (its system tab bar was a small, unlabelled rail in that column),
+///   and on the Duo's inner screen turned.
+/// - ``header``: side by side, centred at the top, labels beside the marks: the inner screen upright.
 ///
 /// It looks at the window and its safe area, never at the device model, like ``WideLayout``. The inner screen is a
 /// window at least 600 pt both ways, so a turned phone (402 pt high) never counts; it does not use the wide layout's
 /// threshold, which UI tests lower to turn a phone into a stand-in for the inner screen, so those tests keep the
-/// phone's tab bar.
+/// phone's bar.
 /// ⚠ The safe areas of the Duo's screens come from the simulator (the outer screen) and from the owner's screenshot of
 /// #140 (the inner screen turned); the inner screen upright is a guess. Nobody has seen these placements on a real Duo.
 enum TabPlacement: Equatable {
@@ -69,19 +72,32 @@ enum TabPlacement: Equatable {
     }
 }
 
-/// The app's own tab pair for the rail and the header (#302): each tab a 44 pt-plus button with its mark and its
-/// name, in a Liquid Glass container like the system's tab bar. The selected tab sits on the near-black board with its
-/// mark in LED amber, its cut-outs showing the board, and its name in white, in light and dark mode alike; the other
-/// tab is an outlined mark with its name in ink.
+/// The app's own tab pair (#302): each tab a 44 pt-plus button with its mark and its name, on the system's Liquid
+/// Glass. The selected tab sits on the near-black board with its mark in LED amber, its cut-outs showing the board,
+/// and its name in white, in light and dark mode alike; the other tab is an outlined mark with its name in ink.
+///
+/// On the phone too (fix round 1 of #308): the system tab bar keeps its own light selection highlight on iOS 27.2 and
+/// ignores both the appearance's selection indicator colour and its indicator image (tried in the simulator), so it
+/// cannot show the near-black selected tab. The phone gets this pair in the ``Style/bar`` style instead, at the system
+/// tab bar's place and size.
 ///
 /// VoiceOver reads each tab as its name, a button, and "selected" for the selected one; the marks are decoration and
 /// read nothing, so the 7 on the jersey is never read. The names keep a fixed size, as the system's tab bar does, and
 /// the tabs offer the system's large content viewer for the accessibility text sizes (⚠ the long press that shows it
 /// was not tried in the simulator).
 struct MatchTabs: View {
+    /// How the pair is laid out.
+    enum Style {
+        /// The rail on the right: stacked, labels below the marks.
+        case rail
+        /// The header at the top: side by side, labels beside the marks.
+        case header
+        /// The phone's bar at the bottom: side by side, labels below the marks, as the system tab bar.
+        case bar
+    }
+
     @Binding var selection: AppTab
-    /// `.vertical` for the rail, `.horizontal` for the header.
-    let axis: Axis
+    let style: Style
 
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var scheme
@@ -92,17 +108,26 @@ struct MatchTabs: View {
 
     /// The rail's width, which the rail's column on the right must have room for.
     static let railWidth: CGFloat = 70
+    /// The bar's height: its tabs' 54 pt and the glass around them, as the system tab bar's 62 pt.
+    static let barHeight: CGFloat = 62
+
+    private var stacked: Bool { style == .rail }
+    private var marksAboveNames: Bool { style != .header }
 
     var body: some View {
-        let stack = axis == .vertical ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 2))
+        let stack = stacked ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 2))
         stack {
             ForEach(AppTab.allCases) { tab in destination(tab) }
         }
         .padding(4)
-        .frame(width: axis == .vertical ? Self.railWidth : nil)
+        .frame(width: style == .rail ? Self.railWidth : nil, height: style == .bar ? Self.barHeight : nil)
         // The system's Liquid Glass, in the pair's shape, behind the tabs.
         .background {
-            Color.clear.glassEffect(.regular, in: .rect(cornerRadius: axis == .vertical ? 24 : 20))
+            switch style {
+            case .bar: Color.clear.glassEffect(.regular, in: .capsule)
+            case .rail: Color.clear.glassEffect(.regular, in: .rect(cornerRadius: 24))
+            case .header: Color.clear.glassEffect(.regular, in: .rect(cornerRadius: 20))
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
@@ -110,18 +135,20 @@ struct MatchTabs: View {
 
     private func destination(_ tab: AppTab) -> some View {
         let selected = selection == tab
-        let shape = RoundedRectangle(cornerRadius: axis == .vertical ? 20 : 16, style: .continuous)
+        let shape = style == .bar ? AnyShape(Capsule())
+            : AnyShape(RoundedRectangle(cornerRadius: style == .rail ? 20 : 16, style: .continuous))
         return Button {
             selection = tab
         } label: {
             label(tab, selected: selected)
-                // The rail's tabs fill its width; the header's are 120 pt each, so the pair is about 248 pt wide.
-                .frame(maxWidth: axis == .vertical ? .infinity : nil, minHeight: axis == .vertical ? 70 : 46)
-                .frame(minWidth: axis == .vertical ? nil : 120)
+                // The rail's tabs fill its width (62 × 70 pt); the header's are 120 × 46 pt; the bar's 96 × 54 pt, so
+                // the bar is about the system tab bar's 200 × 62 pt.
+                .frame(maxWidth: stacked ? .infinity : nil, minHeight: style == .rail ? 70 : style == .bar ? 54 : 46)
+                .frame(minWidth: style == .header ? 120 : style == .bar ? 96 : nil)
                 .background {
                     if selected {
                         shape.fill(WisselColors.board)
-                            .overlay(shape.strokeBorder(WisselColors.boardText.opacity(ring), lineWidth: 1))
+                            .overlay(shape.stroke(WisselColors.boardText.opacity(ring), lineWidth: 1).padding(0.5))
                     }
                 }
                 .contentShape(shape)
@@ -136,22 +163,77 @@ struct MatchTabs: View {
     }
 
     @ViewBuilder private func label(_ tab: AppTab, selected: Bool) -> some View {
-        let stack = axis == .vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 9))
+        let stack = marksAboveNames ? AnyLayout(VStackLayout(spacing: style == .bar ? 3 : 6))
+            : AnyLayout(HStackLayout(spacing: 9))
         stack {
             Image(tab.mark(selected: selected))
                 // The 32-unit drawing is 88 units of a symbol's 100 at a point size: 30 pt in the rail, 27 pt in the
-                // header, as in the proposal.
-                .font(.system(size: axis == .vertical ? 34 : 30.7))
+                // header, as in the proposal, and 26 pt in the bar, about the system tab bar's own symbols.
+                .font(.system(size: style == .rail ? 34 : style == .header ? 30.7 : 29.5))
                 .foregroundStyle(selected ? WisselColors.signal : WisselColors.ink)
                 .accessibilityHidden(true)
             Text(tab.title)
-                .font(.system(size: axis == .vertical ? 12 : 15, weight: .semibold))
+                .font(.system(size: style == .header ? 15 : 12, weight: .semibold))
                 .tracking(-0.2)
                 .lineLimit(1)
                 .foregroundStyle(selected ? WisselColors.boardText : WisselColors.ink)
                 .fixedSize()
         }
     }
+}
+
+/// Hosts the phone's bar in a `UITabBar` with no items and no background of its own, so VoiceOver and the UI tests
+/// read it as a tab bar, as they read the system's: neither SwiftUI's `isTabBar` trait on the pair's container nor the
+/// tab bar trait on a plain `UIView` did (XCUITest showed both as a plain element on iOS 27.2). The UI tests keep rows
+/// clear of `app.tabBars.firstMatch`.
+struct TabBarContainer: UIViewRepresentable {
+    let tabs: MatchTabs
+
+    func makeUIView(context: Context) -> TabBarHostView { TabBarHostView(tabs) }
+
+    func updateUIView(_ view: TabBarHostView, context: Context) { view.host.rootView = tabs }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TabBarHostView, context: Context) -> CGSize? {
+        uiView.host.sizeThatFits(in: CGSize(width: proposal.width ?? .greatestFiniteMagnitude,
+                                            height: proposal.height ?? .greatestFiniteMagnitude))
+    }
+}
+
+/// The UIKit view behind ``TabBarContainer``: an empty, transparent `UITabBar` holding the SwiftUI pair, which draws
+/// the glass and the tabs and takes the taps.
+final class TabBarHostView: UITabBar {
+    let host: UIHostingController<MatchTabs>
+
+    init(_ tabs: MatchTabs) {
+        host = UIHostingController(rootView: tabs)
+        super.init(frame: .zero)
+        let appearance = UITabBarAppearance()
+        appearance.configureWithTransparentBackground()
+        standardAppearance = appearance
+        scrollEdgeAppearance = appearance
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        isAccessibilityElement = false
+        accessibilityTraits = .tabBar
+    }
+
+    override var accessibilityElements: [Any]? {
+        get { [host.view as Any] }
+        set {}
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize { host.sizeThatFits(in: size) }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
 }
 
 extension View {

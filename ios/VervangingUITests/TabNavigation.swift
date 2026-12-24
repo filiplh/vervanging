@@ -8,10 +8,10 @@ import XCTest
 /// point {-1, -1} and tapped beside the tab bar, so the Match screen never opened. So: wait until the tab is hittable
 /// and holds still, tap it, wait for its screen, and tap once more if the screen did not come.
 extension XCUIApplication {
-    /// The tab's button: in the system tab bar on the iPhone 17 Pro, in the app's own pair (#302) on the iPhone Duo
-    /// (the rail on the right, or the header on the inner screen upright). iOS 27 shows each tab as a button with the
-    /// tab's title; the app's own tabs carry `tabs.<title in lower case>` as well, since the live screen's back button
-    /// is called "Match" too.
+    /// The tab's button, in the app's own pair (#302): the bar at the bottom on the iPhone 17 Pro, the rail on the right
+    /// or the header on the iPhone Duo. Each tab is a button with the tab's title and `tabs.<title in lower case>`,
+    /// since the live screen's back button is called "Match" too. Without them (a build before #302), the system tab
+    /// bar's button.
     @MainActor func tabButton(_ title: String) -> XCUIElement {
         let own = buttons["tabs.\(title.lowercased())"]
         if own.exists { return own }
@@ -19,7 +19,7 @@ extension XCUIApplication {
         return inTabBar.exists ? inTabBar : buttons[title].firstMatch
     }
 
-    /// Whether the tabs are the app's own pair (#302) rather than the system tab bar.
+    /// Whether the app's own tabs (#302) are on screen.
     @MainActor var showsOwnTabs: Bool { buttons["tabs.spelers"].exists }
 
     /// The iPhone Duo's outer screen, which does not turn to landscape in the simulator (#263, the same rule as #265):

@@ -19,10 +19,10 @@ struct VervangingApp: App {
 /// screen (#102) opened from setup's Start. The app opens on Spelers, or on the live screen when a match is running,
 /// so the coach gets back to it after a force-quit (`defaultView` in `public/js/app.js`).
 ///
-/// The tabs are a jersey and a basketball (#302). Where they sit depends on the window (``TabPlacement``): in the
-/// system tab bar on a phone, and in the app's own pair (``MatchTabs``) on the iPhone Duo, in a rail on the right or
-/// at the top. Either way one `TabView` holds both screens, so a fold or a turn that moves the tabs keeps each screen
-/// as it was. The live screen hides the tabs, as before.
+/// The tabs are a jersey and a basketball (#302), in the app's own pair (``MatchTabs``) on the system's glass. Where
+/// they sit depends on the window (``TabPlacement``): at the bottom where the phone's tab bar sits, and on the iPhone
+/// Duo in a rail on the right or at the top. One `TabView` holds both screens, with its own tab bar hidden, so a fold
+/// or a turn that moves the tabs keeps each screen as it was. The live screen hides the tabs, as before.
 struct RootView: View {
     private enum MatchRoute: Hashable { case live }
 
@@ -40,7 +40,6 @@ struct RootView: View {
 
     init(canvasColumn: CGFloat = 0) {
         self.canvasColumn = canvasColumn
-        Self.tintTheTabBar()
         let stored = MatchStore.standard().load()
         let model = stored.map { LiveModel(match: $0, store: MatchStore.standard()) }
         let running = model?.isRunning == true
@@ -67,7 +66,7 @@ struct RootView: View {
             // down for a safe area only SwiftUI knows of (seen in the debug canvas), and would cover the tabs.
             VStack(spacing: 0) {
                 if placement == .header, tabsShown {
-                    MatchTabs(selection: $screen, axis: .horizontal)
+                    MatchTabs(selection: $screen, style: .header)
                         .padding(.vertical, 6)
                 }
                 tabs
@@ -75,10 +74,16 @@ struct RootView: View {
                     .safeAreaPadding(.trailing, placement == .rail ? railColumn - trailingInset : 0)
             }
             if placement == .rail, tabsShown {
-                MatchTabs(selection: $screen, axis: .vertical)
+                MatchTabs(selection: $screen, style: .rail)
                     .frame(width: railColumn)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                     .ignoresSafeArea()
+            }
+            // The phone's bar sits where the system tab bar sat: centred, its bottom on the safe area's.
+            if placement == .tabBar, tabsShown {
+                TabBarContainer(tabs: MatchTabs(selection: $screen, style: .bar))
+                    .fixedSize()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
         }
         #if DEBUG
@@ -115,25 +120,9 @@ struct RootView: View {
         }
     }
 
-    /// The system tab bar's item: the filled mark for the selected tab, the outlined one for the other.
+    /// The hidden system tab bar's item, kept to name each tab.
     private func tabLabel(_ tab: AppTab) -> some View {
         Label { Text(tab.title) } icon: { Image(tab.mark(selected: screen == tab)) }
-    }
-
-    /// The system tab bar's selected tab in amber: dark amber on the light bar, LED amber on the dark one (the colour
-    /// set's own values, with Increase Contrast too). Set on the tab bar's items alone: a tint on the TabView reached
-    /// every control in the screens (Naar Spelers, the + in the bar), and the tab bar takes its tint from SwiftUI, not
-    /// from its appearance proxy. The other items keep the system's colours.
-    private static func tintTheTabBar() {
-        guard let amber = UIColor(named: WisselColors.Name.signalText) else { return }
-        let appearance = UITabBarAppearance()
-        for item in [appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance,
-                     appearance.compactInlineLayoutAppearance] {
-            item.selected.iconColor = amber
-            item.selected.titleTextAttributes = [.foregroundColor: amber]
-        }
-        UITabBar.appearance().standardAppearance = appearance
-        UITabBar.appearance().scrollEdgeAppearance = appearance
     }
 
     /// A started match replaces the one before (setup asked first when it was still running) and opens live.
@@ -143,14 +132,18 @@ struct RootView: View {
     }
 }
 
-/// A tab's first screen: the system tab bar only where the tabs are in it. On the screen, not on its navigation stack,
-/// so the live screen pushed over setup still hides the tab bar itself.
+/// A tab's first screen: the system tab bar hidden (the app's own pair stands in for it), and on the phone room at the
+/// bottom for the bar, as the system tab bar left, so the screens' own bars (setup's Start) sit above it and lists end
+/// above it. On the screen, not on its navigation stack, so the live screen pushed over setup keeps its own layout.
 private struct TabContent: ViewModifier {
     let placement: TabPlacement
 
     func body(content: Content) -> some View {
         content
-            .toolbarVisibility(placement == .tabBar ? .automatic : .hidden, for: .tabBar)
+            .toolbarVisibility(.hidden, for: .tabBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if placement == .tabBar { Color.clear.frame(height: MatchTabs.barHeight) }
+            }
     }
 }
 

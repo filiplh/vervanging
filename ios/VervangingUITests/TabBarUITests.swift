@@ -131,8 +131,9 @@ final class TabBarUITests: XCTestCase {
     // MARK: - The jersey and the basketball (#302)
 
     /// A clean launch shows exactly two tabs, Spelers then Match, with Spelers selected; tapping one selects it and
-    /// opens its screen at once. Where the tabs sit depends on the screen: the system tab bar at the bottom on the
-    /// iPhone 17 Pro, the app's own rail on the right on the Duo's outer screen, clear of the roster and of Toevoegen.
+    /// opens its screen at once. Where the tabs sit depends on the screen: the app's bar at the bottom, where the
+    /// system tab bar sat, on the iPhone 17 Pro; the rail on the right on the Duo's outer screen, clear of the roster
+    /// and of Toevoegen.
     /// Saves a screenshot of each tab selected, for the marks (⚠ XCUITest cannot see which mark is drawn).
     @MainActor
     func testTwoTabsSpelersThenMatchWithSpelersSelected() throws {
@@ -144,7 +145,7 @@ final class TabBarUITests: XCTestCase {
             checkRail("on the Duo's outer screen")
             checkClearOfTheRoster()
         } else {
-            checkSystemTabBar("on a phone")
+            checkBottomBar("on a phone")
         }
         save("tabs-spelers")
 
@@ -223,7 +224,7 @@ final class TabBarUITests: XCTestCase {
         tapInCanvas("Spelers")
     }
 
-    /// A fold moves the tabs between the system tab bar and the rail with the window: with the inner screen's
+    /// A fold moves the tabs between the phone's bar and the rail with the window: with the inner screen's
     /// threshold lowered (`VERVANGING_TABS_INNER_MIN`, debug builds) a turned phone has the inner screen's shape, so
     /// each turn moves the tabs the way unfolding and folding the Duo would. After every turn the selected tab is
     /// still selected and hittable, the other is hittable, and each sits where it sat before in that orientation. The
@@ -233,11 +234,13 @@ final class TabBarUITests: XCTestCase {
         app.launchEnvironment["VERVANGING_TABS_INNER_MIN"] = "500x0"
         launch()
         try skipUnlessTheScreenTurns()
-        XCTAssertFalse(app.showsOwnTabs, "upright, the phone keeps the system tab bar")
+        checkBottomBar("upright")
         try turn(to: .landscapeLeft)
-        XCTAssertTrue(app.buttons["tabs.spelers"].appears(timeout: 5), "turned, the tabs move to the rail")
+        XCTAssertTrue(waitUntil { self.tab("Spelers").frame.maxY <= self.tab("Match").frame.minY + 1 },
+                      "turned, the tabs move to the rail")
         checkRail("turned like the inner screen")
         try turn(to: .portrait)
+        checkBottomBar("upright again")
         try turnTenTimes(selected: "Spelers", other: "Match", label: "fold-spelers")
         app.openTab("Match")
         XCTAssertTrue(waitUntil { self.tab("Match").isSelected }, "Match is selected after tapping it")
@@ -322,19 +325,26 @@ final class TabBarUITests: XCTestCase {
         checkTargets(scale: scale, when)
     }
 
-    /// The system tab bar, at the bottom: the phone's own place for the tabs.
-    @MainActor private func checkSystemTabBar(_ when: String) {
-        XCTAssertFalse(app.showsOwnTabs, "the tabs are in the system tab bar \(when)")
-        XCTAssertTrue(app.tabBars.buttons["Spelers"].exists, "Spelers is in the tab bar \(when)")
+    /// The phone's bar (fix round 1 of #308): the app's own pair at the bottom, centred, where the system tab bar sat,
+    /// read as a tab bar (so the other suites keep rows clear of it), Spelers left of Match, and the screen's own
+    /// navigation bar and content above it.
+    @MainActor private func checkBottomBar(_ when: String) {
+        XCTAssertTrue(app.showsOwnTabs, "the tabs are the app's own bar \(when)")
+        let bar = app.tabBars.firstMatch
+        XCTAssertTrue(bar.exists, "the bar reads as a tab bar \(when)")
+        XCTAssertTrue(bar.buttons["tabs.spelers"].exists, "Spelers is in that tab bar \(when)")
         let spelers = tab("Spelers").frame, match = tab("Match").frame
-        // The system's tab buttons overlap by a few points (seen on iOS 27.2), so the order is read from their centres.
-        XCTAssertLessThan(spelers.midX, match.midX, "Spelers is left of Match \(when)")
-        XCTAssertGreaterThan(spelers.minY, window().frame.height * 0.8, "the tab bar is at the bottom \(when)")
+        XCTAssertEqual(spelers.midY, match.midY, accuracy: 1, "the tabs sit side by side \(when)")
+        XCTAssertLessThanOrEqual(spelers.maxX, match.minX + 1, "Spelers is left of Match \(when)")
+        let window = window().frame
+        XCTAssertEqual(spelers.union(match).midX, window.midX, accuracy: 2, "the bar is centred \(when)")
+        XCTAssertGreaterThan(spelers.minY, window.maxY - 120, "the bar is at the bottom \(when)")
+        XCTAssertLessThanOrEqual(bar.frame.maxY, window.maxY - 20, "the bar is clear of the home indicator \(when)")
         checkTargets(scale: 1, when)
     }
 
-    /// Each tab is a target of at least 44 × 44 pt, at the canvas's `scale` (1 outside the canvas), and the app's own two
-    /// do not overlap (the system's tab buttons do, by a few points, and the system decides which one a tap there hits).
+    /// Each tab is a target of at least 44 × 44 pt, at the canvas's `scale` (1 outside the canvas), and the two do not
+    /// overlap.
     @MainActor private func checkTargets(scale: CGFloat, _ when: String) {
         let spelers = tab("Spelers").frame, match = tab("Match").frame
         for (title, frame) in [("Spelers", spelers), ("Match", match)] {

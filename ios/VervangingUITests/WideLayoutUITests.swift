@@ -138,10 +138,11 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(waitUntil { self.isPhoneLive() }, "a landscape phone keeps the minutes above the court")
     }
 
-    /// The tabs on a phone-sized screen (#302): the iPhone 17 Pro keeps the system tab bar at the bottom, upright and
-    /// turned, also with the wide layout's threshold lowered so the turned phone takes the wide setup (the tabs follow
-    /// their own threshold, the inner screen's 600 × 600 pt). The Duo's outer screen has the app's own rail on the
-    /// right, clear of the setup's rows and of Start, with its safe area as it was.
+    /// The tabs on a phone-sized screen (#302): the iPhone 17 Pro has the app's bar at the bottom, where the system tab
+    /// bar sat, upright and turned, also with the wide layout's threshold lowered so the turned phone takes the wide
+    /// setup (the tabs follow their own threshold, the inner screen's 600 × 600 pt), with Start above it. The Duo's
+    /// outer screen has the app's own rail on the right, clear of the setup's rows and of Start, with its safe area as
+    /// it was.
     @MainActor
     func testThePhoneSizedScreensKeepTheirTabs() throws {
         try plantRoster(12)
@@ -162,12 +163,25 @@ final class WideLayoutUITests: XCTestCase {
             save("tabs-setup-duo-outer")
             return
         }
-        XCTAssertFalse(app.showsOwnTabs, "a phone shows the system tab bar")
-        XCTAssertTrue(app.tabBars.buttons["Match"].exists, "Match is in the system tab bar")
+        checkPhoneBar("upright")
         try turnToLandscape()
-        XCTAssertTrue(waitUntil { !self.app.showsOwnTabs && self.app.tabBars.buttons["Match"].exists },
-                      "turned, the phone keeps the system tab bar")
+        XCTAssertTrue(waitUntil { abs(self.app.tabButton("Spelers").frame.midY - self.app.tabButton("Match").frame.midY) < 1 },
+                      "turned, the tabs stay side by side")
+        checkPhoneBar("turned")
         save("tabs-setup-phone-turned")
+    }
+
+    /// The phone's bar: read as a tab bar, the two tabs side by side at the bottom, and setup's Start bar above it.
+    @MainActor private func checkPhoneBar(_ when: String) {
+        let bar = app.tabBars.firstMatch
+        XCTAssertTrue(bar.exists, "the phone's tabs read as a tab bar \(when)")
+        XCTAssertTrue(bar.buttons["tabs.match"].exists, "Match is in it \(when)")
+        let spelers = app.tabButton("Spelers").frame, match = app.tabButton("Match").frame
+        XCTAssertEqual(spelers.midY, match.midY, accuracy: 1, "the tabs sit side by side \(when)")
+        XCTAssertGreaterThan(bar.frame.minY, window().frame.maxY - 120, "the bar is at the bottom \(when)")
+        let actions = app.descendants(matching: .any)["setup.actions"]
+        XCTAssertTrue(actions.appears(timeout: 5), "setup's Start bar is there \(when)")
+        XCTAssertLessThanOrEqual(actions.frame.maxY, bar.frame.minY + 1, "Start's bar sits above the tabs \(when)")
     }
 
     // MARK: - The wide arrangement (#143)
