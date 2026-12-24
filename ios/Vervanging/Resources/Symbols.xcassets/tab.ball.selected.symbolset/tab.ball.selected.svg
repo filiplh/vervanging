@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<!--
+  Custom SF Symbol "tab.ball.selected" for the Match tab, selected (#302): the basketball filled, with the seams cut out.
+  The approved drawings (#302, 2026-12-24), a 32 x 32 grid, round joins, butt caps:
+    ball    <circle cx="16" cy="16" r="13.8"/> stroke 2.35
+    seams   <path d="M16 2.4v27.2M2.4 16h27.2M6.15 6.4C13.1 11.6 13.1 20.4 6.15 25.6M25.85 6.4C18.9 11.6 18.9 20.4 25.85 25.6"/>
+            stroke 2.1 (filled) or 2.05 (outlined), the seams turned by -27 degrees around (16, 16)
+  Outlined with CoreGraphics (copy(strokingWithWidth:), union, subtracting), then the 32-unit box scaled to 71, 88
+  and 114 units for the S, M and L scales: M is the ink height of the court symbol it replaces (#138).
+-->
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="3300" height="2200">
+ <g id="Notes">
+  <rect height="2200" id="artboard" style="fill:white;opacity:1" width="3300" x="0" y="0"/>
+  <text style="stroke:none;fill:black;font-family:sans-serif;font-size:13;font-weight:bold;" transform="matrix(1 0 0 1 263.656 322)">Weight/Scale Variations</text>
+  <text id="template-version" style="stroke:none;fill:black;font-family:sans-serif;font-size:13;font-weight:bold;" transform="matrix(1 0 0 1 2952.79 1933)">Template v.2.0</text>
+  <text id="descriptive-name" style="stroke:none;fill:black;font-family:sans-serif;font-size:13;" transform="matrix(1 0 0 1 263.656 1933)">tab.ball.selected</text>
+ </g>
+ <g id="Guides">
+  <line id="Baseline-S" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263.656" x2="3036.34" y1="696" y2="696"/>
+  <line id="Capline-S" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263.656" x2="3036.34" y1="625.541" y2="625.541"/>
+  <line id="Baseline-M" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263.656" x2="3036.34" y1="1126" y2="1126"/>
+  <line id="Capline-M" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263.656" x2="3036.34" y1="1055.541" y2="1055.541"/>
+  <line id="Baseline-L" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263.656" x2="3036.34" y1="1556" y2="1556"/>
+  <line id="Capline-L" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263.656" x2="3036.34" y1="1485.541" y2="1485.541"/>
+  <line id="left-margin-Regular-S" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1000" x2="1000" y1="600.79" y2="720.12"/>
+  <line id="right-margin-Regular-S" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1087.0" x2="1087.0" y1="600.79" y2="720.12"/>
+  <line id="left-margin-Regular-M" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1000" x2="1000" y1="1030.79" y2="1150.12"/>
+  <line id="right-margin-Regular-M" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1108.0" x2="1108.0" y1="1030.79" y2="1150.12"/>
+  <line id="left-margin-Regular-L" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1000" x2="1000" y1="1460.79" y2="1580.12"/>
+  <line id="right-margin-Regular-L" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1140.0" x2="1140.0" y1="1460.79" y2="1580.12"/>
+ </g>
+ <g id="Symbols">
+  <g id="Regular-S" transform="matrix(1 0 0 1 1000 696)">
+   <path d="M76.726 -35.5C76.726 -17.15 61.85 -2.274 43.5 -2.274C25.15 -2.274 10.274 -17.15 10.274 -35.5C10.274 -53.85 25.15 -68.726 43.5 -68.726C61.85 -68.726 76.726 -53.85 76.726 -35.5ZM49.662 -41.255L44.518 -38.633L31.877 -63.444L27.725 -61.328L40.367 -36.518L35.222 -33.897C31.154 -40.435 24.067 -45.243 14.754 -46.852L13.961 -42.261C21.723 -40.92 27.619 -37.06 31.068 -31.78L15.556 -23.877L17.672 -19.725L33.184 -27.629C35.427 -21.735 35.084 -14.697 31.607 -7.628L35.788 -5.571C39.96 -14.052 40.235 -22.611 37.338 -29.745L42.482 -32.367L55.123 -7.556L59.275 -9.672L46.633 -34.482L51.778 -37.103C55.846 -30.565 62.933 -25.757 72.246 -24.148L73.039 -28.739C65.277 -30.08 59.381 -33.94 55.932 -39.22L71.444 -47.123L69.328 -51.275L53.816 -43.371C51.573 -49.265 51.916 -56.303 55.393 -63.372L51.212 -65.429C47.04 -56.948 46.765 -48.389 49.662 -41.255Z"/>
+  </g>
+  <g id="Regular-M" transform="matrix(1 0 0 1 1000 1126)">
+   <path d="M95.181 -35.5C95.181 -12.756 76.744 5.681 54 5.681C31.256 5.681 12.819 -12.756 12.819 -35.5C12.819 -58.244 31.256 -76.681 54 -76.681C76.744 -76.681 95.181 -58.244 95.181 -35.5ZM61.638 -42.632L55.262 -39.384L39.594 -70.135L34.448 -67.513L50.116 -36.762L43.74 -33.513C38.698 -41.616 29.914 -47.576 18.371 -49.57L17.388 -43.88C27.009 -42.217 34.316 -37.433 38.592 -30.89L19.365 -21.094L21.987 -15.948L41.213 -25.744C43.994 -18.439 43.569 -9.716 39.259 -0.955L44.441 1.595C49.612 -8.916 49.953 -19.525 46.362 -28.368L52.738 -31.616L68.406 -0.865L73.552 -3.487L57.884 -34.238L64.26 -37.487C69.302 -29.384 78.086 -23.424 89.629 -21.43L90.612 -27.12C80.991 -28.783 73.684 -33.567 69.408 -40.11L88.635 -49.906L86.013 -55.052L66.787 -45.256C64.006 -52.561 64.431 -61.284 68.741 -70.045L63.559 -72.595C58.388 -62.084 58.047 -51.475 61.638 -42.632Z"/>
+  </g>
+  <g id="Regular-L" transform="matrix(1 0 0 1 1000 1556)">
+   <path d="M123.348 -35.4C123.348 -5.936 99.464 17.948 70 17.948C40.536 17.948 16.652 -5.936 16.652 -35.4C16.652 -64.864 40.536 -88.748 70 -88.748C99.464 -88.748 123.348 -64.864 123.348 -35.4ZM79.895 -44.64L71.635 -40.431L51.337 -80.267L44.671 -76.871L64.969 -37.035L56.709 -32.826C50.176 -43.323 38.798 -51.044 23.844 -53.628L22.571 -46.256C35.034 -44.102 44.501 -37.905 50.039 -29.428L25.133 -16.737L28.529 -10.071L53.436 -22.762C57.038 -13.299 56.488 -1.997 50.904 9.352L57.617 12.655C64.316 -0.962 64.758 -14.705 60.105 -26.16L68.365 -30.369L88.663 9.467L95.329 6.071L75.031 -33.765L83.291 -37.974C89.824 -27.477 101.202 -19.756 116.156 -17.172L117.429 -24.544C104.966 -26.698 95.499 -32.895 89.961 -41.372L114.867 -54.063L111.471 -60.729L86.564 -48.038C82.962 -57.501 83.512 -68.803 89.096 -80.152L82.383 -83.455C75.684 -69.838 75.242 -56.095 79.895 -44.64Z"/>
+  </g>
+ </g>
+</svg>

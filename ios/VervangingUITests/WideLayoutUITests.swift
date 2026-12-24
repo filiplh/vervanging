@@ -138,6 +138,38 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(waitUntil { self.isPhoneLive() }, "a landscape phone keeps the minutes above the court")
     }
 
+    /// The tabs on a phone-sized screen (#302): the iPhone 17 Pro keeps the system tab bar at the bottom, upright and
+    /// turned, also with the wide layout's threshold lowered so the turned phone takes the wide setup (the tabs follow
+    /// their own threshold, the inner screen's 600 × 600 pt). The Duo's outer screen has the app's own rail on the
+    /// right, clear of the setup's rows and of Start, with its safe area as it was.
+    @MainActor
+    func testThePhoneSizedScreensKeepTheirTabs() throws {
+        try plantRoster(12)
+        app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
+        launchOnSetup()
+        try XCTSkipIf(isWideScreen(), "the Duo's inner screen has the header or the rail")
+        if app.isDuoOuterScreen {
+            XCTAssertTrue(app.showsOwnTabs, "the Duo's outer screen shows the app's own tabs")
+            let spelers = app.tabButton("Spelers").frame, match = app.tabButton("Match").frame
+            XCTAssertLessThanOrEqual(spelers.maxY, match.minY + 1, "Spelers is above Match")
+            let rail = spelers.union(match)
+            let row = app.buttons["setup.present.4"]
+            reveal(row)
+            XCTAssertLessThanOrEqual(row.frame.maxX, rail.minX + 1, "the setup's rows end left of the rail")
+            let start = app.buttons["setup.start"]
+            XCTAssertTrue(start.appears(timeout: 5))
+            XCTAssertFalse(start.frame.intersects(rail), "Start is clear of the rail")
+            save("tabs-setup-duo-outer")
+            return
+        }
+        XCTAssertFalse(app.showsOwnTabs, "a phone shows the system tab bar")
+        XCTAssertTrue(app.tabBars.buttons["Match"].exists, "Match is in the system tab bar")
+        try turnToLandscape()
+        XCTAssertTrue(waitUntil { !self.app.showsOwnTabs && self.app.tabBars.buttons["Match"].exists },
+                      "turned, the phone keeps the system tab bar")
+        save("tabs-setup-phone-turned")
+    }
+
     // MARK: - The wide arrangement (#143)
 
     /// The turned wide live screen puts the boards and the court on the left, the stat sheet on the right, both from the

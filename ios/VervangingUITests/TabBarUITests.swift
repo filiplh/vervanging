@@ -21,6 +21,8 @@ final class TabBarUITests: XCTestCase {
     @MainActor override func setUp() async throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = ProcessInfo.processInfo.environment["VERVANGING_APPEARANCE"] == "dark"
+            ? .dark : .light
         storageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("tabbar-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
@@ -31,6 +33,7 @@ final class TabBarUITests: XCTestCase {
 
     @MainActor override func tearDown() async throws {
         XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.appearance = .light
         app?.terminate()
         if let storageDir { try? FileManager.default.removeItem(at: storageDir) }
     }
@@ -120,6 +123,122 @@ final class TabBarUITests: XCTestCase {
         checkTabs(selected: "Spelers", other: "Match", "Spelers picked after the tab bar came back")
     }
 
+    // MARK: - The jersey and the basketball (#302)
+
+    /// A clean launch shows exactly two tabs, Spelers then Match, with Spelers selected; tapping one selects it and
+    /// opens its screen at once. Where the tabs sit depends on the screen: the system tab bar at the bottom on the
+    /// iPhone 17 Pro, the app's own rail on the right on the Duo's outer screen, clear of the roster and of Toevoegen.
+    /// Saves a screenshot of each tab selected, for the marks (⚠ XCUITest cannot see which mark is drawn).
+    @MainActor
+    func testTwoTabsSpelersThenMatchWithSpelersSelected() throws {
+        try plantRoster()
+        launch()
+        checkTabs(selected: "Spelers", other: "Match", "on launch")
+        checkTabsRead("on launch")
+        if app.isDuoOuterScreen {
+            checkRail("on the Duo's outer screen")
+            checkClearOfTheRoster()
+        } else {
+            checkSystemTabBar("on a phone")
+        }
+        save("tabs-spelers")
+
+        app.openTab("Match")
+        XCTAssertTrue(waitUntil { self.tab("Match").isSelected }, "Match is selected after tapping it")
+        checkTabs(selected: "Match", other: "Spelers", "after tapping Match")
+        XCTAssertFalse(app.navigationBars["Spelers"].exists, "Spelers' screen went with its tab")
+        save("tabs-match")
+
+        app.openTab("Spelers")
+        XCTAssertTrue(waitUntil { self.tab("Spelers").isSelected }, "Spelers is selected again")
+        checkTabs(selected: "Spelers", other: "Match", "back on Spelers")
+        XCTAssertFalse(app.navigationBars["Match"].exists, "Match's screen went with its tab")
+    }
+
+    /// On an empty roster (a clean install) the tabs are the same two, and Toevoegen in the page stays clear of them.
+    @MainActor
+    func testTheTabsOnAnEmptyRoster() throws {
+        launch()
+        checkTabs(selected: "Spelers", other: "Match", "on an empty roster")
+        let add = app.buttons["spelers.emptyAdd"]
+        XCTAssertTrue(add.appears(timeout: 5), "the empty roster offers Toevoegen")
+        for title in ["Spelers", "Match"] {
+            XCTAssertFalse(add.frame.intersects(tab(title).frame), "Toevoegen and \(title) do not overlap")
+        }
+        save("tabs-empty")
+    }
+
+    /// ⚠ The Duo's inner screen upright, in the debug canvas on an upright phone (the simulator cannot unfold the Duo):
+    /// the two tabs sit side by side in the header, centred, above the navigation bar, Spelers on the left.
+    @MainActor
+    func testTheInnerScreenUprightCentresTheTabsInTheHeader() throws {
+        try XCTSkipIf(app.isDuoOuterScreen, "the canvas runs on the iPhone 17 Pro; the Duo's outer screen cuts it")
+        try plantRoster()
+        let canvas = launchInCanvas("669x951@50,0,20,0")
+        let scale = canvas.frame.width / 669
+        let spelers = tab("Spelers"), match = tab("Match")
+        checkTabs(selected: "Spelers", other: "Match", "in the header", hittable: false)
+        checkTabsRead("in the header")
+        XCTAssertEqual(spelers.frame.midY, match.frame.midY, accuracy: 1, "the tabs sit side by side")
+        XCTAssertLessThanOrEqual(spelers.frame.maxX, match.frame.minX + 1, "Spelers is left of Match")
+        let pair = spelers.frame.union(match.frame)
+        XCTAssertEqual(pair.midX, canvas.frame.midX, accuracy: 2, "the pair is centred")
+        XCTAssertGreaterThanOrEqual(pair.minY, canvas.frame.minY + 50 * scale - 1, "the pair is below the status bar")
+        let bar = app.navigationBars["Spelers"]
+        XCTAssertTrue(bar.appears(timeout: 5))
+        XCTAssertLessThanOrEqual(pair.maxY, bar.frame.minY + 1, "the pair is above the navigation bar")
+        checkTargets(scale: scale, "in the header")
+        saveCanvas(canvas, "tabs-inner-upright-spelers")
+        tapInCanvas("Match")
+        checkTabs(selected: "Match", other: "Spelers", "in the header after tapping Match", hittable: false)
+        saveCanvas(canvas, "tabs-inner-upright-match")
+        tapInCanvas("Spelers")
+    }
+
+    /// ⚠ The Duo's inner screen turned, in the debug canvas on a turned phone: the two tabs are stacked in the rail on
+    /// the right, in the 83 pt column beside the time, Spelers above Match.
+    @MainActor
+    func testTheInnerScreenTurnedStacksTheTabsInTheRail() throws {
+        try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn in the simulator")
+        try plantRoster()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let canvas = launchInCanvas("951x669@0,0,31,83")
+        let scale = canvas.frame.width / 951
+        checkTabs(selected: "Spelers", other: "Match", "in the rail", hittable: false)
+        checkTabsRead("in the rail")
+        checkRail("on the inner screen turned", in: canvas.frame, scale: scale)
+        for title in ["Spelers", "Match"] {
+            XCTAssertGreaterThanOrEqual(tab(title).frame.minX, canvas.frame.minX + (951 - 83) * scale - 1,
+                                        "\(title) sits in the column on the right")
+        }
+        saveCanvas(canvas, "tabs-inner-turned-spelers")
+        tapInCanvas("Match")
+        checkTabs(selected: "Match", other: "Spelers", "in the rail after tapping Match", hittable: false)
+        saveCanvas(canvas, "tabs-inner-turned-match")
+        tapInCanvas("Spelers")
+    }
+
+    /// A fold moves the tabs between the system tab bar and the rail with the window: with the inner screen's
+    /// threshold lowered (`VERVANGING_TABS_INNER_MIN`, debug builds) a turned phone has the inner screen's shape, so
+    /// each turn moves the tabs the way unfolding and folding the Duo would. After every turn the selected tab is
+    /// still selected and hittable, the other is hittable, and each sits where it sat before in that orientation. The
+    /// screenshots after every turn show the highlight (⚠ XCUITest cannot see it).
+    @MainActor
+    func testAFoldMovesTheTabsAndKeepsTheSelection() throws {
+        app.launchEnvironment["VERVANGING_TABS_INNER_MIN"] = "500x0"
+        launch()
+        try skipUnlessTheScreenTurns()
+        XCTAssertFalse(app.showsOwnTabs, "upright, the phone keeps the system tab bar")
+        try turn(to: .landscapeLeft)
+        XCTAssertTrue(app.buttons["tabs.spelers"].appears(timeout: 5), "turned, the tabs move to the rail")
+        checkRail("turned like the inner screen")
+        try turn(to: .portrait)
+        try turnTenTimes(selected: "Spelers", other: "Match", label: "fold-spelers")
+        app.openTab("Match")
+        XCTAssertTrue(waitUntil { self.tab("Match").isSelected }, "Match is selected after tapping it")
+        try turnTenTimes(selected: "Match", other: "Spelers", label: "fold-match")
+    }
+
     // MARK: - Helpers
 
     /// Launches on Spelers and waits until its tab can be tapped (#254): the accessibility tree can show Spelers
@@ -160,12 +279,123 @@ final class TabBarUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
     }
 
-    /// The selected tab is selected and the other is not, and both are hittable.
-    @MainActor private func checkTabs(selected: String, other: String, _ when: String) {
+    /// The selected tab is selected and the other is not, and both are hittable (`hittable` false in the debug canvas,
+    /// see ``tapInCanvas(_:)``).
+    @MainActor private func checkTabs(selected: String, other: String, _ when: String, hittable: Bool = true) {
         XCTAssertTrue(tab(selected).isSelected, "\(selected) is selected \(when)")
         XCTAssertFalse(tab(other).isSelected, "\(other) is not selected \(when)")
+        guard hittable else { return }
         XCTAssertTrue(tab(selected).isHittable, "\(selected) is hittable \(when)")
         XCTAssertTrue(tab(other).isHittable, "\(other) is hittable \(when)")
+    }
+
+    /// Exactly two tabs, and VoiceOver reads each by its name alone: the tab's label is its name, so the 7 on the
+    /// jersey is never read. (XCUITest also lists the parts inside an element VoiceOver reads as one, as it does for
+    /// the roster's rows, so only the tab's own label is checked.)
+    @MainActor private func checkTabsRead(_ when: String) {
+        let tabs = app.showsOwnTabs
+            ? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tabs."))
+            : app.tabBars.firstMatch.buttons
+        XCTAssertEqual(tabs.count, 2, "exactly two tabs \(when)")
+        for title in ["Spelers", "Match"] {
+            let button = tab(title)
+            XCTAssertEqual(button.label, title, "\(title) reads as its name \(when)")
+        }
+    }
+
+    /// The app's own rail: Spelers above Match, one column, both on the right of the window (or of the canvas, `area`,
+    /// drawn at `scale`).
+    @MainActor private func checkRail(_ when: String, in area: CGRect? = nil, scale: CGFloat = 1) {
+        XCTAssertTrue(app.showsOwnTabs, "the tabs are the app's own rail \(when)")
+        let spelers = tab("Spelers").frame, match = tab("Match").frame
+        XCTAssertLessThanOrEqual(spelers.maxY, match.minY + 1, "Spelers is above Match \(when)")
+        XCTAssertEqual(spelers.midX, match.midX, accuracy: 1, "the tabs are in one column \(when)")
+        let window = area ?? window().frame
+        XCTAssertGreaterThan(spelers.midX, window.midX + window.width / 3, "the rail is on the right \(when)")
+        XCTAssertGreaterThanOrEqual(spelers.minY, window.minY, "Spelers is on screen \(when)")
+        XCTAssertLessThanOrEqual(match.maxY, window.maxY, "Match is on screen \(when)")
+        checkTargets(scale: scale, when)
+    }
+
+    /// The system tab bar, at the bottom: the phone's own place for the tabs.
+    @MainActor private func checkSystemTabBar(_ when: String) {
+        XCTAssertFalse(app.showsOwnTabs, "the tabs are in the system tab bar \(when)")
+        XCTAssertTrue(app.tabBars.buttons["Spelers"].exists, "Spelers is in the tab bar \(when)")
+        let spelers = tab("Spelers").frame, match = tab("Match").frame
+        // The system's tab buttons overlap by a few points (seen on iOS 27.2), so the order is read from their centres.
+        XCTAssertLessThan(spelers.midX, match.midX, "Spelers is left of Match \(when)")
+        XCTAssertGreaterThan(spelers.minY, window().frame.height * 0.8, "the tab bar is at the bottom \(when)")
+        checkTargets(scale: 1, when)
+    }
+
+    /// Each tab is a target of at least 44 × 44 pt, at the canvas's `scale` (1 outside the canvas), and the app's own two
+    /// do not overlap (the system's tab buttons do, by a few points, and the system decides which one a tap there hits).
+    @MainActor private func checkTargets(scale: CGFloat, _ when: String) {
+        let spelers = tab("Spelers").frame, match = tab("Match").frame
+        for (title, frame) in [("Spelers", spelers), ("Match", match)] {
+            XCTAssertGreaterThanOrEqual(frame.width / scale, 44, "\(title) is at least 44 pt wide \(when)")
+            XCTAssertGreaterThanOrEqual(frame.height / scale, 44, "\(title) is at least 44 pt high \(when)")
+        }
+        if app.showsOwnTabs {
+            XCTAssertFalse(spelers.insetBy(dx: 1, dy: 1).intersects(match.insetBy(dx: 1, dy: 1)),
+                           "the tabs do not overlap \(when)")
+        }
+    }
+
+    /// The Duo's outer screen (C3): the rail is clear of every roster row and of Toevoegen in the bar.
+    @MainActor private func checkClearOfTheRoster() {
+        let rail = tab("Spelers").frame.union(tab("Match").frame)
+        let add = app.buttons["spelers.add"]
+        XCTAssertTrue(add.appears(timeout: 5), "Toevoegen is in the bar")
+        XCTAssertFalse(add.frame.intersects(rail), "Toevoegen is clear of the rail: \(add.frame) and \(rail)")
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "spelers.player."))
+        XCTAssertGreaterThan(rows.count, 0, "the roster shows")
+        for index in 0..<rows.count {
+            let row = rows.element(boundBy: index)
+            guard row.exists, row.isHittable else { continue }
+            XCTAssertLessThanOrEqual(row.frame.maxX, rail.minX + 1, "\(row.identifier) ends left of the rail")
+        }
+        for control in ["spelers.edit.4", "spelers.remove.4"] {
+            let button = app.buttons[control]
+            if button.exists { XCTAssertFalse(button.frame.intersects(rail), "\(control) is clear of the rail") }
+        }
+    }
+
+    /// Taps a tab in the canvas where it is drawn, and waits until it is selected with its screen. ⚠ In the scaled
+    /// canvas XCUITest reads the app's own tabs as not hittable (the tabs in the screens' bars are, and on the Duo's
+    /// outer screen, which is not scaled, the same tabs are), so the canvas proves a tap reaches them by tapping.
+    @MainActor private func tapInCanvas(_ title: String) {
+        tab(title).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(waitUntil { self.tab(title).isSelected }, "\(title) is selected after a tap in the canvas")
+        XCTAssertTrue(app.navigationBars[title].appears(timeout: 5), "\(title)'s screen opens in the canvas")
+    }
+
+    /// Launches the whole app in the debug canvas (`VERVANGING_CANVAS_ROOT`, debug builds) at the inner screen's size
+    /// and safe area, and returns the canvas's window.
+    @MainActor private func launchInCanvas(_ spec: String) -> XCUIElement {
+        app.launchEnvironment["VERVANGING_CANVAS"] = spec
+        app.launchEnvironment["VERVANGING_CANVAS_ROOT"] = "1"
+        app.launch()
+        let canvas = app.windows["debug.canvas.root"]
+        XCTAssertTrue(canvas.appears(timeout: 10), "the canvas opens")
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        XCTAssertTrue(tab("Spelers").appears(timeout: 5), "the Spelers tab is in the canvas")
+        canvas.waitUntilStill()
+        tab("Spelers").waitUntilStill()
+        return canvas
+    }
+
+    /// Saves the canvas's part of the screen.
+    @MainActor private func saveCanvas(_ canvas: XCUIElement, _ name: String) {
+        let shot = canvas.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        guard let folder = ProcessInfo.processInfo.environment["VERVANGING_SHOTS"], !folder.isEmpty else { return }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try? shot.pngRepresentation.write(to: url.appendingPathComponent("\(name).png"))
     }
 
     private func plantRoster() throws {
