@@ -144,7 +144,7 @@ final class EndUITests: XCTestCase {
         for next in 2...12 { tapWissel(expecting: "Blok \(next) van 12") }
         tapWissel(expecting: "Einde match")
         XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
-        let minutes = tableMinutes()
+        let minutes = try tableMinutes()
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
 
         openSpelers()
@@ -153,7 +153,7 @@ final class EndUITests: XCTestCase {
         let undo = app.buttons["live.undo"]
         XCTAssertTrue(waitFor(undo, enabled: true), "Ongedaan maken is still there")
         XCTAssertFalse(app.staticTexts["Blok 12 van 12"].exists, "the last block stays closed")
-        XCTAssertEqual(tableMinutes(), minutes, "the same minutes")
+        XCTAssertEqual(try tableMinutes(), minutes, "the same minutes")
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "no second history entry")
 
         // Tapping Match again keeps the result.
@@ -326,8 +326,12 @@ final class EndUITests: XCTestCase {
     }
 
     /// Every player's minutes in the result's table, whose rows always exist.
-    @MainActor private func tableMinutes() -> [String] {
-        numbers.map { "\($0) \((element("live.minutes.\($0)").value as? String) ?? "?")" }
+    @MainActor private func tableMinutes() throws -> [String] {
+        try numbers.map { number in
+            let row = element("live.minutes.\(number)")
+            XCTAssertTrue(row.appears(timeout: 5), "missing minutes row for #\(number)")
+            return try XCTUnwrap(row.value as? String, "missing minutes for #\(number)")
+        }
     }
 
     @MainActor private func openSpelers() {

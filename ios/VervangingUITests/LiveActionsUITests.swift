@@ -121,7 +121,7 @@ final class LiveActionsUITests: XCTestCase {
 
         rename(number(keep), to: "Fleur")
         returnToMatch(expecting: "Blok 5 van 12")
-        XCTAssertEqual(play(), before, "the same play after Spelers")
+        XCTAssertEqual(try play(), before, "the same play after Spelers")
         save("midmatch-2-live-again")
 
         goBackToSetup()
@@ -130,7 +130,7 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertEqual(present.label, "#\(number(keep)) Fleur", "the next setup has the new name")
         tapReveal(app.buttons["setup.backToMatch"])
         XCTAssertTrue(showsBlock("Blok 5 van 12"))
-        XCTAssertEqual(play(), before, "the same play after setup")
+        XCTAssertEqual(try play(), before, "the same play after setup")
 
         tapWissel(expecting: "Blok 6 van 12")
         XCTAssertTrue(labels("live.court.").contains(keep), "\(keep) plays the extra block, under the match's name")
@@ -160,11 +160,11 @@ final class LiveActionsUITests: XCTestCase {
         returnToMatch(expecting: "Blok 5 van 12")
         XCTAssertTrue(waitUntil { self.isWideLive() }, "the wide layout")
         save("midmatch-layout-1-wide")
-        XCTAssertEqual(play(), before, "the same play in the wide layout")
+        XCTAssertEqual(try play(), before, "the same play in the wide layout")
 
         app.openTab("Spelers")
         returnToMatch(expecting: "Blok 5 van 12")
-        XCTAssertEqual(play(), before, "the same play after Spelers in the wide layout")
+        XCTAssertEqual(try play(), before, "the same play after Spelers in the wide layout")
 
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(waitUntil { window.frame.height > window.frame.width }, "the phone turns upright")
@@ -172,7 +172,7 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertTrue(waitUntil { abs(self.app.tabButton("Spelers").frame.midY - self.app.tabButton("Match").frame.midY) < 1 },
                       "upright, the tabs are the bar again")
         save("midmatch-layout-2-phone")
-        XCTAssertEqual(play(), before, "the same play back in the phone layout")
+        XCTAssertEqual(try play(), before, "the same play back in the phone layout")
 
         tapWissel(expecting: "Blok 6 van 12")
         XCTAssertTrue(labels("live.court.").contains(keep), "\(keep) plays the extra block")
@@ -192,14 +192,18 @@ final class LiveActionsUITests: XCTestCase {
         var undo: Bool
     }
 
-    @MainActor private func play() -> Play {
+    @MainActor private func play() throws -> Play {
         // The LED strip's value, "blok 5 van 12, kwart 2": the block's title hides on the Duo's outer screen once the
         // page scrolls (#270).
         let strip = app.descendants(matching: .any)["live.ledStrip"]
         XCTAssertTrue(strip.appears(timeout: 5))
         let note = zoneControl("live.zone.note"), extra = app.switches["live.zone.extra"]
-        return Play(title: (strip.value as? String) ?? "?", court: labels("live.court.").sorted(), off: labels("live.off.").sorted(),
-                    on: labels("live.on.").sorted(), minutes: numbers.map { "\($0) \(rowValue($0) ?? "?")" },
+        let title = try XCTUnwrap(strip.value as? String, "missing block on the LED strip")
+        let minutes = try numbers.map { number in
+            try XCTUnwrap(rowValue(number), "missing minutes for #\(number)")
+        }
+        return Play(title: title, court: labels("live.court.").sorted(), off: labels("live.off.").sorted(),
+                    on: labels("live.on.").sorted(), minutes: minutes,
                     note: note.exists ? note.label : nil, extra: extra.exists ? extra.value as? String : nil,
                     undo: app.buttons["live.undo"].isEnabled)
     }
@@ -212,7 +216,7 @@ final class LiveActionsUITests: XCTestCase {
         chooseZone(keep)
         let bench = try XCTUnwrap(sitter())
         setExtra(true)
-        let before = play()
+        let before = try play()
         XCTAssertEqual(before.note, "\(keep) speelt een extra blok (extra minuten, niet teruggegeven), \(bench) blijft op de bank.")
         XCTAssertEqual(before.extra, "1")
         XCTAssertTrue(before.undo, "Ongedaan maken can be tapped")
