@@ -22,7 +22,12 @@ struct VervangingApp: App {
 /// The tabs are a jersey and a basketball (#302), in the app's own pair (``MatchTabs``) on the system's glass. Where
 /// they sit depends on the window (``TabPlacement``): at the bottom where the phone's tab bar sits, and on the iPhone
 /// Duo in a rail on the right or at the top. One `TabView` holds both screens, with its own tab bar hidden, so a fold
-/// or a turn that moves the tabs keeps each screen as it was. The live screen hides the tabs, as before.
+/// or a turn that moves the tabs keeps each screen as it was.
+///
+/// The tabs stay on setup, live play and the result alike (#303): the coach can look at Spelers mid-match and come
+/// back through Match to the same play. Match has one navigation stack (setup, then live, which shows the result after
+/// the end); a tab only shows its stack as it was, so switching tabs never goes back within Match, and the live
+/// screen's back button never switches tabs. Only a sheet or an alert covers the tabs for a while.
 struct RootView: View {
     private enum MatchRoute: Hashable { case live }
 
@@ -54,9 +59,6 @@ struct RootView: View {
 
     private var trailingInset: CGFloat { measuredTrailing + canvasColumn }
 
-    /// The live screen hides the tabs; Spelers and setup show them.
-    private var tabsShown: Bool { screen == .spelers || matchPath.isEmpty }
-
     var body: some View {
         ZStack {
             Color.clear
@@ -65,7 +67,7 @@ struct RootView: View {
             // The header sits above the screens, not over them in their safe area: the navigation bars would not move
             // down for a safe area only SwiftUI knows of (seen in the debug canvas), and would cover the tabs.
             VStack(spacing: 0) {
-                if placement == .header, tabsShown {
+                if placement == .header {
                     MatchTabs(selection: $screen, style: .header)
                         .padding(.vertical, 6)
                 }
@@ -73,7 +75,7 @@ struct RootView: View {
                     .padding(.trailing, canvasColumn)
                     .safeAreaPadding(.trailing, placement == .rail ? railColumn - trailingInset : 0)
             }
-            if placement == .rail, tabsShown {
+            if placement == .rail {
                 GeometryReader { proxy in
                     VStack(spacing: 0) {
                         // Balance the bottom inset to centre the rail in the window. As the keyboard
@@ -88,7 +90,7 @@ struct RootView: View {
                 .ignoresSafeArea(.container, edges: .trailing)
             }
             // The phone's bar sits where the system tab bar sat: centred, its bottom on the safe area's.
-            if placement == .tabBar, tabsShown {
+            if placement == .tabBar {
                 TabBarContainer(tabs: MatchTabs(selection: $screen, style: .bar))
                     .fixedSize()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -121,6 +123,7 @@ struct RootView: View {
                         .navigationDestination(for: MatchRoute.self) { _ in
                             if let live {
                                 LiveScreen(model: live, onNewMatch: { matchPath = [] })
+                                    .modifier(TabContent(placement: placement))
                             }
                         }
                 }
@@ -142,9 +145,10 @@ struct RootView: View {
     }
 }
 
-/// A tab's first screen: the system tab bar hidden (the app's own pair stands in for it), and on the phone room at the
-/// bottom for the bar, as the system tab bar left, so the screens' own bars (setup's Start) sit above it and lists end
-/// above it. On the screen, not on its navigation stack, so the live screen pushed over setup keeps its own layout.
+/// Each screen under the app's own tabs (Spelers, setup and live): the system tab bar hidden (the app's own pair stands
+/// in for it), and on the phone room at the bottom for the bar, as the system tab bar left, so the screens' own bars
+/// (setup's Start, live's Ongedaan maken and Wissel, #303) sit above it and lists end above it. On each screen, not on
+/// the navigation stack, as each screen's own bar is.
 private struct TabContent: ViewModifier {
     let placement: TabPlacement
 
@@ -179,7 +183,8 @@ private struct ScreenAwakeProbe: View {
 /// page colour.
 /// ⚠ A stand-in: the canvas has no status bar or time of its own, and its safe area is the one `VERVANGING_CANVAS`
 /// names (`DebugCanvas.swift` says where those numbers come from).
-private struct RootCanvas: View {
+struct RootCanvas: View {
+    /// Also read by the live screen, which then lays out in this canvas with the tabs instead of in a canvas of its own.
     static var isOn: Bool {
         ProcessInfo.processInfo.environment["VERVANGING_CANVAS_ROOT"] == "1" && DebugCanvas.spec != nil
     }
