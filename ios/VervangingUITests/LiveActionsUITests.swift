@@ -199,8 +199,11 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertTrue(strip.appears(timeout: 5))
         let note = zoneControl("live.zone.note"), extra = app.switches["live.zone.extra"]
         let title = try XCTUnwrap(strip.value as? String, "missing block on the LED strip")
+        XCTAssertEqual(title, "blok 5 van 12, kwart 2", "the LED strip identifies the prepared block")
         let minutes = try numbers.map { number in
-            try XCTUnwrap(rowValue(number), "missing minutes for #\(number)")
+            let value = try XCTUnwrap(rowValue(number), "missing minutes for #\(number)")
+            XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "empty minutes for #\(number)")
+            return value
         }
         return Play(title: title, court: labels("live.court.").sorted(), off: labels("live.off.").sorted(),
                     on: labels("live.on.").sorted(), minutes: minutes,

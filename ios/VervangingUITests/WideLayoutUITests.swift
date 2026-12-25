@@ -147,6 +147,17 @@ final class WideLayoutUITests: XCTestCase {
     /// the players on court and the minutes table.
     @MainActor
     func testThePhoneSizedScreensKeepTheirTabs() throws {
+        try checkPhoneSizedTabs()
+    }
+
+    /// Exercise the tall return button even on a simulator set to the default text size.
+    @MainActor
+    func testThePhoneSizedScreensKeepTheirTabsAtTheLargestTextSize() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try checkPhoneSizedTabs()
+    }
+
+    @MainActor private func checkPhoneSizedTabs() throws {
         try plantRoster(12)
         app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
         launchOnSetup()
@@ -1242,23 +1253,27 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(reachable, "could not scroll to \(element): \(placeDescription(element))")
     }
 
-    /// Taps a button where a tap lands on it: wholly in the clear space when it fits there (``reveal(_:in:)``), else, when
-    /// it is taller than the clear space (Terug naar de match in this stand-in's narrow left column at Accessibility
-    /// XXXL: 265 pt in 242 pt, fix round 1 of #309), in the middle of its part in the clear space, which must be a
-    /// target of at least 44 pt. What the tap opens is the proof that it reached the button.
+    /// The first row can stop against a bar even when its height just fits (231 pt in 242 pt at Accessibility XXXL).
+    /// When it cannot fit with both scroll margins, tap the centre of a visible target of at least 44 × 44 pt.
+    /// The caller checks that the match actually opens.
     @MainActor private func tapInTheClear(_ element: XCUIElement, in list: XCUIElement) {
         XCTAssertTrue(element.appears(timeout: 5), "\(element) exists")
+        settle(element)
         let space = clearSpace(for: element)
-        guard element.frame.height > space.bottom - space.top else {
+        if element.frame.height <= space.bottom - space.top - 2 * scrollMargin {
             reveal(element, in: list)
             element.tap()
             return
         }
-        nudgeIntoTheClear(element, in: list)
-        settle(element)
+        if !isReachable(element) { nudgeIntoTheClear(element, in: list) }
         let frame = element.frame, now = clearSpace(for: element)
-        let visible = frame.intersection(CGRect(x: frame.minX, y: now.top, width: frame.width, height: now.bottom - now.top))
+        let clear = CGRect(x: frame.minX, y: now.top, width: frame.width, height: now.bottom - now.top)
+        let visible = frame.intersection(list.frame).intersection(clear)
+        let target = XCTAttachment(string: "Return button \(frame), clear area \(clear), tap target \(visible)")
+        target.lifetime = .keepAlways
+        add(target)
         XCTAssertTrue(element.isHittable, "\(element) can be tapped")
+        XCTAssertGreaterThanOrEqual(visible.width, 44, "the visible target is wide enough")
         XCTAssertGreaterThanOrEqual(visible.height, 44, "at least 44 pt of \(element) lies in the clear: \(placeDescription(element))")
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: visible.midX, dy: visible.midY)).tap()
     }
@@ -1269,6 +1284,8 @@ final class WideLayoutUITests: XCTestCase {
         let space = clearSpace(for: element)
         return "frame \(element.frame), clear space y \(space.top)...\(space.bottom), hittable \(element.isHittable)"
     }
+
+    private let scrollMargin: CGFloat = 24
 
     /// Drags the page in slow, held steps until an element that exists lies in the clear, 24 pt inside the clear space
     /// (there the scroll edges no longer blur it, and a tap lands on it), and to the middle of it when it still cannot be
@@ -1284,7 +1301,7 @@ final class WideLayoutUITests: XCTestCase {
             guard element.exists else { return }
             let frame = element.frame
             let space = clearSpace(for: element)
-            let top = space.top + 24, bottom = space.bottom - 24
+            let top = space.top + scrollMargin, bottom = space.bottom - scrollMargin
             let room = max(0, (bottom - top - frame.height) / 2)
             var shift: CGFloat = 0
             if frame.height > bottom - top, frame.height <= space.bottom - space.top {

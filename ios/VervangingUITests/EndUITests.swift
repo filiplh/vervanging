@@ -330,7 +330,9 @@ final class EndUITests: XCTestCase {
         try numbers.map { number in
             let row = element("live.minutes.\(number)")
             XCTAssertTrue(row.appears(timeout: 5), "missing minutes row for #\(number)")
-            return try XCTUnwrap(row.value as? String, "missing minutes for #\(number)")
+            let value = try XCTUnwrap(row.value as? String, "missing minutes for #\(number)")
+            XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "empty minutes for #\(number)")
+            return value
         }
     }
 
