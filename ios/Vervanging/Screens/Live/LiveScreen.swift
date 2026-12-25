@@ -25,6 +25,8 @@ struct LiveScreen: View {
     @State private var wideWidth: CGFloat = 0
     /// The text size: from the first accessibility size on, the Wissel bar stacks its buttons (#199).
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Compact on a turned phone, whose window is only about 400 pt high.
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// The line under the last action shown whole, after a tap on its cut slot (#239).
     @State private var showsWholeMessage = false
     /// The height of the line's two-line slot, and the height the whole line would need at its smallest size in the
@@ -50,6 +52,15 @@ struct LiveScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var motion: BoardMotion { .current(systemReduceMotion: reduceMotion) }
+
+    /// A turned phone at the accessibility text sizes (fix round 1 of #309). Between the navigation bar and the tabs a
+    /// turned iPhone 17 Pro has about 241 pt; with the buttons stacked (#199) the Wissel bar took about 210 pt of it at
+    /// Accessibility XXXL, which left 31 pt for rows of 77 pt (a player on court) and 164 pt (a player of the coming
+    /// change), so no row could be read whole (measured in the simulator). Here the Wissel bar keeps its two buttons
+    /// side by side, which the turned phone's width allows, the substitution board puts each number beside its name, as
+    /// on the Duo's outer screen (#260), and the minutes table keeps each row on one line, as at the usual sizes.
+    /// Upright, and at the other text sizes, nothing changes.
+    private var turnedAtLargeText: Bool { typeSize.isAccessibilitySize && verticalSizeClass == .compact }
 
     var body: some View {
         #if DEBUG
@@ -504,7 +515,7 @@ struct LiveScreen: View {
     /// not change from block to block, and neither does the choice. ⚠ Numbers beside the names on the Duo's outer
     /// screen are the agent's choice, for the owner to confirm; the plan also allows a board the coach scrolls to.
     private var phoneBoard: some View {
-        nextChange(compact: boardFit.compact)
+        nextChange(compact: boardFit.compact || turnedAtLargeText)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.pageSpace)).minY } action: {
                 boardFit.top = $0
             }
@@ -646,15 +657,40 @@ struct LiveScreen: View {
     /// Ongedaan maken and Wissel (or Nieuwe match after the end), always the same height. At the accessibility text
     /// sizes (#199) the two buttons sit one above the other, each the page's width, and their labels wrap and grow with
     /// the text instead of being cut: Ongedaan maken on top, Wissel under the thumb. ⚠ Arrangement chosen by the agent.
+    ///
+    /// On a turned phone at those sizes (``turnedAtLargeText``) the two sit side by side instead: each label whole on one
+    /// line where both fit; else Wissel (or Einde match, Nieuwe match) on one line and Ongedaan maken wrapped in the room
+    /// beside it; else both wrapped in their halves. Never cut, and at the full text size. ⚠ Arrangement chosen by the
+    /// agent.
     private var actions: some View {
         VStack(spacing: 8) {
-            if typeSize.isAccessibilitySize {
-                undoButton
-                mainButton
+            if turnedAtLargeText {
+                ViewThatFits(in: .horizontal) {
+                    // Both buttons as high as the higher label needs.
+                    HStack(spacing: 12) {
+                        undoButton(oneLine: true)
+                        mainButton(oneLine: true)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    // Measured as fitting whenever the main label fits on one line: Ongedaan maken takes what is left.
+                    HStack(spacing: 12) {
+                        undoButton().frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
+                        mainButton(oneLine: true)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 12) {
+                        undoButton()
+                        mainButton()
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if typeSize.isAccessibilitySize {
+                undoButton()
+                mainButton()
             } else {
                 HStack(spacing: 12) {
-                    undoButton.frame(width: 120)
-                    mainButton
+                    undoButton().frame(width: 120)
+                    mainButton()
                 }
                 .frame(height: 58)
             }
@@ -665,9 +701,9 @@ struct LiveScreen: View {
         .accessibilityIdentifier("live.actions")
     }
 
-    private var undoButton: some View {
+    private func undoButton(oneLine: Bool = false) -> some View {
         Button(action: model.undo) {
-            barLabel(Text("Ongedaan maken").font(.callout.weight(.medium)), lines: 2, scale: 0.8)
+            barLabel(Text("Ongedaan maken").font(.callout.weight(.medium)), lines: 2, scale: 0.8, oneLine: oneLine)
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.roundedRectangle(radius: 20))
@@ -682,7 +718,7 @@ struct LiveScreen: View {
     /// It is one button that changes its words, action and identifier at the end, not two, so the button VoiceOver's
     /// focus is on when the coach taps Einde match is still there afterwards, now reading "Nieuwe match" (#180), instead
     /// of being replaced and the focus going elsewhere (the web app's gap in #203). ⚠ Not tried with VoiceOver itself.
-    private var mainButton: some View {
+    private func mainButton(oneLine: Bool = false) -> some View {
         // As drawn. The double-tap guard covers both actions: a second tap that comes before the button reads "Nieuwe
         // match" is still a tap on Einde match, which `tapWissel` ignores; one that comes after the redraw (within a
         // frame of the end, #282) is a tap on Nieuwe match, which `newMatchTapCounts` ignores within the same 600 ms of
@@ -692,7 +728,7 @@ struct LiveScreen: View {
             if running { model.tapWissel() } else if model.newMatchTapCounts() { onNewMatch() }
         } label: {
             barLabel(Text(running ? model.wisselLabel : String(localized: "Nieuwe match"))
-                .wisselLabel(running ? .title2 : .title3), fill: true)
+                .wisselLabel(running ? .title2 : .title3), fill: true, oneLine: oneLine)
         }
         .amberAction()
         .accessibilityIdentifier(running ? "live.wissel" : "live.newMatch")
@@ -700,10 +736,17 @@ struct LiveScreen: View {
 
     /// A bar button's label. At the usual text sizes it fills the bar's fixed height (and its width when `fill` is set),
     /// in at most `lines` lines, shrunk down to `scale` before it is cut. At the accessibility text sizes it takes the
-    /// page's width and as many lines as the text needs, at full size (#199).
+    /// page's width and as many lines as the text needs, at full size (#199); with `oneLine`, its one line at its own
+    /// width, which the turned phone's bar picks only where it fits (``actions``).
     @ViewBuilder
-    private func barLabel(_ text: some View, lines: Int? = nil, scale: CGFloat = 1, fill: Bool = false) -> some View {
-        if typeSize.isAccessibilitySize {
+    private func barLabel(_ text: some View, lines: Int? = nil, scale: CGFloat = 1, fill: Bool = false,
+                          oneLine: Bool = false) -> some View {
+        if typeSize.isAccessibilitySize, oneLine {
+            text
+                .lineLimit(1)
+                .fixedSize()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if typeSize.isAccessibilitySize {
             text
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -912,10 +955,15 @@ private struct MinutesTable: View {
     /// The player whose menu is open, if any.
     @State private var menuFor: Int?
     /// At the accessibility text sizes each row puts the name on its own line under the number and the minutes, and the
-    /// column labels are left out (#180).
+    /// column labels are left out (#180). Not below the court on a turned phone (fix round 1 of #309): there a stacked
+    /// row was 151 pt at Accessibility XXXL, more than the room between the bars, while the turned phone's width holds
+    /// the row on one line.
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    private var stacked: Bool { typeSize.isAccessibilitySize }
+    private var stacked: Bool {
+        typeSize.isAccessibilitySize && !(style == .below && verticalSizeClass == .compact)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

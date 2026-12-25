@@ -361,7 +361,182 @@ final class TabBarUITests: XCTestCase {
         checkLiveApart("upright again mid-match")
     }
 
+    // MARK: - The largest text size and the result turned (fix round 1 of #309)
+
+    /// At the largest text size (Accessibility XXXL) every row the coach reads on the live screen can be scrolled clear
+    /// of the bars, one at a time: each of the five players on court and each player of the coming change (two off,
+    /// two on, so a change of more than one player), wholly between the navigation bar and the Wissel bar, and clear of
+    /// both tabs. Upright, then turned to the left (on a screen that turns), and on the result the first and the last
+    /// row of the minutes table, turned and upright. Every row's height and the room between the bars are printed and
+    /// kept with the result, so a review can read the measurements.
+    @MainActor
+    func testAtTheLargestTextSizeEveryCourtAndChangeRowScrollsClearOfTheBars() throws {
+        try plantRoster()
+        try plantSetup()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        launch()
+        let turns = !app.isDuoOuterScreen
+        app.openTab("Match")
+        let start = app.buttons["setup.start"]
+        XCTAssertTrue(start.appears(timeout: 5), "Start is there")
+        start.waitUntilStill()
+        start.tap()
+        XCTAssertTrue(showsBlock("Blok 1 van 12"), "the live screen at block 1")
+        settle()
+        let rows = ["live.court.", "live.off.", "live.on."]
+        checkRowsClear(rows, counts: [5, 2, 2], "upright at the largest size")
+        save("largest-live-upright")
+        if turns {
+            try turn(to: .landscapeLeft)
+            checkRowsClear(rows, counts: [5, 2, 2], "turned at the largest size")
+            save("largest-live-turned")
+            for next in 2...13 {
+                Thread.sleep(forTimeInterval: 0.7)
+                let wissel = app.buttons["live.wissel"]
+                XCTAssertTrue(wissel.appears(timeout: 5))
+                wissel.tap()
+                if next < 13 { XCTAssertTrue(showsBlock("Blok \(next) van 12"), "Blok \(next) van 12") }
+            }
+            XCTAssertTrue(app.buttons["live.newMatch"].appears(timeout: 5), "the result, turned")
+            settle()
+            checkResultRowsClear("on the result turned at the largest size")
+            save("largest-result-turned")
+            try turn(to: .portrait)
+        } else {
+            for next in 2...13 {
+                Thread.sleep(forTimeInterval: 0.7)
+                app.buttons["live.wissel"].tap()
+                if next < 13 { XCTAssertTrue(showsBlock("Blok \(next) van 12"), "Blok \(next) van 12") }
+            }
+            XCTAssertTrue(app.buttons["live.newMatch"].appears(timeout: 5), "the result")
+            settle()
+        }
+        checkResultRowsClear("on the result upright at the largest size")
+        save("largest-result-upright")
+    }
+
+    /// Ending while already turned to the left (fix round 1 of #309): the result settles with the tabs, Match selected
+    /// and the Wissel bar apart from them; tapping Match again keeps it, turned left, upright and turned right.
+    @MainActor
+    func testEndingTurnedThenTurningAndTappingMatchAgainKeepsTheResult() throws {
+        try plantRoster()
+        try plantSetup()
+        launch()
+        try skipUnlessTheScreenTurns()
+        app.openTab("Match")
+        let start = app.buttons["setup.start"]
+        XCTAssertTrue(start.appears(timeout: 5))
+        start.tap()
+        XCTAssertTrue(showsBlock("Blok 1 van 12"))
+        try turn(to: .landscapeLeft)
+        for next in 2...13 {
+            Thread.sleep(forTimeInterval: 0.7)
+            let wissel = app.buttons["live.wissel"]
+            XCTAssertTrue(wissel.appears(timeout: 5))
+            wissel.tap()
+            if next < 13 { XCTAssertTrue(showsBlock("Blok \(next) van 12"), "Blok \(next) van 12") }
+        }
+        let result = app.navigationBars["Einde match"]
+        XCTAssertTrue(result.appears(timeout: 5), "the result, ended while turned")
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight] {
+            if !windowIs(orientation) || orientation == .landscapeRight { try turn(to: orientation) }
+            settle()
+            let when = "on the result, \(key(orientation))"
+            save("ended-turned-result-\(key(orientation))")
+            XCTAssertTrue(app.buttons["live.newMatch"].exists, "Nieuwe match is there \(when)")
+            XCTAssertTrue(app.buttons["live.undo"].isEnabled, "Ongedaan maken is there \(when)")
+            checkTabs(selected: "Match", other: "Spelers", when)
+            checkTabsRead(when)
+            checkLiveApart(when, court: false)
+            reselectMatch(keeps: result, when)
+            XCTAssertTrue(app.buttons["live.newMatch"].exists, "still the result after tapping Match again \(when)")
+        }
+    }
+
     // MARK: - Helpers
+
+    /// The planted basisvijf (#4, #7, #8, #10 and #11), so Start can be tapped at once.
+    private func plantSetup() throws {
+        let setup: [String: Any] = ["version": 1, "useHistory": false, "startingFive": [1, 2, 3, 4, 5]]
+        try JSONSerialization.data(withJSONObject: setup).write(to: storageDir.appendingPathComponent("setup.json"))
+    }
+
+    /// Each row with one of these identifier prefixes, as many as `counts` says, is brought on its own wholly between
+    /// the navigation bar and the Wissel bar, clear of both tabs, and measured.
+    @MainActor private func checkRowsClear(_ prefixes: [String], counts: [Int], _ when: String) {
+        let actions = app.descendants(matching: .any)["live.actions"]
+        XCTAssertTrue(actions.appears(timeout: 5), "the Wissel bar \(when)")
+        var lines: [String] = []
+        for (prefix, count) in zip(prefixes, counts) {
+            let rows = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).allElementsBoundByIndex
+            XCTAssertEqual(rows.count, count, "\(count) rows \(prefix)* \(when)")
+            for row in rows {
+                let room = bringClear(row, when)
+                lines.append("\(row.identifier) \(row.label): height \(row.frame.height), room \(room.lowerBound)...\(room.upperBound) (\(room.upperBound - room.lowerBound) pt)")
+            }
+        }
+        report(lines, when)
+    }
+
+    /// On the result: the first and the last row of the minutes table, each on its own between the bars.
+    @MainActor private func checkResultRowsClear(_ when: String) {
+        checkLiveApart(when, court: false)
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.minutes.")).allElementsBoundByIndex
+        XCTAssertEqual(rows.count, 12, "every player has a row \(when)")
+        guard let first = rows.first, let last = rows.last else { return }
+        var lines: [String] = []
+        for row in [first, last] {
+            let room = bringClear(row, when)
+            lines.append("\(row.identifier): height \(row.frame.height), room \(room.lowerBound)...\(room.upperBound)")
+        }
+        report(lines, when)
+    }
+
+    /// Brings the element wholly between the navigation bar and the Wissel bar with slow, held drags that start just
+    /// left of it (inside the page in every layout), checks that it lies there clear of both tabs, and returns that
+    /// room. Fails with the frames when it cannot be brought there.
+    @MainActor @discardableResult private func bringClear(_ element: XCUIElement, _ when: String) -> ClosedRange<CGFloat> {
+        let actions = app.descendants(matching: .any)["live.actions"]
+        var room: ClosedRange<CGFloat> = 0...0
+        for _ in 0..<12 {
+            let navigation = app.navigationBars.firstMatch
+            let top = navigation.exists ? navigation.frame.maxY : app.windows.firstMatch.frame.minY
+            room = top...max(top, actions.frame.minY)
+            let frame = element.frame
+            if frame.minY >= room.lowerBound - 0.5, frame.maxY <= room.upperBound + 0.5 { break }
+            let middle = (room.lowerBound + room.upperBound) / 2
+            // A drag moves the page by its length less the touch slop (about 10 pt), so a short one is lengthened by it.
+            let shift = middle - frame.midY
+            let distance = max(-300, min(300, shift + (shift < 0 ? -10 : 10)))
+            let startY = room.upperBound - room.lowerBound > 20 ? middle : room.lowerBound + 4
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: max(4, frame.minX - 6), dy: startY))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        let frame = element.frame
+        let clear = frame.minY >= room.lowerBound - 0.5 && frame.maxY <= room.upperBound + 0.5
+        XCTAssertTrue(clear, "\(element.identifier) (\(element.label), \(frame.height) pt) does not fit wholly between "
+                      + "the bars \(when): \(frame), room \(room.lowerBound)...\(room.upperBound) "
+                      + "(\(room.upperBound - room.lowerBound) pt)")
+        for title in ["Spelers", "Match"] {
+            XCTAssertFalse(frame.insetBy(dx: 1, dy: 1).intersects(tab(title).frame),
+                           "\(element.identifier) is clear of \(title) \(when)")
+        }
+        return room
+    }
+
+    /// Prints the measurements and keeps them with the result.
+    private func report(_ lines: [String], _ when: String) {
+        let text = "Measurements \(when):\n" + lines.joined(separator: "\n")
+        print(text)
+        let attachment = XCTAttachment(string: text)
+        attachment.name = "measurements \(when)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
 
     /// Launches on Spelers and waits until its tab can be tapped (#254): the accessibility tree can show Spelers
     /// while the simulator still shows the home screen, and the tabs then read as not hittable.
