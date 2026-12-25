@@ -164,7 +164,9 @@ struct LiveScreen: View {
         .toolbarBackground(WisselColors.page, for: .navigationBar)
         .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         // The system tab bar stays hidden: the app's own tabs stand in for it (#302), on the phone right under the Wissel
-        // bar, which keeps clear of them (`TabContent`), and on the Duo in the rail or the header (#303).
+        // bar, which keeps clear of them (`TabContent`), and on the Duo in the rail or the header (#303). ⚠ On the phone
+        // the Wissel bar so sits one bar higher than before, and a turned iPhone 17 Pro keeps about 175 pt between the
+        // navigation bar and the Wissel bar (simulator): whether that suits a coach's thumb is for the owner to confirm.
         .toolbar(.hidden, for: .tabBar)
         .onAppear { ScreenAwake.shared.set(model.keepsScreenAwake) }
         .onChange(of: model.keepsScreenAwake) { _, on in ScreenAwake.shared.set(on) }

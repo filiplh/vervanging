@@ -86,7 +86,8 @@ final class TabBarUITests: XCTestCase {
         checkTabsRead("on the live screen")
         assertInPlace(spelersBefore, matchBefore, "on the live screen")
         checkLiveApart("on the live screen")
-        reselectMatch(keeps: app.staticTexts["Blok 1 van 12"], "on the live screen")
+        reselectMatch(keeps: app.buttons["live.wissel"], "on the live screen")
+        XCTAssertTrue(showsBlock("Blok 1 van 12"), "still block 1 after tapping Match again")
         XCTAssertFalse(app.navigationBars["Match"].exists, "tapping Match again does not go back to setup")
 
         playToTheEnd()
@@ -593,6 +594,13 @@ final class TabBarUITests: XCTestCase {
         }
     }
 
+    /// Whether the live screen shows this block ("Blok 5 van 12"), read from the LED strip's value ("blok 5 van 12,
+    /// kwart 2"): the block's title sits in the page on the Duo's outer screen and hides once the page scrolls (#270).
+    @MainActor private func showsBlock(_ title: String, timeout: TimeInterval = 5) -> Bool {
+        app.descendants(matching: .any)["live.ledStrip"]
+            .waitUntil(NSPredicate(format: "value BEGINSWITH %@", title.lowercased() + ","), timeout: timeout)
+    }
+
     /// Both tabs sit where they sat on Spelers before the match.
     @MainActor private func assertInPlace(_ spelers: CGRect, _ match: CGRect, _ when: String) {
         assertSame(tab("Spelers").frame, spelers, "Spelers sits where it sat before the match, \(when)")
@@ -686,8 +694,7 @@ final class TabBarUITests: XCTestCase {
         XCTAssertTrue(canvas.frame.insetBy(dx: -0.5, dy: -0.5).contains(start.frame), "Start is in view: \(start.frame)")
         saveCanvas(canvas, "\(name)-setup")
         start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let block = app.staticTexts["Blok 1 van 12"]
-        XCTAssertTrue(block.appears(timeout: 5), "Start opens the live screen in the canvas")
+        XCTAssertTrue(showsBlock("Blok 1 van 12"), "Start opens the live screen in the canvas")
         tab("Match").waitUntilStill()
         app.buttons["live.wissel"].waitUntilStill()
         checkTabs(selected: "Match", other: "Spelers", "on the live screen in the canvas", hittable: false)
@@ -702,11 +709,12 @@ final class TabBarUITests: XCTestCase {
         }
         checkLiveApart("on the live screen in the canvas")
         saveCanvas(canvas, "\(name)-live")
-        reselectMatch(keeps: block, "on the live screen in the canvas", inCanvas: true)
+        reselectMatch(keeps: app.buttons["live.wissel"], "on the live screen in the canvas", inCanvas: true)
+        XCTAssertTrue(showsBlock("Blok 1 van 12"), "still block 1 after tapping Match again in the canvas")
 
         tapInCanvas("Spelers")
         tab("Match").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(block.appears(timeout: 5), "Match leads back to the same block in the canvas")
+        XCTAssertTrue(showsBlock("Blok 1 van 12"), "Match leads back to the same block in the canvas")
         XCTAssertTrue(waitUntil { self.tab("Match").isSelected }, "Match is selected again in the canvas")
 
         let wissel = app.buttons["live.wissel"]

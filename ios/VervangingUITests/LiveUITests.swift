@@ -975,8 +975,15 @@ final class LiveUITests: XCTestCase {
     @MainActor private func returnToMatch(expecting title: String) {
         XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"), "the Match tab can be tapped")
         app.tabButton("Match").tap()
-        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), "Match leads back to \(title)")
+        XCTAssertTrue(showsBlock(title), "Match leads back to \(title)")
         XCTAssertTrue(app.tabButton("Match").isSelected)
+    }
+
+    /// Whether the live screen shows this block ("Blok 5 van 12"), read from the LED strip's value ("blok 5 van 12,
+    /// kwart 2"): the block's title sits in the page on the Duo's outer screen and hides once the page scrolls (#270).
+    @MainActor private func showsBlock(_ title: String, timeout: TimeInterval = 5) -> Bool {
+        app.descendants(matching: .any)["live.ledStrip"]
+            .waitUntil(NSPredicate(format: "value BEGINSWITH %@", title.lowercased() + ","), timeout: timeout)
     }
 
     /// "#10 Noor" → "10".

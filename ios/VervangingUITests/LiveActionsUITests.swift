@@ -129,7 +129,7 @@ final class LiveActionsUITests: XCTestCase {
         reveal(present)
         XCTAssertEqual(present.label, "#\(number(keep)) Fleur", "the next setup has the new name")
         tapReveal(app.buttons["setup.backToMatch"])
-        XCTAssertTrue(app.staticTexts["Blok 5 van 12"].appears(timeout: 5))
+        XCTAssertTrue(showsBlock("Blok 5 van 12"))
         XCTAssertEqual(play(), before, "the same play after setup")
 
         tapWissel(expecting: "Blok 6 van 12")
@@ -193,11 +193,12 @@ final class LiveActionsUITests: XCTestCase {
     }
 
     @MainActor private func play() -> Play {
-        let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Blok ' AND label CONTAINS ' van '"))
-            .firstMatch
-        XCTAssertTrue(title.appears(timeout: 5))
+        // The LED strip's value, "blok 5 van 12, kwart 2": the block's title hides on the Duo's outer screen once the
+        // page scrolls (#270).
+        let strip = app.descendants(matching: .any)["live.ledStrip"]
+        XCTAssertTrue(strip.appears(timeout: 5))
         let note = zoneControl("live.zone.note"), extra = app.switches["live.zone.extra"]
-        return Play(title: title.label, court: labels("live.court.").sorted(), off: labels("live.off.").sorted(),
+        return Play(title: (strip.value as? String) ?? "?", court: labels("live.court.").sorted(), off: labels("live.off.").sorted(),
                     on: labels("live.on.").sorted(), minutes: numbers.map { "\($0) \(rowValue($0) ?? "?")" },
                     note: note.exists ? note.label : nil, extra: extra.exists ? extra.value as? String : nil,
                     undo: app.buttons["live.undo"].isEnabled)
@@ -254,8 +255,15 @@ final class LiveActionsUITests: XCTestCase {
     @MainActor private func returnToMatch(expecting title: String) {
         XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"), "the Match tab can be tapped")
         app.tabButton("Match").tap()
-        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), "Match leads back to \(title)")
+        XCTAssertTrue(showsBlock(title), "Match leads back to \(title)")
         XCTAssertTrue(app.tabButton("Match").isSelected)
+    }
+
+    /// Whether the live screen shows this block ("Blok 5 van 12"), read from the LED strip's value ("blok 5 van 12,
+    /// kwart 2"): the block's title sits in the page on the Duo's outer screen and hides once the page scrolls (#270).
+    @MainActor private func showsBlock(_ title: String, timeout: TimeInterval = 5) -> Bool {
+        app.descendants(matching: .any)["live.ledStrip"]
+            .waitUntil(NSPredicate(format: "value BEGINSWITH %@", title.lowercased() + ","), timeout: timeout)
     }
 
     /// The back button to setup: in the navigation bar on the iPhone 17 Pro; on the iPhone Duo's outer screen in a side
