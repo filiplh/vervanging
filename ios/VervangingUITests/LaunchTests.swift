@@ -35,7 +35,7 @@ final class LaunchTests: XCTestCase {
     }
 
     /// A clean launch (an empty store) selects Spelers, the first of the two tabs (#302), shows Match beside it, and
-    /// the empty roster offers Toevoegen (C1 of #303).
+    /// the empty roster offers Toevoegen (C2 of #303), on the iPhone 17 Pro and on the Duo's outer screen alike.
     @MainActor
     func testLaunchSelectsSpelers() {
         app.launch()
