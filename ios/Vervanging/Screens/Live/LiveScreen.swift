@@ -53,15 +53,16 @@ struct LiveScreen: View {
 
     var body: some View {
         #if DEBUG
-        if !inCanvas, DebugCanvas.spec != nil { canvasHost } else { screen }
+        // In the whole app's canvas (`RootCanvas`, #302) the screen lays out there, under the tabs (#303).
+        if !inCanvas, DebugCanvas.spec != nil, !RootCanvas.isOn { canvasHost } else { screen }
         #else
         screen
         #endif
     }
 
     #if DEBUG
-    /// Debug builds with `VERVANGING_CANVAS` set: the screen is shown in the debug canvas, at the size it names, instead
-    /// of here (#143).
+    /// Debug builds with `VERVANGING_CANVAS` set, without `VERVANGING_CANVAS_ROOT`: the screen is shown in the debug
+    /// canvas, at the size it names, instead of here (#143).
     private var canvasHost: some View {
         Color.clear
             .toolbar(.hidden, for: .navigationBar)
@@ -162,7 +163,8 @@ struct LiveScreen: View {
         // ⚠ Choosing an opaque bar over the system's frosted edge is the agent's choice, for the owner to confirm.
         .toolbarBackground(WisselColors.page, for: .navigationBar)
         .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-        // The Wissel bar sits where the tab bar would, under the thumb; the tabs come back on setup.
+        // The system tab bar stays hidden: the app's own tabs stand in for it (#302), on the phone right under the Wissel
+        // bar, which keeps clear of them (`TabContent`), and on the Duo in the rail or the header (#303).
         .toolbar(.hidden, for: .tabBar)
         .onAppear { ScreenAwake.shared.set(model.keepsScreenAwake) }
         .onChange(of: model.keepsScreenAwake) { _, on in ScreenAwake.shared.set(on) }

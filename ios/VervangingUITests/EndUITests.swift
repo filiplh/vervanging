@@ -119,10 +119,67 @@ final class EndUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Match"].exists, "setup did not open")
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "the match ended once")
 
+        // Spelers and back through Match (#303): the same result, Nieuwe match still leads to setup.
+        openSpelers()
+        returnToTheResult()
+        XCTAssertTrue(waitFor(app.buttons["live.undo"], enabled: true), "Ongedaan maken is still in reach")
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "still once after Spelers")
+
         // After the interval Nieuwe match opens setup as before.
         Thread.sleep(forTimeInterval: max(0, 0.7 - Date().timeIntervalSince(endedAt)))
+        XCTAssertTrue(newMatch.appears(timeout: 5))
         newMatch.tap()
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
+        XCTAssertFalse(app.buttons["setup.backToMatch"].exists, "no match to go back to")
+    }
+
+    /// The result through Spelers (#303): after Einde match, Spelers and back through Match reopen the same result, with
+    /// the same minutes, Ongedaan maken still there and the match in the history once; tapping Match again keeps it.
+    /// Only Ongedaan maken reopens the last block (and takes the match out of the history). After Einde match again,
+    /// Back leads to setup, with no match to go back to, and the history still holds the match once.
+    @MainActor
+    func testTheResultStaysThroughSpelersAndBackLeadsToSetup() throws {
+        try plantRoster(12)
+        try startMatch()
+        for next in 2...12 { tapWissel(expecting: "Blok \(next) van 12") }
+        tapWissel(expecting: "Einde match")
+        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
+        let minutes = tableMinutes()
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
+
+        openSpelers()
+        XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
+        returnToTheResult()
+        let undo = app.buttons["live.undo"]
+        XCTAssertTrue(waitFor(undo, enabled: true), "Ongedaan maken is still there")
+        XCTAssertFalse(app.staticTexts["Blok 12 van 12"].exists, "the last block stays closed")
+        XCTAssertEqual(tableMinutes(), minutes, "the same minutes")
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "no second history entry")
+
+        // Tapping Match again keeps the result.
+        app.tabButton("Match").tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(app.navigationBars["Einde match"].exists, "tapping Match again keeps the result")
+        XCTAssertFalse(app.staticTexts["Blok 12 van 12"].exists)
+
+        // Only Ongedaan maken reopens the last block.
+        undo.tap()
+        XCTAssertTrue(app.staticTexts["Blok 12 van 12"].appears(timeout: 5), "Ongedaan maken reopens the last block")
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 0)
+        tapWissel(expecting: "Einde match")
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
+        openSpelers()
+        returnToTheResult()
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "still once")
+
+        // Back leads to setup; the ended match is not offered again.
+        goBack()
+        XCTAssertFalse(app.buttons["setup.backToMatch"].exists, "no match to go back to")
+        XCTAssertTrue(app.tabButton("Match").isSelected)
+        openSpelers()
+        app.openTab("Match")
+        XCTAssertFalse(app.navigationBars["Einde match"].exists, "Match keeps setup after Back")
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
     }
 
     // MARK: - Wis geschiedenis
@@ -245,6 +302,32 @@ final class EndUITests: XCTestCase {
         XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
+    }
+
+    /// Back to the result through the Match tab, from Spelers (#303).
+    @MainActor private func returnToTheResult() {
+        XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"), "the Match tab can be tapped")
+        app.tabButton("Match").tap()
+        XCTAssertTrue(app.navigationBars["Einde match"].appears(timeout: 5), "Match leads back to the result")
+        XCTAssertTrue(app.buttons["live.newMatch"].appears(timeout: 5))
+        XCTAssertTrue(app.tabButton("Match").isSelected)
+    }
+
+    /// The back button: in the navigation bar on the iPhone 17 Pro; on the iPhone Duo's outer screen in a side column,
+    /// as the button `BackButton` without a label (#263).
+    @MainActor private func goBack() {
+        let inBar = app.navigationBars.buttons["Match"].firstMatch
+        let inColumn = app.buttons["BackButton"].firstMatch
+        let end = Date().addingTimeInterval(5)
+        while !inBar.exists, !inColumn.exists, Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+        XCTAssertTrue(inBar.exists || inColumn.exists, "the back button to setup")
+        (inBar.exists ? inBar : inColumn).tap()
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5), "Back leads to setup")
+    }
+
+    /// Every player's minutes in the result's table, whose rows always exist.
+    @MainActor private func tableMinutes() -> [String] {
+        numbers.map { "\($0) \((element("live.minutes.\($0)").value as? String) ?? "?")" }
     }
 
     @MainActor private func openSpelers() {

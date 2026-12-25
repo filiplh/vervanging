@@ -100,8 +100,12 @@ final class LiveUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Blok 4 van 12"].appears(timeout: 10), "the app opens on the match")
         XCTAssertTrue(wisselButton().appears(timeout: 5))
-        // The live screen has no tab bar, so its on-screen signal is the Wissel button (#254, #256).
+        // The Wissel button is the live screen's on-screen signal (#254, #256); the tabs are there too, with Match
+        // selected (#303).
         waitUntilLiveIsOnScreen()
+        XCTAssertTrue(app.tabButton("Match").isSelected, "Match is selected on the match the app opens on")
+        XCTAssertFalse(app.tabButton("Spelers").isSelected)
+        XCTAssertTrue(app.tabButton("Spelers").isHittable, "Spelers is there to pick")
         XCTAssertEqual(labels("live.court."), court)
         XCTAssertEqual(labels("live.off."), off)
         XCTAssertEqual(labels("live.on."), on)
@@ -878,17 +882,39 @@ final class LiveUITests: XCTestCase {
 
     // MARK: - A running match and a new Start
 
+    /// Setup leads back to a running match and asks before a new Start replaces it (#102, #303). Back from block 5 opens
+    /// setup, with Match still selected and Terug naar de match back to block 5. Another basisvijf prepared on setup
+    /// leaves the running match as it was; Annuleren keeps block 5; Nieuwe match starts block 1 with the new basisvijf.
+    /// The screen is kept awake on the live screen only: off on setup and on Spelers, on again on the way back.
     @MainActor
     func testSetupLeadsBackToARunningMatchAndAsksBeforeANewStartReplacesIt() throws {
         try plantRoster(8)
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
-        tapWissel(expecting: "Blok 2 van 12")
+        for block in 2...5 { tapWissel(expecting: "Blok \(block) van 12") }
+        let court = labels("live.court.")
+        XCTAssertEqual(court.count, 5)
 
         goBackToSetup()
+        XCTAssertTrue(app.tabButton("Match").isSelected, "Match stays selected on setup")
         XCTAssertTrue(waitFor(awakeProbe(), value: "off"), "the screen may dim on setup")
         tapReveal(app.buttons["setup.backToMatch"])
-        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].appears(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Blok 5 van 12"].appears(timeout: 5))
+        XCTAssertEqual(labels("live.court."), court)
         XCTAssertTrue(waitFor(awakeProbe(), value: "on"))
+
+        // Spelers and back through Match: off on Spelers, on again on the match.
+        app.openTab("Spelers")
+        XCTAssertTrue(waitFor(awakeProbe(), value: "off"), "the screen may dim on Spelers")
+        returnToMatch(expecting: "Blok 5 van 12")
+        XCTAssertTrue(waitFor(awakeProbe(), value: "on"), "the screen stays on again back on the match")
+
+        // Another basisvijf prepared on setup leaves the running match as it was.
+        goBackToSetup()
+        for number in ["4", "12"] { tapReveal(app.buttons["setup.basis.\(number)"]) }
+        XCTAssertTrue(app.buttons["setup.basis.12"].isSelected, "#12 is in the prepared basisvijf")
+        tapReveal(app.buttons["setup.backToMatch"])
+        XCTAssertTrue(app.staticTexts["Blok 5 van 12"].appears(timeout: 5), "preparing a basisvijf keeps the match")
+        XCTAssertEqual(labels("live.court."), court, "the same players on court")
 
         goBackToSetup()
         tapReveal(app.buttons["setup.start"])
@@ -896,7 +922,8 @@ final class LiveUITests: XCTestCase {
         XCTAssertTrue(alert.appears(timeout: 5))
         alert.buttons["Annuleren"].tap()
         tapReveal(app.buttons["setup.backToMatch"])
-        XCTAssertTrue(app.staticTexts["Blok 2 van 12"].appears(timeout: 5), "Annuleren keeps the match")
+        XCTAssertTrue(app.staticTexts["Blok 5 van 12"].appears(timeout: 5), "Annuleren keeps the match at block 5")
+        XCTAssertEqual(labels("live.court."), court)
 
         goBackToSetup()
         tapReveal(app.buttons["setup.start"])
@@ -904,7 +931,56 @@ final class LiveUITests: XCTestCase {
         alert.buttons["Nieuwe match"].tap()
         XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5), "a new match at block 1")
         XCTAssertFalse(app.buttons["live.undo"].isEnabled)
+        XCTAssertEqual(Set(labels("live.court.").map(number)), ["7", "8", "10", "11", "12"],
+                       "the new match starts with the prepared basisvijf")
+        XCTAssertTrue(app.tabButton("Match").isSelected)
     }
+
+    /// Back from the live screen opens setup with Terug naar de match also when the roster has fewer than five players
+    /// (#303): two players removed on Spelers mid-match, setup asks for more players and still leads back to the same
+    /// block, with the same players on court (the match keeps its own players).
+    @MainActor
+    func testBackOpensSetupWithTerugNaarDeMatchAlsoWithFewerThanFivePlayers() throws {
+        try plantRoster(6)
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        for block in 2...3 { tapWissel(expecting: "Blok \(block) van 12") }
+        let court = labels("live.court.")
+
+        app.openTab("Spelers")
+        for (number, name) in [("12", "Anna"), ("4", "Lotte")] {
+            let remove = app.buttons["spelers.remove.\(number)"]
+            XCTAssertTrue(remove.appears(timeout: 5))
+            remove.waitUntilStill()
+            remove.tap()
+            let alert = app.alerts["#\(number) \(name) verwijderen?"]
+            XCTAssertTrue(alert.appears(timeout: 5))
+            alert.buttons["Verwijder"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["spelers.player.\(number)"].waitUntilGone(), "#\(number) removed")
+        }
+        returnToMatch(expecting: "Blok 3 van 12")
+        XCTAssertEqual(labels("live.court."), court, "the match keeps its players")
+
+        goBackToSetup()
+        XCTAssertTrue(app.staticTexts["setup.tooFew"].appears(timeout: 5), "setup asks for more players")
+        let back = app.buttons["setup.backToMatch"]
+        XCTAssertTrue(back.appears(timeout: 5), "Terug naar de match is there with four players")
+        XCTAssertTrue(back.isHittable, "Terug naar de match can be tapped")
+        save("fewer-than-five-setup")
+        back.tap()
+        XCTAssertTrue(app.staticTexts["Blok 3 van 12"].appears(timeout: 5), "back to the same block")
+        XCTAssertEqual(labels("live.court."), court)
+    }
+
+    /// Back to the running match through the Match tab, from Spelers: the live screen at `title` (#303).
+    @MainActor private func returnToMatch(expecting title: String) {
+        XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"), "the Match tab can be tapped")
+        app.tabButton("Match").tap()
+        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), "Match leads back to \(title)")
+        XCTAssertTrue(app.tabButton("Match").isSelected)
+    }
+
+    /// "#10 Noor" → "10".
+    private func number(_ label: String) -> String { String(label.dropFirst().prefix { $0 != " " }) }
 
     // MARK: - Turning mid-match (#256)
 
@@ -1530,7 +1606,7 @@ final class LiveUITests: XCTestCase {
 
     @MainActor private func wisselButton() -> XCUIElement { app.buttons["live.wissel"] }
 
-    /// After a launch straight onto the live screen, which has no tab bar: fails unless the app is really on screen
+    /// After a launch straight onto the live screen: fails unless the app is really on screen
     /// within 10 s, which is when the Wissel button is hittable and sits in the same place on two reads 0.2 s apart
     /// (the live screen's form of `waitUntilOnScreen()`, #254).
     @MainActor private func waitUntilLiveIsOnScreen(file: StaticString = #filePath, line: UInt = #line) {

@@ -61,71 +61,108 @@ final class TabBarUITests: XCTestCase {
         try turnTenTimes(selected: "Match", other: "Spelers", label: "match")
     }
 
-    /// The owner's path before the glitch (#151): a played match (the live screen hides the tab bar), Nieuwe match
-    /// (the tab bar comes back), then Spelers and ten turns. The tab bar hiding and coming back must not move it.
+    /// The tabs through a match (#303, after the owner's path before the glitch in #151): the same two labelled tabs
+    /// on setup, on the live screen and on the result, in the same place as on Spelers, with Match selected on all
+    /// three. Tapping Match again leaves each of them where it is. On the live screen and the result the Wissel bar,
+    /// the five players on court and the tabs keep apart. After Nieuwe match, Spelers sits where it sat before.
     @MainActor
-    func testTheTabsStayInPlaceAfterAMatchHidTheTabBar() throws {
+    func testTheTabsStayInPlaceOnSetupLiveAndTheResult() throws {
         try plantRoster()
         launch()
         let spelersBefore = tab("Spelers").frame, matchBefore = tab("Match").frame
-        save("after-match-00-before")
+        save("through-00-spelers")
+
+        app.openTab("Match")
+        checkTabs(selected: "Match", other: "Spelers", "on setup")
+        checkTabsRead("on setup")
+        assertInPlace(spelersBefore, matchBefore, "on setup")
+        save("through-00-setup")
+        reselectMatch(keeps: app.navigationBars["Match"], "on setup")
 
         startMatch()
+        settle()
+        save("through-01-live")
+        checkTabs(selected: "Match", other: "Spelers", "on the live screen")
+        checkTabsRead("on the live screen")
+        assertInPlace(spelersBefore, matchBefore, "on the live screen")
+        checkLiveApart("on the live screen")
+        reselectMatch(keeps: app.staticTexts["Blok 1 van 12"], "on the live screen")
+        XCTAssertFalse(app.navigationBars["Match"].exists, "tapping Match again does not go back to setup")
+
         playToTheEnd()
+        XCTAssertTrue(app.navigationBars["Einde match"].appears(timeout: 5), "the result")
+        settle()
+        save("through-02-result")
+        checkTabs(selected: "Match", other: "Spelers", "on the result")
+        checkTabsRead("on the result")
+        assertInPlace(spelersBefore, matchBefore, "on the result")
+        checkLiveApart("on the result", court: false)
+        reselectMatch(keeps: app.navigationBars["Einde match"], "on the result")
+
         newMatch()
         app.openTab("Spelers")
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
         settle()
-        save("after-match-01-spelers")
         checkTabs(selected: "Spelers", other: "Match", "after the match")
-        assertSame(tab("Spelers").frame, spelersBefore, "Spelers sits where it sat before the match")
-        assertSame(tab("Match").frame, matchBefore, "Match sits where it sat before the match")
-
-        try skipUnlessTheScreenTurns()
-        try turnTenTimes(selected: "Spelers", other: "Match", label: "after-match")
+        assertInPlace(spelersBefore, matchBefore, "after the match")
     }
 
-    /// Turning while the live screen hides the tab bar (#151, review of #157): ten turns mid-match, the match played
-    /// to the end, then Nieuwe match shows the tab bar again. Upright and turned to the left, both tabs sit where they
-    /// sat before the match, Match stays selected, and Spelers can still be picked.
+    /// Turning mid-match (#151, #303): ten turns on the live screen with the tabs shown, then the result upright and
+    /// turned to the left. After every turn Match is still selected, both tabs sit where they sat on setup in that
+    /// orientation, the live screen stays at block 1, and the Wissel bar, the five players on court and the tabs keep
+    /// apart. Spelers can still be picked afterwards.
     @MainActor
-    func testTheTabsComeBackInPlaceAfterTurningWhileTheTabBarWasHidden() throws {
+    func testTheTabsStayInPlaceWhileTurningMidMatch() throws {
         try plantRoster()
         launch()
         checkTabs(selected: "Spelers", other: "Match", "upright before the match")
         try skipUnlessTheScreenTurns()
         app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
-        let upright = (tab("Match").frame, tab("Spelers").frame)
-        try turn(to: .landscapeLeft)
-        let left = (tab("Match").frame, tab("Spelers").frame)
+        var onSetup: [String: (CGRect, CGRect)] = [key(.portrait): (tab("Match").frame, tab("Spelers").frame)]
+        for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+            try turn(to: orientation)
+            onSetup[key(orientation)] = (tab("Match").frame, tab("Spelers").frame)
+        }
         try turn(to: .portrait)
 
         startMatch()
-        save("hidden-00-live")
-        XCTAssertTrue(waitUntil { !self.tabBarShows() }, "the live screen hides the tab bar")
+        settle()
+        save("turning-00-live")
+        checkLiveApart("upright mid-match")
+        var courtChecked: Set<String> = [key(.portrait)]
         for (index, orientation) in turns.enumerated() {
             try turn(to: orientation)
-            save(String(format: "hidden-%02d-%@", index + 1, key(orientation)))
-            XCTAssertTrue(app.staticTexts["Blok 1 van 12"].exists, "the live screen stays at block 1 after turn \(index + 1)")
-            XCTAssertFalse(tabBarShows(), "the tab bar stays hidden after turn \(index + 1)")
+            let when = "after turn \(index + 1) mid-match"
+            save(String(format: "turning-%02d-%@", index + 1, key(orientation)))
+            XCTAssertTrue(app.staticTexts["Blok 1 van 12"].exists, "the live screen stays at block 1 \(when)")
+            checkTabs(selected: "Match", other: "Spelers", when)
+            let before = try XCTUnwrap(onSetup[key(orientation)])
+            assertSame(tab("Match").frame, before.0, "Match sits where it sat on setup in \(key(orientation)), \(when)")
+            assertSame(tab("Spelers").frame, before.1, "Spelers sits where it sat on setup in \(key(orientation)), \(when)")
+            checkLiveApart(when, court: courtChecked.insert(key(orientation)).inserted)
         }
+
+        try turn(to: .portrait)
         playToTheEnd()
-        newMatch()
+        XCTAssertTrue(app.navigationBars["Einde match"].appears(timeout: 5), "the result")
         settle()
-        save("hidden-11-shown-portrait")
-        checkTabs(selected: "Match", other: "Spelers", "after the tab bar came back")
-        assertSame(tab("Match").frame, upright.0, "Match sits where it sat upright before the match")
-        assertSame(tab("Spelers").frame, upright.1, "Spelers sits where it sat upright before the match")
+        save("turning-11-result-portrait")
+        checkTabs(selected: "Match", other: "Spelers", "on the result")
+        let upright = try XCTUnwrap(onSetup[key(.portrait)])
+        assertSame(tab("Match").frame, upright.0, "Match sits where it sat upright on setup, on the result")
+        checkLiveApart("on the result", court: false)
         try turn(to: .landscapeLeft)
-        save("hidden-12-shown-left")
-        checkTabs(selected: "Match", other: "Spelers", "turned left after the tab bar came back")
-        assertSame(tab("Match").frame, left.0, "Match sits where it sat turned left before the match")
-        assertSame(tab("Spelers").frame, left.1, "Spelers sits where it sat turned left before the match")
+        save("turning-12-result-left")
+        checkTabs(selected: "Match", other: "Spelers", "on the result turned left")
+        let left = try XCTUnwrap(onSetup[key(.landscapeLeft)])
+        assertSame(tab("Match").frame, left.0, "Match sits where it sat turned left on setup, on the result")
+        assertSame(tab("Spelers").frame, left.1, "Spelers sits where it sat turned left on setup, on the result")
+        checkLiveApart("on the result turned left", court: false)
         try turn(to: .portrait)
         app.openTab("Spelers")
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
-        checkTabs(selected: "Spelers", other: "Match", "Spelers picked after the tab bar came back")
+        checkTabs(selected: "Spelers", other: "Match", "Spelers picked after the match")
     }
 
     // MARK: - The jersey and the basketball (#302)
@@ -252,6 +289,23 @@ final class TabBarUITests: XCTestCase {
         tapInCanvas("Spelers")
     }
 
+    /// ⚠ The Duo's inner screen upright through a match, in the debug canvas (a stand-in, not an unfolded Duo): the
+    /// header stays over setup, the live screen and the result with Match selected; tapping Match again keeps the live
+    /// screen; Spelers and back through Match returns to the same block; and the Wissel bar, the five players on court
+    /// and the tabs keep apart.
+    @MainActor
+    func testTheInnerScreenUprightKeepsTheHeaderThroughAMatch() throws {
+        try checkInnerScreenThroughAMatch("669x951@50,0,20,0", width: 669, name: "inner-upright")
+    }
+
+    /// ⚠ The Duo's inner screen turned through a match, in the debug canvas on a turned phone: the rail stays beside
+    /// setup, the live screen and the result, as upright.
+    @MainActor
+    func testTheInnerScreenTurnedKeepsTheRailThroughAMatch() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        try checkInnerScreenThroughAMatch("951x669@0,0,31,83", width: 951, name: "inner-turned")
+    }
+
     /// A fold moves the tabs between the phone's bar and the rail with the window: with the inner screen's
     /// threshold lowered (`VERVANGING_TABS_INNER_MIN`, debug builds) a turned phone has the inner screen's shape, so
     /// each turn moves the tabs the way unfolding and folding the Duo would. After every turn the selected tab is
@@ -275,6 +329,37 @@ final class TabBarUITests: XCTestCase {
         try turnTenTimes(selected: "Match", other: "Spelers", label: "fold-match")
     }
 
+    /// A fold mid-match (#303), with both thresholds lowered so a turned phone has the inner screen's shape (a
+    /// stand-in, not an unfolded Duo): turned, the tabs move to the rail beside the wide live screen; upright, back to
+    /// the bar under the Wissel bar. Match stays selected, the block stays, and the Wissel bar, the five players on
+    /// court and the tabs keep apart in both.
+    @MainActor
+    func testAFoldMidMatchMovesTheTabsBesideTheLiveScreen() throws {
+        try plantRoster()
+        app.launchEnvironment["VERVANGING_TABS_INNER_MIN"] = "500x0"
+        app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
+        launch()
+        try skipUnlessTheScreenTurns()
+        startMatch()
+        settle()
+        checkBottomBar("upright mid-match", besideLive: true)
+        checkLiveApart("upright mid-match")
+        try turn(to: .landscapeLeft)
+        XCTAssertTrue(waitUntil { self.tab("Spelers").frame.maxY <= self.tab("Match").frame.minY + 1 },
+                      "turned, the tabs move to the rail")
+        save("fold-live-turned")
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].exists, "the same block after the fold")
+        checkTabs(selected: "Match", other: "Spelers", "turned mid-match")
+        checkRail("turned mid-match")
+        checkLiveApart("turned mid-match")
+        try turn(to: .portrait)
+        save("fold-live-upright")
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].exists, "the same block after folding back")
+        checkTabs(selected: "Match", other: "Spelers", "upright again mid-match")
+        checkBottomBar("upright again mid-match", besideLive: true)
+        checkLiveApart("upright again mid-match")
+    }
+
     // MARK: - Helpers
 
     /// Launches on Spelers and waits until its tab can be tapped (#254): the accessibility tree can show Spelers
@@ -285,7 +370,7 @@ final class TabBarUITests: XCTestCase {
         XCTAssertTrue(app.waitUntilTabCanBeTapped("Spelers"), "the Spelers tab can be tapped after launch")
     }
 
-    /// Opens Match, picks the basisvijf and taps Start: the live screen opens at block 1, without the tab bar.
+    /// Opens Match, picks the basisvijf and taps Start: the live screen opens at block 1, with the tabs (#303).
     @MainActor private func startMatch() {
         app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
@@ -307,7 +392,7 @@ final class TabBarUITests: XCTestCase {
         }
     }
 
-    /// Taps Nieuwe match on the end screen: setup opens with the tab bar back.
+    /// Taps Nieuwe match on the end screen: setup opens.
     @MainActor private func newMatch() {
         let button = app.buttons["live.newMatch"]
         XCTAssertTrue(button.appears(timeout: 5))
@@ -355,8 +440,8 @@ final class TabBarUITests: XCTestCase {
 
     /// The phone's bar (fix round 1 of #308): the app's own pair at the bottom, centred, where the system tab bar sat,
     /// read as a tab bar (so the other suites keep rows clear of it), Spelers left of Match, and the screen's own
-    /// navigation bar and content above it.
-    @MainActor private func checkBottomBar(_ when: String) {
+    /// navigation bar and content above it; on the live screen (`besideLive`, #303) the Wissel bar above it too.
+    @MainActor private func checkBottomBar(_ when: String, besideLive: Bool = false) {
         XCTAssertTrue(app.showsOwnTabs, "the tabs are the app's own bar \(when)")
         let bar = app.tabBars.firstMatch
         XCTAssertTrue(bar.exists, "the bar reads as a tab bar \(when)")
@@ -369,6 +454,10 @@ final class TabBarUITests: XCTestCase {
         XCTAssertGreaterThan(spelers.minY, window.maxY - 120, "the bar is at the bottom \(when)")
         XCTAssertLessThanOrEqual(bar.frame.maxY, window.maxY - 20, "the bar is clear of the home indicator \(when)")
         checkTargets(scale: 1, when)
+        guard besideLive else { return }
+        let actions = app.descendants(matching: .any)["live.actions"]
+        XCTAssertTrue(actions.appears(timeout: 5), "the Wissel bar is there \(when)")
+        XCTAssertLessThanOrEqual(actions.frame.maxY, bar.frame.minY + 1, "the Wissel bar sits above the tabs \(when)")
     }
 
     /// Each tab is a target of at least 44 × 44 pt, at the canvas's `scale` (1 outside the canvas), and the two do not
@@ -504,10 +593,136 @@ final class TabBarUITests: XCTestCase {
         }
     }
 
-    /// Whether the Spelers tab can be tapped: false while the live screen hides the tab bar. Only Spelers: the live
-    /// screen's back button is called "Match" too.
-    @MainActor private func tabBarShows() -> Bool {
-        tab("Spelers").exists && tab("Spelers").isHittable
+    /// Both tabs sit where they sat on Spelers before the match.
+    @MainActor private func assertInPlace(_ spelers: CGRect, _ match: CGRect, _ when: String) {
+        assertSame(tab("Spelers").frame, spelers, "Spelers sits where it sat before the match, \(when)")
+        assertSame(tab("Match").frame, match, "Match sits where it sat before the match, \(when)")
+    }
+
+    /// Taps Match while Match is shown (`inCanvas`: where it is drawn, see ``tapInCanvas(_:)``): Match stays selected
+    /// and `screen` stays, a second later, since a tab only shows its screen as it was (#303).
+    @MainActor private func reselectMatch(keeps screen: XCUIElement, _ when: String, inCanvas: Bool = false) {
+        XCTAssertTrue(screen.exists, "the screen is there before tapping Match again \(when)")
+        let match = tab("Match")
+        if inCanvas { match.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() } else { match.tap() }
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(screen.exists, "tapping Match again leaves the screen in place \(when)")
+        XCTAssertTrue(match.isSelected, "Match stays selected \(when)")
+    }
+
+    /// The live screen and the result (#303): the Wissel bar and each of its buttons, the five players on court and the
+    /// two tabs keep apart, in every layout. With `court`, the five players on court are first brought between the
+    /// navigation bar and the Wissel bar (on the phone they sit lower in the page), as a coach scrolls to them; there
+    /// none of them may lie under a tab.
+    @MainActor private func checkLiveApart(_ when: String, court: Bool = true) {
+        let actions = app.descendants(matching: .any)["live.actions"]
+        XCTAssertTrue(actions.appears(timeout: 5), "the Wissel bar is there \(when)")
+        let tabs = [("Spelers", tab("Spelers").frame), ("Match", tab("Match").frame)]
+        let buttons = ["live.undo", "live.wissel", "live.newMatch"].map { app.buttons[$0] }.filter(\.exists)
+        XCTAssertEqual(buttons.count, 2, "Ongedaan maken and Wissel or Nieuwe match \(when)")
+        for (title, frame) in tabs {
+            let target = frame.insetBy(dx: 1, dy: 1)
+            XCTAssertFalse(target.intersects(actions.frame), "\(title) is clear of the Wissel bar \(when): \(frame), \(actions.frame)")
+            for button in buttons {
+                XCTAssertFalse(target.intersects(button.frame), "\(title) is clear of \(button.identifier) \(when)")
+            }
+        }
+        guard court else { return }
+        let players = bringCourtIntoView(when)
+        XCTAssertEqual(players.count, 5, "five players on court \(when)")
+        for player in players {
+            let frame = player.frame
+            XCTAssertFalse(frame.insetBy(dx: 1, dy: 1).intersects(actions.frame), "\(player.label) is clear of the Wissel bar \(when)")
+            for (title, tabFrame) in tabs {
+                XCTAssertFalse(frame.insetBy(dx: 1, dy: 1).intersects(tabFrame), "\(player.label) is clear of \(title) \(when): \(frame), \(tabFrame)")
+            }
+        }
+    }
+
+    /// The players on court, brought between the navigation bar and the Wissel bar with slow, held drags at the page's
+    /// left edge (a swipe flings the page a varying distance). Fails when they cannot all be brought there.
+    @MainActor private func bringCourtIntoView(_ when: String) -> [XCUIElement] {
+        let query = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.court."))
+        let actions = app.descendants(matching: .any)["live.actions"]
+        let page = app.scrollViews.containing(NSPredicate(format: "identifier BEGINSWITH %@", "live.court.")).firstMatch
+        for _ in 0..<8 {
+            let players = query.allElementsBoundByIndex
+            let navigation = app.navigationBars.firstMatch
+            let top = navigation.exists ? navigation.frame.maxY : page.frame.minY
+            let bottom = actions.frame.minY
+            let lowest = players.map(\.frame.maxY).max() ?? 0, highest = players.map(\.frame.minY).min() ?? 0
+            if players.count == 5, highest >= top - 1, lowest <= bottom + 1 { return players }
+            guard page.exists else { break }
+            let room = max(40, bottom - top)
+            let distance = lowest > bottom ? -min(room * 0.6, lowest - bottom + 24) : min(room * 0.6, top - highest + 24)
+            // Just left of the list on court: the page's side padding on the phone, the gap beside the substitution board
+            // in the wide layout. Inside the page also on a turned phone, whose page starts after the side safe area.
+            let left = (players.map(\.frame.minX).min() ?? page.frame.minX + 14) - 6
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: left, dy: top + room / 2))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        let players = query.allElementsBoundByIndex
+        XCTFail("the players on court could not be brought between the bars \(when): "
+                + "\(players.map(\.frame)), Wissel bar \(actions.frame)")
+        return players
+    }
+
+    /// The inner screen through a match in the debug canvas (#303): setup with a planted basisvijf, Start, the live
+    /// screen, Spelers and back through Match, then Wissel to the result. Taps go to the middle of what they tap, as in
+    /// ``tapInCanvas(_:)``.
+    @MainActor private func checkInnerScreenThroughAMatch(_ spec: String, width: CGFloat, name: String) throws {
+        try plantRoster()
+        let setup: [String: Any] = ["version": 1, "useHistory": false, "startingFive": [1, 2, 3, 4, 5]]
+        try JSONSerialization.data(withJSONObject: setup).write(to: storageDir.appendingPathComponent("setup.json"))
+        let canvas = launchInCanvas(spec)
+        let scale = canvas.frame.width / width
+        let stacked = { self.tab("Spelers").frame.maxY <= self.tab("Match").frame.minY + 1 }
+        let header = !stacked()
+        tapInCanvas("Match")
+        let start = app.buttons["setup.start"]
+        XCTAssertTrue(start.appears(timeout: 5), "Start is there")
+        XCTAssertTrue(canvas.frame.insetBy(dx: -0.5, dy: -0.5).contains(start.frame), "Start is in view: \(start.frame)")
+        saveCanvas(canvas, "\(name)-setup")
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let block = app.staticTexts["Blok 1 van 12"]
+        XCTAssertTrue(block.appears(timeout: 5), "Start opens the live screen in the canvas")
+        tab("Match").waitUntilStill()
+        app.buttons["live.wissel"].waitUntilStill()
+        checkTabs(selected: "Match", other: "Spelers", "on the live screen in the canvas", hittable: false)
+        checkTargets(scale: scale, "on the live screen in the canvas")
+        XCTAssertEqual(stacked(), !header, "the tabs keep their placement on the live screen")
+        if header {
+            let pair = tab("Spelers").frame.union(tab("Match").frame)
+            XCTAssertLessThanOrEqual(pair.maxY, app.navigationBars.firstMatch.frame.minY + 1,
+                                     "the header sits above the live screen's navigation bar")
+        } else {
+            checkRail("on the live screen in the canvas", in: canvas.frame, scale: scale)
+        }
+        checkLiveApart("on the live screen in the canvas")
+        saveCanvas(canvas, "\(name)-live")
+        reselectMatch(keeps: block, "on the live screen in the canvas", inCanvas: true)
+
+        tapInCanvas("Spelers")
+        tab("Match").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(block.appears(timeout: 5), "Match leads back to the same block in the canvas")
+        XCTAssertTrue(waitUntil { self.tab("Match").isSelected }, "Match is selected again in the canvas")
+
+        let wissel = app.buttons["live.wissel"]
+        for next in 2...13 {
+            Thread.sleep(forTimeInterval: 0.7)
+            wissel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let title = next == 13 ? "Einde match" : "Blok \(next) van 12"
+            XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), title)
+        }
+        XCTAssertTrue(app.buttons["live.newMatch"].appears(timeout: 5), "the result in the canvas")
+        app.buttons["live.newMatch"].waitUntilStill()
+        checkTabs(selected: "Match", other: "Spelers", "on the result in the canvas", hittable: false)
+        XCTAssertEqual(stacked(), !header, "the tabs keep their placement on the result")
+        checkLiveApart("on the result in the canvas", court: false)
+        saveCanvas(canvas, "\(name)-result")
+        reselectMatch(keeps: app.buttons["live.newMatch"], "on the result in the canvas", inCanvas: true)
     }
 
     @MainActor private func window() -> XCUIElement { app.windows.firstMatch }

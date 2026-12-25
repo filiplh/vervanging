@@ -142,7 +142,9 @@ final class WideLayoutUITests: XCTestCase {
     /// bar sat, upright and turned, also with the wide layout's threshold lowered so the turned phone takes the wide
     /// setup (the tabs follow their own threshold, the inner screen's 600 × 600 pt), with Start above it. The Duo's
     /// outer screen has the app's own rail on the right, clear of the setup's rows and of Start, with its safe area as
-    /// it was.
+    /// it was. The live screen keeps the same tabs (#303): on the phone the Wissel bar sits above the bar, upright in
+    /// the phone layout and turned in the wide one; on the Duo's outer screen the rail stays clear of the Wissel bar,
+    /// the players on court and the minutes table.
     @MainActor
     func testThePhoneSizedScreensKeepTheirTabs() throws {
         try plantRoster(12)
@@ -161,27 +163,61 @@ final class WideLayoutUITests: XCTestCase {
             XCTAssertTrue(start.appears(timeout: 5))
             XCTAssertFalse(start.frame.intersects(rail), "Start is clear of the rail")
             save("tabs-setup-duo-outer")
+            startTheMatch()
+            XCTAssertTrue(app.tabButton("Match").isSelected, "Match stays selected on the live screen")
+            let railOnLive = app.tabButton("Spelers").frame.union(app.tabButton("Match").frame)
+            XCTAssertEqual(railOnLive.midX, rail.midX, accuracy: 1, "the rail stays where it sat on setup")
+            XCTAssertEqual(railOnLive.midY, rail.midY, accuracy: 1, "the rail stays where it sat on setup")
+            let actions = app.descendants(matching: .any)["live.actions"]
+            XCTAssertTrue(actions.appears(timeout: 5))
+            XCTAssertLessThanOrEqual(actions.frame.maxX, rail.minX + 1, "the Wissel bar ends left of the rail")
+            for element in elements("live.court.") + minutesElements() {
+                XCTAssertLessThanOrEqual(element.frame.maxX, rail.minX + 1, "\(element.identifier) ends left of the rail")
+            }
+            save("tabs-live-duo-outer")
             return
         }
         checkPhoneBar("upright")
+        startTheMatch()
+        checkPhoneBar("upright on the live screen", live: true)
+        XCTAssertTrue(isPhoneLive(), "the phone layout upright")
+        save("tabs-live-phone")
+        let back = app.navigationBars.buttons["Match"].firstMatch
+        XCTAssertTrue(back.appears(timeout: 5))
+        back.tap()
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
         try turnToLandscape()
         XCTAssertTrue(waitUntil { abs(self.app.tabButton("Spelers").frame.midY - self.app.tabButton("Match").frame.midY) < 1 },
                       "turned, the tabs stay side by side")
         checkPhoneBar("turned")
         save("tabs-setup-phone-turned")
+        tapReveal(app.buttons["setup.backToMatch"])
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
+        XCTAssertTrue(waitUntil { self.isWideLive() }, "the wide layout turned")
+        checkPhoneBar("turned on the live screen", live: true)
+        save("tabs-live-phone-turned")
     }
 
-    /// The phone's bar: read as a tab bar, the two tabs side by side at the bottom, and setup's Start bar above it.
-    @MainActor private func checkPhoneBar(_ when: String) {
+    /// Picks the basisvijf on setup and taps Start: the live screen at block 1.
+    @MainActor private func startTheMatch() {
+        for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
+        tapReveal(app.buttons["setup.start"])
+        XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
+    }
+
+    /// The phone's bar: read as a tab bar, the two tabs side by side at the bottom, and setup's Start bar above it, or
+    /// with `live` the live screen's Wissel bar (#303), with Match selected.
+    @MainActor private func checkPhoneBar(_ when: String, live: Bool = false) {
         let bar = app.tabBars.firstMatch
         XCTAssertTrue(bar.exists, "the phone's tabs read as a tab bar \(when)")
         XCTAssertTrue(bar.buttons["tabs.match"].exists, "Match is in it \(when)")
         let spelers = app.tabButton("Spelers").frame, match = app.tabButton("Match").frame
         XCTAssertEqual(spelers.midY, match.midY, accuracy: 1, "the tabs sit side by side \(when)")
         XCTAssertGreaterThan(bar.frame.minY, window().frame.maxY - 120, "the bar is at the bottom \(when)")
-        let actions = app.descendants(matching: .any)["setup.actions"]
-        XCTAssertTrue(actions.appears(timeout: 5), "setup's Start bar is there \(when)")
-        XCTAssertLessThanOrEqual(actions.frame.maxY, bar.frame.minY + 1, "Start's bar sits above the tabs \(when)")
+        let actions = app.descendants(matching: .any)[live ? "live.actions" : "setup.actions"]
+        XCTAssertTrue(actions.appears(timeout: 5), "the screen's own bar is there \(when)")
+        XCTAssertLessThanOrEqual(actions.frame.maxY, bar.frame.minY + 1, "the screen's own bar sits above the tabs \(when)")
+        if live { XCTAssertTrue(app.tabButton("Match").isSelected, "Match is selected \(when)") }
     }
 
     // MARK: - The wide arrangement (#143)

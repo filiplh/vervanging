@@ -20,6 +20,13 @@ final class LiveActionsUITests: XCTestCase {
 
     @MainActor override func setUp() async throws {
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        // With `TEST_RUNNER_VERVANGING_APPEARANCE=dark` (or `light`) the tests run in that mode (#303's screenshots).
+        switch ProcessInfo.processInfo.environment["VERVANGING_APPEARANCE"] {
+        case "dark": XCUIDevice.shared.appearance = .dark
+        case "light": XCUIDevice.shared.appearance = .light
+        default: break
+        }
         storageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("live-actions-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
@@ -30,6 +37,9 @@ final class LiveActionsUITests: XCTestCase {
 
     @MainActor override func tearDown() async throws {
         app?.terminate()
+        // The layout change is made on a turned phone; the next test starts upright.
+        XCUIDevice.shared.orientation = .portrait
+        if ProcessInfo.processInfo.environment["VERVANGING_APPEARANCE"] != nil { XCUIDevice.shared.appearance = .light }
         if let storageDir { try? FileManager.default.removeItem(at: storageDir) }
     }
 
@@ -94,6 +104,199 @@ final class LiveActionsUITests: XCTestCase {
         let row = tableRow(number(keep))
         reveal(row)
         XCTAssertEqual(minutes(row), "20:00", "planned 16:40 plus the extra block, not given back")
+    }
+
+    // MARK: - Spelers mid-match (#303)
+
+    /// Spelers mid-match: at block 5, with In the zone and Extra minuten prepared, the coach opens Spelers, renames the
+    /// player kept on and comes back through Match. The block, who is on court, the coming change, the minutes, the
+    /// prepared choice and Ongedaan maken are as they were, under the player's old name: the match keeps its own
+    /// players. The new name is for the next setup, which shows it. The prepared choice still goes through at the Wissel.
+    @MainActor
+    func testSpelersMidMatchKeepsThePlayAndTheEditIsForTheNextSetup() throws {
+        try plantRoster(12)
+        try startMatch()
+        let (keep, bench, before) = try prepareBlockFive()
+        save("midmatch-1-live")
+
+        rename(number(keep), to: "Fleur")
+        returnToMatch(expecting: "Blok 5 van 12")
+        XCTAssertEqual(play(), before, "the same play after Spelers")
+        save("midmatch-2-live-again")
+
+        goBackToSetup()
+        let present = app.buttons["setup.present.\(number(keep))"]
+        reveal(present)
+        XCTAssertEqual(present.label, "#\(number(keep)) Fleur", "the next setup has the new name")
+        tapReveal(app.buttons["setup.backToMatch"])
+        XCTAssertTrue(app.staticTexts["Blok 5 van 12"].appears(timeout: 5))
+        XCTAssertEqual(play(), before, "the same play after setup")
+
+        tapWissel(expecting: "Blok 6 van 12")
+        XCTAssertTrue(labels("live.court.").contains(keep), "\(keep) plays the extra block, under the match's name")
+        XCTAssertFalse(labels("live.court.").contains(bench), "\(bench) stays on the bench")
+    }
+
+    /// The same across a layout change (#303), with both thresholds lowered so a turned phone has the Duo's inner screen
+    /// shape (a stand-in, not an unfolded Duo): the coach renames the player on Spelers, the phone turns there, and Match
+    /// leads back to the same play in the wide layout, with the tabs in the rail; Spelers and Match once more, then
+    /// upright again in the phone layout with the bar: the same play each time, and the choice goes through.
+    @MainActor
+    func testSpelersMidMatchKeepsThePlayAcrossALayoutChange() throws {
+        try plantRoster(12)
+        app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
+        app.launchEnvironment["VERVANGING_TABS_INNER_MIN"] = "500x0"
+        try startMatch()
+        // Decided before any turn, by name (#263, #265): the Duo's outer screen does not turn in the simulator.
+        try XCTSkipIf(app.isDuoOuterScreen, "the Duo's outer screen does not turn to landscape in the simulator")
+        let (keep, bench, before) = try prepareBlockFive()
+
+        rename(number(keep), to: "Fleur")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        XCTAssertTrue(waitUntil { window.frame.width > window.frame.height }, "the phone turns on Spelers")
+        XCTAssertTrue(waitUntil { self.app.tabButton("Spelers").frame.maxY <= self.app.tabButton("Match").frame.minY + 1 },
+                      "turned, the tabs move to the rail")
+        returnToMatch(expecting: "Blok 5 van 12")
+        XCTAssertTrue(waitUntil { self.isWideLive() }, "the wide layout")
+        save("midmatch-layout-1-wide")
+        XCTAssertEqual(play(), before, "the same play in the wide layout")
+
+        app.openTab("Spelers")
+        returnToMatch(expecting: "Blok 5 van 12")
+        XCTAssertEqual(play(), before, "the same play after Spelers in the wide layout")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitUntil { window.frame.height > window.frame.width }, "the phone turns upright")
+        XCTAssertTrue(waitUntil { !self.isWideLive() }, "the phone layout again")
+        XCTAssertTrue(waitUntil { abs(self.app.tabButton("Spelers").frame.midY - self.app.tabButton("Match").frame.midY) < 1 },
+                      "upright, the tabs are the bar again")
+        save("midmatch-layout-2-phone")
+        XCTAssertEqual(play(), before, "the same play back in the phone layout")
+
+        tapWissel(expecting: "Blok 6 van 12")
+        XCTAssertTrue(labels("live.court.").contains(keep), "\(keep) plays the extra block")
+        XCTAssertFalse(labels("live.court.").contains(bench), "\(bench) stays on the bench")
+    }
+
+    /// What the coach sees of the match: the block, who is on court, the coming change, every player's minutes in the
+    /// table (whose rows exist in every layout), the prepared choice and whether Ongedaan maken can be tapped.
+    private struct Play: Equatable {
+        var title: String
+        var court: [String]
+        var off: [String]
+        var on: [String]
+        var minutes: [String]
+        var note: String?
+        var extra: String?
+        var undo: Bool
+    }
+
+    @MainActor private func play() -> Play {
+        let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Blok ' AND label CONTAINS ' van '"))
+            .firstMatch
+        XCTAssertTrue(title.appears(timeout: 5))
+        let note = zoneControl("live.zone.note"), extra = app.switches["live.zone.extra"]
+        return Play(title: title.label, court: labels("live.court.").sorted(), off: labels("live.off.").sorted(),
+                    on: labels("live.on.").sorted(), minutes: numbers.map { "\($0) \(rowValue($0) ?? "?")" },
+                    note: note.exists ? note.label : nil, extra: extra.exists ? extra.value as? String : nil,
+                    undo: app.buttons["live.undo"].isEnabled)
+    }
+
+    /// Wissel to block 5, then In the zone for the first player due off with Extra minuten: the player kept on, the
+    /// sitter and the play.
+    @MainActor private func prepareBlockFive() throws -> (String, String, Play) {
+        for block in 2...5 { tapWissel(expecting: "Blok \(block) van 12") }
+        let keep = try XCTUnwrap(labels("live.off.").first)
+        chooseZone(keep)
+        let bench = try XCTUnwrap(sitter())
+        setExtra(true)
+        let before = play()
+        XCTAssertEqual(before.note, "\(keep) speelt een extra blok (extra minuten, niet teruggegeven), \(bench) blijft op de bank.")
+        XCTAssertEqual(before.extra, "1")
+        XCTAssertTrue(before.undo, "Ongedaan maken can be tapped")
+        XCTAssertEqual(before.court.count, 5)
+        return (keep, bench, before)
+    }
+
+    /// Opens Spelers and gives the player this name in the edit sheet. The sheet covers the tabs for a while; after
+    /// Bewaren both can be tapped again.
+    @MainActor private func rename(_ number: String, to name: String) {
+        app.openTab("Spelers")
+        let edit = app.buttons["spelers.edit.\(number)"]
+        func reachable() -> Bool {
+            guard edit.exists, edit.isHittable else { return false }
+            let bar = app.tabBars.firstMatch
+            return !bar.exists || edit.frame.maxY <= bar.frame.minY
+        }
+        for _ in 0..<8 where !reachable() { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(reachable(), "Wijzig for #\(number) can be tapped")
+        edit.waitUntilStill()
+        edit.tap()
+        let field = app.textFields["spelers.sheet.name"]
+        XCTAssertTrue(field.appears(timeout: 5), "the edit sheet")
+        field.waitUntilStill(timeout: 2)
+        field.tap()
+        if let current = field.value as? String, !current.isEmpty {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        field.typeText(name)
+        let save = app.buttons["spelers.sheet.save"]
+        XCTAssertTrue(save.appears(timeout: 5))
+        save.tap()
+        XCTAssertTrue(field.waitUntilGone(), "Bewaren closes the sheet")
+        let row = app.descendants(matching: .any)["spelers.player.\(number)"].firstMatch
+        XCTAssertTrue(row.waitUntil(NSPredicate(format: "label CONTAINS %@", name)), "Spelers lists the new name")
+        XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"), "the tabs can be tapped again after the sheet")
+    }
+
+    /// Back to the running match through the Match tab: the live screen at `title`, with Match selected.
+    @MainActor private func returnToMatch(expecting title: String) {
+        XCTAssertTrue(app.waitUntilTabCanBeTapped("Match"), "the Match tab can be tapped")
+        app.tabButton("Match").tap()
+        XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), "Match leads back to \(title)")
+        XCTAssertTrue(app.tabButton("Match").isSelected)
+    }
+
+    /// The back button to setup: in the navigation bar on the iPhone 17 Pro; on the iPhone Duo's outer screen in a side
+    /// column, as the button `BackButton` without a label (#263).
+    @MainActor private func goBackToSetup() {
+        let inBar = app.navigationBars.buttons["Match"].firstMatch
+        let inColumn = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(waitUntil { inBar.exists || inColumn.exists }, "the back button to setup")
+        (inBar.exists ? inBar : inColumn).tap()
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
+    }
+
+    /// The wide layout (either way round): the first player's row of the minutes table sits beside who is on court.
+    @MainActor private func isWideLive() -> Bool {
+        let row = tableRow(numbers[0])
+        let court = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.court."))
+            .firstMatch
+        guard row.exists, court.exists else { return false }
+        return row.frame.minX >= court.frame.maxX - 1
+    }
+
+    /// Keeps a screenshot with the test result, and writes it to `TEST_RUNNER_VERVANGING_SHOTS` when that is set.
+    @MainActor private func save(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        guard let folder = ProcessInfo.processInfo.environment["VERVANGING_SHOTS"], !folder.isEmpty else { return }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try? shot.pngRepresentation.write(to: url.appendingPathComponent("\(name).png"))
+    }
+
+    @MainActor private func waitUntil(timeout: TimeInterval = 5, _ condition: @escaping () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            if condition() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < end
+        return condition()
     }
 
     // MARK: - Uit and terug
