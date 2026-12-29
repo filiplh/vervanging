@@ -69,6 +69,11 @@ The tier comes from the issue's `tier:*` label. The label comes from the issue's
    Outside findings after a clean review are triaged first ([merge-gate.md](merge-gate.md) › Outside findings after a
    clean review).
 
+   **A build model that is not on the ladder** (an issue that started on an earlier version, such as
+   `claude/claude-opus-5-5/medium` once the ladder names Opus 5.6) takes the step after the ladder entry with the same
+   model line and effort ([Reviews](#reviews) says how the line is read): from Opus 5.5 medium to Opus 5.6 high. With
+   no such entry, it is treated as the end of the ladder: the issue gets `status:needs-human`.
+
    Change the `tier:*` label when the new step is a tier's build model (above the deep tier's model it stays
    `tier:deep`), and post an issue comment that names the trigger and the new model, so the step survives a restart
    and the next fix round or validator run uses it. The issue never steps back down, not even after it merges cleanly.
@@ -100,7 +105,22 @@ The tier comes from the issue's `tier:*` label. The label comes from the issue's
 ## Reviews
 
 **A reviewer's model always differs from the model whose work it reviews:** the builder's for a first review, the
-fixer's for a re-review. A model is the provider and the model id; another effort of the same model does not count.
+fixer's for a re-review. A model is the provider and the model line: two versions of one line are the same model, and
+another effort of the same model does not count either. So Opus 5.6 never reviews work by Opus 5.5, nor Sonnet 5.6
+work by Sonnet 5.5, nor the other way round.
+
+**How the line is read from a spec.** A spec is `<provider>/<model id>[/<effort>]`. When the provider is `claude` and
+the id is `claude-<line>-<version>`, with the line in lower-case letters and the version numbers joined by `-`, the
+line is that word: `claude/claude-opus-5-6/high` is provider `claude`, line `opus`, and `claude-sonnet-5-5` and
+`claude-sonnet-5-6` share the line `sonnet`. Any other id, such as a Codex id (`gpt-6.1-sol`) or a Claude id in
+another form, has no line that can be told and is compared by its exact id, as before. The rule holds for every
+"whose model differs" choice in this file: a tier's first review against its builder, and each review list against
+the builder or every fixer, `re_review`, `docs_only` and `design` alike, the cross-check against those models, and an
+audit's second validation against the first validator ([Audits](#audits)). `factory doctor` reads the line the same
+way (`model_line` in `factory-doctor.py`), the audit tool uses that same function from the office's copy of the
+doctor, and the headless runner's model check
+([`.factory/runtime/headless.md`](../runtime/headless.md#the-worktree-the-ledger-the-call) › The model that ran;
+`runtime/headless.md` in the factory repo).
 On top of that, **a first review of standard or deep work runs on a different provider** from the builder: the
 independent cross-provider check stays where reviews find the most. The narrower reviews run on another model of the
 builder's provider by default: on the core defaults, first reviews of standard and deep work run on Codex, and light
@@ -109,14 +129,15 @@ first reviews, documentation-only reviews and re-reviews run on Claude.
 | Review | Spec | Core default |
 | --- | --- | --- |
 | First review, tier deep or standard | `models.tiers.<tier>.review` | Codex |
-| First review, tier light | `models.tiers.light.review` | Opus 5.5 medium (the light builder is Sonnet) |
-| Documentation-only PR, any tier (the reviewer's docs-only mode decides what counts) | the first entry of `models.reviews.docs_only` whose model differs from the builder's | Opus 5.5 medium; Sonnet 5.5 high when Opus built |
-| Re-review, after a fix round | the first entry of `models.reviews.re_review` whose model differs from every fixer's in the round | Sonnet 5.5 high when the fixer was Opus; Opus 5.5 medium when it was Sonnet; Codex when both changed code |
+| First review, tier light | `models.tiers.light.review` | Opus 5.6 medium (the light builder is Sonnet) |
+| Documentation-only PR, any tier (the reviewer's docs-only mode decides what counts) | the first entry of `models.reviews.docs_only` whose model differs from the builder's | Opus 5.6 medium; Sonnet 5.6 high when Opus built |
+| Re-review, after a fix round | the first entry of `models.reviews.re_review` whose model differs from every fixer's in the round | Sonnet 5.6 high when the fixer was Opus; Opus 5.6 medium when it was Sonnet; Codex when both changed code |
 | Cross-check, when a review asks for one | `models.reviews.cross_check` | Codex |
+| Designer review, on a screen PR when the design pack is on (beside the code review), and its re-review | the first entry of `models.reviews.design` whose model differs from the builder's (on a re-review, from every fixer's in the round) | Sonnet 5.6 high when Opus built; Opus 5.6 medium when Sonnet built (a light issue); Codex when both changed code |
 
 - **Who the fixer is.** The model that wrote the round's fix: the spec the fix-round child ran on (the tier's build
   spec, or the escalated one), `models.agents.lead` when the lead fixed it itself, the session's own model in solo
-  mode. The lead runs on Opus by default, so a fix it made is re-reviewed on Sonnet 5.5 high. A round that changed no
+  mode. The lead runs on Opus by default, so a fix it made is re-reviewed on Sonnet 5.6 high. A round that changed no
   code (only rejections with evidence, or findings moved out) counts the model that wrote those answers.
 - **A re-review stays narrow:** the earlier findings and the fix. A re-review that must judge a disputed or deferred
   P0–P2 finding (rejected with evidence, or moved out as pre-existing) runs on the tier's first-review spec instead,
@@ -126,6 +147,12 @@ first reviews, documentation-only reviews and re-reviews run on Claude.
 - **A first review never runs on the model that built the change.** When the tier's first-review spec is the same model
   as whoever built it (on the core defaults: a light issue the Opus lead builds itself), the first review runs on
   `models.reviews.cross_check` instead, which must differ from the builder too, else no entry fits (next).
+- **The designer review** is a narrower review of the rendered screens only, beside the code review, so it runs on
+  another model of the builder's provider like the other narrower reviews: the code review keeps the cross-provider
+  check. On the core defaults the Opus builders (deep and standard work, and the lead) get Sonnet 5.6 high, and a
+  light issue, built on Sonnet, gets Opus 5.6 medium. An earlier version counts as the same line here too: Sonnet 5.6
+  never designer-reviews a Sonnet 5.5 build, nor Opus 5.6 an Opus 5.5 one. The first screen PRs on it report their
+  model fit, so the default can be judged on evidence (rule 6).
 - **No entry fits** (every one shares the model of the work, or a first review of standard or deep work would share
   the builder's provider, after a project override or an escalation): stop and tell the user. Never review on the
   model whose work is reviewed.
@@ -137,9 +164,10 @@ first reviews, documentation-only reviews and re-reviews run on Claude.
   `models.reviews.re_review` and `models.reviews.docs_only` to that provider's specs in its `factory.yaml`.
 - **Order is preference, then the reserve.** The lists are candidates in order of preference. When several entries fit
   the rules above (the reviewer's model differs from the work's, and from the builder's provider where that applies),
-  take the first one whose provider is below its weekly reserve (`factory-usage may-start <provider>` exits 0; the
-  reserve is under Machine settings › Usage in the factory repo's `docs/factory-yaml.md`). When none is below it, take
-  the first that fits and note "review above the <provider> reserve" in the status: a review never waits for the
+  take the first one whose provider is below its weekly reserve (try `factory-usage start --slot` for each in order,
+  without `--urgent`, until one exits 0; that is the start's own slot, never a `may-start` before it. A full pool, exit
+  4, is the same for every entry: queue the review; the reserve is under Machine settings › Usage in the factory
+  repo's `docs/factory-yaml.md`). When none is below it, take the first that fits, with `--urgent`, and note "review above the <provider> reserve" in the status: a review never waits for the
   reserve. A single spec (a tier's first review, the cross-check) has no choice and is used as it is. A provider
   stopped by a usage limit until its reset is not below its reserve; when every fitting entry is stopped that way, the
   review waits for the runtime's back-off, never on a model that does not fit.
@@ -180,7 +208,7 @@ Model fit: <right | too weak | more than needed> (<role>, <model spec>, tier:<ti
 Example:
 
 ```
-Model fit: more than needed (builder, claude/claude-opus-5-5/medium, tier:standard, kind config): a mechanical rename across three files.
+Model fit: more than needed (builder, claude/claude-opus-5-6/medium, tier:standard, kind config): a mechanical rename across three files.
 ```
 
 Report honestly. A "too weak" line is not a failure of the agent, and "more than needed" is how defaults get cheaper.

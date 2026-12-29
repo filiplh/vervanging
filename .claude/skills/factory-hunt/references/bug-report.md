@@ -92,3 +92,21 @@ Posted on the status issue (`factory:status`) and made the final message.
 
 Model fit: <right | too weak | more than needed> (<hunter | domain_hunter | process_hunter>, <model spec>, kind hunt:<slug>): <one-line reason>
 ```
+
+## Paused report
+
+When you stop on the emergency stop ([SKILL.md › Emergency stop](../SKILL.md#emergency-stop)), post this instead on the
+status issue. When there is not exactly one status issue, or the post fails, it is only your final message.
+
+```markdown
+## Hunt: <slug>, depth <n>, paused, `main` at <short SHA>
+
+**Stopped at:** <the step, or the issue or comment you did not write>, because `factory:paused` is on the status issue
+<or: the pause check failed twice>.
+**Filed:** #<N> P<n> <title>, … (or none)
+**Confirmed, not filed:** <per bug: the title, the priority, the steps, expected and actual, short> (or none)
+**Covered:** <what this pass went through>
+**Not reached:** <what is left for the next pass>
+
+Model fit: <as in the hunter report>
+```

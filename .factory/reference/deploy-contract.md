@@ -1,6 +1,7 @@
 # Deploy contract
 
-Contract version: **2** (2: every release gets a version, rule 5).
+Contract version: **3** (3: only a version-tagged commit supplies the checker and starts the range, rule 2; 2: every
+release gets a version, rule 5).
 
 What every deploy target must provide, whatever the platform. `factory-lead`, `factory deploy`, `factory doctor` and
 the merge gate point here; they do not restate it. A project describes its targets in the `deploy` section of
@@ -53,11 +54,11 @@ the rules below as written.
   | `manual` | the tip of the default branch | none |
   | `pr-label:<label>` | the pull request's head | none: previews are not releases and need no proof |
 
-- **The gate chain.** For every first-parent commit from the live commit to the released one (only the released commit
-  when the live commit is unknown), the release shows all of this, and refuses (fails, changing nothing) when any link
-  is missing. **The proof is time-ordered:** each record must already have existed, and been in force, at the moment
-  it was relied on, and nothing still visible on the pull request may contradict it. A chain completed afterwards
-  proves nothing.
+- **The gate chain.** For every first-parent commit from the start of the range (the live commit, or the one in its
+  place: see "Which checker proves it" below) to the released one, or only the released commit when no commit can start
+  it, the release shows all of this, and refuses (fails, changing nothing) when any link is missing. **The proof is
+  time-ordered:** each record must already have existed, and been in force, at the moment it was relied on, and nothing
+  still visible on the pull request may contradict it. A chain completed afterwards proves nothing.
   1. a pull request was merged into the default branch **as this exact commit** (its merge commit SHA is this commit);
   2. **the gate record in force at the merge** (the latest gate record written no later than the merge) is for the
      pull request's final head and says `result=pass`, and it is the last word: no gate marker of any kind is later
@@ -178,17 +179,29 @@ the rules below as written.
   and 7, comes from the core's release checker (`.factory/bin/factory-release-check`), and **never from the copy in
   the checkout being released**: that copy is part of what is under proof, so a commit that weakened it would grade
   itself (an extra edit after the review that also turns off the carry-over guard). The recipe reads the checker
-  from git (`git ls-tree`, then `git cat-file blob`) out of a commit an earlier release already proved, writes it
+  from git (`git ls-tree`, then `git cat-file blob`) out of an earlier commit (which one: below), writes it
   to a private folder and runs it in the checkout, where it reads the range, always in Python's isolated mode
   (`python3 -I`), so no module of the checkout can load into it through `PYTHONPATH`, the user's site folder or
   the current directory:
-  - **A release:** the live commit's checker, when the live commit is known and on the released commit's
-    first-parent line (the default branch's own history; a pull request's own commit never counts). A known live
-    commit off that line refuses. **A first release** (no live commit known: nothing deployed yet, a live version
-    the factory did not deploy, split traffic) takes the checker of the released commit's **first parent**, the
-    default branch just before it; it holds for your OK anyway (rule 7).
+  - **A release:** one commit gives the checker and starts the range (for the proof, the holds and the version alike).
+    It must be on the released commit's first-parent line (the default branch's own history; a pull request's own
+    commit never counts) and **tagged**: it carries a version tag of this target (rule 5), which is written only after a
+    passing check of the live version, so a release proved it.
+
+    | The live commit | Checker, and start of the range | Waits for your OK (rule 7) |
+    | --- | --- | --- |
+    | tagged | the live commit | only for another reason |
+    | not tagged, a commit before it is | the newest tagged commit before it on the first-parent line, by position | always |
+    | not tagged, and none before it is | as when it is unknown | always |
+    | unknown: **a first release** (nothing deployed yet, a live version the factory did not deploy, split traffic) | the checker of the released commit's **first parent**, the default branch just before it; only the released commit is proven and read | always |
+    | off the first-parent line | refuses | |
+
+    The step that decides reads the tags from origin itself, after whatever named the live commit. A tag that is only in
+    the checkout, another target's tag and a store target's reservation do not count. When origin's tags cannot be
+    read, the release refuses, changes nothing and says to run it again.
   - **A rollback:** the checker of the live commit whenever the live commit is known, and of the restored commit
-    only when the live one is unknown (both were released, so a release proved them). Never the tip's own copy,
+    only when the live one is unknown, with or without a version tag: both were released, and the version a rollback
+    undoes often has none. Never the tip's own copy,
     which may hold commits no release has proved yet. The chosen commit must be on the first-parent line of the
     default branch's tip and hold a checker (below); when it fails either, there is no checker and the rollback
     holds. A known live commit that fails never falls back to the restored commit's checker.
@@ -199,20 +212,24 @@ the rules below as written.
   **How a change to the checker is approved, and when it takes effect.** A change to the checker is a pull request
   like any other: reviewed, gated and merged through the merge gate, which judges it with the default branch's
   checker, never with the pull request's own copy ([merge-gate.md](merge-gate.md), rule 6). The release that ships
-  it is proved by the old checker, the one live before it. Once that release is live, the new checker proves every
-  release after it. A rollback past it makes the restored commit's checker the anchor again: the next release is
-  proved by the checker of what is live then, so a rolled-back change to the checker stops judging until a release
-  ships it again. The release steps of one commit run the checker of the commit before it, so **its command line
-  and output lines stay compatible across one release**: a new argument or output line ships in the checker first,
-  and the release steps use it only from a later core version. A release whose steps ask an older checker for
-  something it does not know refuses, changing nothing, and so does every one after it while that checker is live:
-  revert the steps' side, release, then bring it back.
+  it is proved by the old checker, the one of the tagged commit its range starts at. Once that release has its own
+  version tag, the new checker proves every release after it; live without one, it judges only where
+  the table above falls back to the first parent. After a rollback past it, the restored commit's checker judges the next release when that commit is tagged (else that of the newest tagged
+  commit before it), so a rolled-back change to the checker stops judging until a release ships it again. The release
+  steps of one commit run the checker of the commit before it, so **its command line and output lines stay compatible
+  across one release**: a new argument or output line ships in the checker first, and the release steps use it only from
+  a later core version. A release whose steps ask an older checker for something it does not know refuses, changing
+  nothing, and so does every one after it while that checker judges: revert the steps' side, release, then bring it
+  back. Behind an untagged live commit the checker can be more than one release old. It refuses in the same way, and a
+  record in a form newer than it knows proves nothing to it.
 
   Known limits, stated plainly: GitHub runs a workflow from the commit that triggered it, so the release workflow
   and the recipe's own scripts (among them the one that asks the platform what is live) come from the released
   commit, and a machine recipe's actions from the default branch's tip; a change to them is trusted because it
-  passed the merge gate like any other file, not by a commit an earlier release proved. The first-parent rule above
-  keeps a live commit they name inside the default branch's history.
+  passed the merge gate like any other file, not by a commit an earlier release proved. The version tag keeps a live
+  commit they name to one a release proved. That holds against a wrong answer, not against a script that changes the
+  job it runs in (what later steps run, or where `origin` points); and whoever may write tags on origin can tag a
+  commit no release proved.
 - The build runs from a clean checkout of that commit with its whole history (a shallow clone would cut the range
   short, so the release refuses one), never from a working tree. The deploy records the **full** commit SHA on the
   platform (a tag, label or message on the version), so the live version always names its commit. A live commit
@@ -239,11 +256,12 @@ the rules below as written.
   code back is known to be safe, checks again, and opens a `type:bug` issue labelled `priority:P1` with the commit,
   the run, what failed and whether the rollback worked. The run fails.
 - **The automatic rollback is off whenever the release needed your OK for what it carries:** a migration path, an
-  H7 release hold, a breaking change, or a range that cannot be shown (the live commit is unknown). Old code may not
+  H7 release hold, a breaking change, or a range that cannot be shown (no commit starts it, rule 2). Old code may not
   work with the data or the callers the new version changed, and your approval to release is not an approval to
   roll back: that rollback is a separate decision with its own approval (rule 4). The recipe decides this fail
-  closed: any reason for approval it does not know to be harmless turns the automatic rollback off. The P1 bug then
-  says that nothing was rolled back, why, and how to do it.
+  closed: any reason for approval it does not know to be harmless turns the automatic rollback off. It is off too when
+  the live commit has no version tag (rule 2): nothing shows that a release proved the version it would put back. The P1
+  bug then says that nothing was rolled back, why, and how to do it.
 
 ### 4. A one-command rollback
 
@@ -289,24 +307,24 @@ the rules below as written.
 ### 5. A version, and release notes from the changelog
 
 - **Every release gets a version**, computed by the core's release checker (one copy for every recipe:
-  `factory-release-check check ... --target <target>`) from the range, from the previously live commit to the
-  released one. Semantic versioning from its conventional commits: a breaking change raises the major, any `feat`
-  the minor, anything else the patch. The checker reads the commits through the same normalised view as the checks
-  of rule 7, in the same run, so a release whose range has a `breaking:` finding (a pull request's title included)
-  is always a major one.
+  `factory-release-check check ... --target <target>`) from the range (rule 2). Semantic
+  versioning from its conventional commits: a breaking change raises the major, any `feat` the minor, anything else
+  the patch. The checker reads the commits through the same normalised view as the checks of rule 7, in the same run,
+  so a release whose range has a `breaking:` finding (a pull request's title included) is always a major one.
   - It counts from the **highest version ever recorded for the target**, not from the live one, so a number is never
     given twice, even after a rollback. With none recorded yet, the release is **`1.0.0`**.
-  - When the range cannot be shown (the live commit is unknown) and a version was recorded before, the major goes
+  - When the range cannot be shown (no commit starts it, rule 2) and a version was recorded before, the major goes
     up: in doubt, the larger step.
 - **The recipe records the version on the released commit after a passing smoke check**, as the lightweight tag
   `factory/<target>/v<X.Y.Z>`. The factory's own prefix keeps it apart from a project's own tags (`v1.2.3`, `1.2.3`,
   `<package>@1.2.3`), the target's name keeps two targets' numbers apart, and a lightweight tag stays out of
   `git describe` unless asked for (`--tags`). A held release, or one that fails its smoke check, records nothing.
   When recording fails, the run says so and fails; the release stays live without a version, and the next one
-  counts from the highest recorded version.
+  counts from the highest recorded version and waits for your OK (rule 7).
 - **Every release writes release notes** for its range and links them from the run's summary. They are one entry:
   - headed `## <version> (<YYYY-MM-DD>)`, with the release's date in UTC;
-  - then one line that names the range: `` From `<live commit>` to `<released commit>` ``;
+  - then one line that names the range: `` From `<start of the range>` to `<released commit>` `` (when only the
+    released commit is proven, from the live commit if it is known);
   - then one line per commit of the range on the default branch's first-parent line (each merged pull request),
     with its subject and short SHA; or, when the project keeps a changelog file and the range adds lines to it,
     those lines.
@@ -405,6 +423,10 @@ A deploy waits for your OK, whatever `approve` says, when any of these holds:
 
 - it is **the first deploy to a new target or environment** (the platform has nothing there yet), or the live version
   was not deployed by the factory (the first switch-over);
+- **the live commit has no version tag** (rule 2). Its smoke check failed and it stayed live, recording its tag failed,
+  it went live before versions were recorded, or the wrong commit was named as live. The held issue says this in plain
+  words and names the live commit and the commit whose checker was used. Once the release has its own tag, the next one
+  does not wait for this;
 - the environment has `approve: always`;
 - **a pull request merged in the release range recorded an H7 release hold**: any review marker on it, wherever it
   sits, has a `release_hold=` other than 0 (an unreadable count holds too), or a `release hold: H7 …` line appears in
@@ -439,7 +461,7 @@ A deploy waits for your OK, whatever `approve` says, when any of these holds:
 - **an earlier commit of the range can never be proven** (rule 2): the release checker printed a `not-gated:` line
   for it that no rerun can change, since records cannot be repaired after a merge. A recipe may hold for it instead
   of refusing, and then only within these limits, which its README spells out for the person:
-  - the live commit is known, and the commit is an earlier first-parent commit of the range that the checker's own
+  - a commit starts the range (rule 2), and the commit is an earlier first-parent commit of it that the checker's own
     line names: never the released commit, never a commit GitHub or the remote could not be read for, and never a
     refusal about which checker judges;
   - the approval names the released commit **and exactly** the unprovable commits that run found, each in full; a
@@ -604,9 +626,9 @@ Terms, for a store target:
 ### S5. Version, build number and release notes (in place of rule 5)
 
 - **The version** is computed by the core's release checker exactly as in rule 5, at the upload to `testflight`
-  (the range runs from the commit live there; the count starts from the highest version ever recorded for the
-  target). Each upload of a new commit gets a new version, so the store may skip versions that only testers saw.
-  An upload of the commit already live on `testflight` uploads nothing.
+  (the range is rule 2's, with the commit live there as the live one; the count starts from the highest version ever
+  recorded for the target). Each upload of a new commit gets a new version, so the store may skip versions that only
+  testers saw. An upload of the commit already live on `testflight` uploads nothing.
 - **Only a checker that reads store tags may version a store build.** The version is inside the binary from the
   moment it is built, so a count that missed earlier store tags cannot be corrected afterwards. Before every
   upload, before anything is built, the recipe asks the checker that rule 2 selects (the trusted copy, never the
@@ -664,16 +686,16 @@ confirms it). Both are secrets under rule 6, and setting them up is a person's (
 
 - **The first upload to `testflight` waits for your OK**, as every first deploy does (rule 7), and the pull request
   that adds the target or the environment is gate H6. Later uploads go out after a green gate without waiting,
-  unless rule 7 holds them (an H7 hold, a migration, a breaking change, an unknown live commit, a commit that can
-  never be proven).
+  unless rule 7 holds them (an H7 hold, a migration, a breaking change, a live commit that is unknown or has no version
+  tag, a commit that can never be proven).
 - **The submission's commit** is the full SHA named on the processed build being submitted (S2), not the default
   branch's tip that rule 2 gives the `manual` trigger. That is the one exception to rule 2's choice of commit: rule
   2's gate-chain proof, its trusted checker and every hold of rule 7 apply to that SHA unchanged. It must be a later
   commit on the default branch's first-parent line than the one the store sells (any commit, while the store sells
   nothing yet), and its build one the factory uploaded.
 - **Nothing goes to the store's review before a person approves it** (rule 7). The `app-store` deploy
-  reads its range, from the commit the store sells to the submission's commit, with every check of rules 2 and 7,
-  and with the checker that rule 2 picks when the commit the store sells is taken as the live one. Then it holds:
+  reads the range up to the submission's commit with every check of rules 2 and 7. The checker and the start of the
+  range are the ones rule 2 picks when the commit the store sells is taken as the live one. Then it holds:
   one issue with the reasons, the store's notes and the store's text, and nothing changed on the platform. You
   approve it as every held release is approved (rule 7): one full SHA, the submission's commit, given only by a
   person. Only then does the factory's run that carries the approval send that build, its version and its text for
@@ -704,7 +726,7 @@ Each recipe folder holds:
 
 ```yaml
 recipe: <name>                 # same as the folder name
-contract: 2                    # the version of this contract the recipe meets
+contract: 3                    # the version of this contract the recipe meets
 summary: <one line>           # descriptive: for people and agents only; no code reads it
 runs_on: ci                    # ci | machine: where deploy, smoke check and rollback run, so where secrets live
 store: false                   # true only for a store target (the store-app variant); leaving it out means false

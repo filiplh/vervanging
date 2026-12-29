@@ -23,7 +23,9 @@ project can add gates but never remove one.
 | H9 | An outward action | The change sends or publishes anything outside the repo (mail, messages, posts, contact with a third party). Agents only draft. |
 | H10 | The project's own gates | Each sentence in `factory.yaml` › `human_gates` whose situation applies. |
 
-The `factory:paused` label on the status issue is not a gate but an emergency stop: everything stops.
+The `factory:paused` label on the status issue is not a gate but an emergency stop: everything stops. Only a stopping
+child's paused report and the lead's status update are still written: `factory status` posts it with the **Paused** line
+first, and posts nothing when the pause cannot be read ([board.md › Pause](board.md#pause)).
 
 **The owner's OK for the top model** is asked like a gate, though it is not on the list and a project cannot turn it
 off: the step onto the ladder's first `claude-fable-5-2` entry ([model-policy.md](model-policy.md), rules 3 and 4) waits
@@ -58,6 +60,23 @@ Every other unresolved gate, and an H7 whose merge is the release, is **merge-bl
   and adds the handoff line under "Needs human" (see `factory-reviewer`).
 - **Whoever runs the board** (the lead, or the person in solo mode) sets `status:needs-human` on the issue and asks
   the user in one short message. Nothing on that issue merges until the approval is linked.
+
+## The owner's waiver of rendered evidence
+
+With the ui or the design pack on, a screen PR merges only with rendered evidence of its changed screens, or with the
+owner's waiver ([merge-gate.md › Rendered evidence](merge-gate.md#rendered-evidence)). The waiver is not an H-number
+and the reviewer files no finding for it, but it is asked and recorded like a gate's approval:
+
+- **Only the owner gives it,** per PR, in words, naming the screens and the reason. An agent never waives, never
+  suggests that a waiver is routine, and never reads one from silence or from an approval of something else.
+- **Whoever runs the board asks once,** when nobody could cover a `ui unchecked:` line or take a capture (no simulator,
+  no browser tool, a screen that cannot be reached): which PR, which screens and captures are unseen and why, and the
+  recommended answer (most often: cover it another way). Until the owner answers, the PR waits.
+- **It is recorded** as one PR comment of its own, by the owner on GitHub or by the lead (the solo session) from the
+  owner's words in the session. Its very first line is exactly `ui-evidence waived: <screens>, <reason>`. Below it,
+  the owner's words in double quotes or as a `>` quote, with where and when they were said, or a link to the owner's
+  comment on this repository. The comment holds no record tag. The gate reads only that form (merge-gate.md has its
+  exact rules) and says it reads it as the owner's words.
 
 ## Commands a person pastes
 

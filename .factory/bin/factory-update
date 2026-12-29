@@ -1,11 +1,13 @@
 #!/bin/sh
 # factory-update: the mechanical half of the factory-update skill. It moves a project from the core version in its
 # .factory/core.lock to the version of a factory source, with factory-install's own copy and lock logic, and writes
-# the summary the update PR shows. It never touches git history or GitHub, never creates or changes a project-owned
-# file (factory.yaml gets only its `factory:` pin), and a run with nothing new changes nothing.
+# the summary the update PR shows. It never touches git history, writes nothing on GitHub (it reads the emergency stop
+# there), never creates or changes a project-owned file (factory.yaml gets only its `factory:` pin), and a run with
+# nothing new changes nothing.
 #
 #   factory-update check    --source DIR --target DIR [--keep PATH]... [--discard PATH]...
 #   factory-update run      --source DIR --target DIR --values DIR --state DIR [--keep PATH]... [--discard PATH]...
+#                           [--pause-from FILE]
 #   factory-update rollback --target DIR --state DIR
 #
 # check     Compares .factory/core.lock (version, upstream, the sha256 of every core file) with the source's version
@@ -27,11 +29,17 @@
 #              by the new source's `factory-install fs-tool` (a copy is kept in <state>/factory-install, so a
 #              rollback needs only the state folder);
 #           4. summary: <state>/summary.md, with the version change, the changed, added and removed core files and
-#              their line counts, new and removed factory.yaml keys with their defaults (read through the doctor's YAML reader,
-#              so a default is a value, never its comment; machine settings in a table of their own), the
-#              human-gate list's diff,
+#              their line counts (as `git diff --numstat` gives them), new and removed factory.yaml keys with their
+#              defaults (read through the doctor's YAML reader, so a default is a value, never its comment; machine
+#              settings in a table of their own), the human-gate list's diff,
 #              the proposals, and the installer's notes.
-# rollback  Plays back the journal of a run that was killed during its commit phase.
+#           Right before phase 3 it asks factory-install's pause-check whether the factory is paused
+#           (reference/board.md, How a pause check guards a step), and writes nothing in the target when it is, or when
+#           that cannot be told. The commit is one step: a pause set during it does not stop it half-way. In
+#           agent-token mode a sandboxed agent passes the broker's answer as --pause-from FILE, read in the target right
+#           before this run (factory-install's header says how, and how strictly it is judged).
+# rollback  Plays back the journal of a run that was killed during its commit phase. It checks no pause, since it ends a
+#           write that began: the target never stays half-updated.
 #
 # A locally edited core file stops check and run until a person decides, per file:
 #   --keep PATH     the project keeps its edit; the new core's version goes to <state>/proposals/ and the PR, and
@@ -55,16 +63,17 @@
 # collection or block scalar with a `factory:` line in its text. Only the version's characters are replaced.
 #
 # Every output line starts with what it is: update, current, edited, keep, discard, staged, proposed, written,
-# summary, rolled back.
+# summary, issue, rolled back. The issue line names the labels of the update's tracking issue.
 # Exit codes: 0 an update is ready (check), done (run) or rolled back; 1 error, the target is as it was; 64 bad usage;
 # 3 edited core files need a decision (listed as "edited"); 4 the project already has this version: nothing to do,
-# nothing written.
+# nothing written; 6 the factory is paused, or it cannot be told whether it is: nothing written in the target.
 #
 # FACTORY_UPDATE_TEST_HOOK=staged|commit runs FACTORY_UPDATE_TEST_HOOK_CMD after the staging copy is ready (staged)
 # or before each step of the commit phase (commit, with the step number, the number of steps and the path as $1 $2
 # $3); a non-zero exit fails the run there. For the tests only.
 #
-# Needs: a POSIX shell, git, python3 (standard library only), and what factory-install apply needs.
+# Needs: a POSIX shell, git, python3 (standard library only), what factory-install apply needs, and gh (or the broker)
+# for the pause check of run.
 set -eu
 unset CDPATH
 
@@ -73,11 +82,11 @@ die() { echo "$prog: $*" >&2; exit 1; }
 # Progress lines on stderr (factory-progress.sh next to this file: on for a terminal; FACTORY_PROGRESS=1/0 forces them).
 here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || here=.
 if [ -f "$here/factory-progress.sh" ]; then . "$here/factory-progress.sh"; else progress_step() { :; }; progress_count() { :; }; fi
-usage() { sed -n '7,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+usage() { sed -n '8,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
 [ $# -gt 0 ] || usage
 cmd=$1; shift
-SOURCE='' TARGET='' VALUES='' STATE='' DECISIONS=''
+SOURCE='' TARGET='' VALUES='' STATE='' DECISIONS='' PAUSE_FROM=''
 newline='
 '
 case $cmd in
@@ -88,6 +97,7 @@ case $cmd in
         --target) [ $# -ge 2 ] || usage; TARGET=$2; shift ;;
         --values) [ $# -ge 2 ] || usage; VALUES=$2; shift ;;
         --state) [ $# -ge 2 ] || usage; STATE=$2; shift ;;
+        --pause-from) [ $# -ge 2 ] && [ -n "$2" ] && [ "$cmd" = run ] || usage; PAUSE_FROM=$2; shift ;;
         --keep | --discard)
           [ $# -ge 2 ] || usage
           case $2 in *"$newline"* | *"	"*) die "unsupported path: $2" ;; esac
@@ -96,7 +106,7 @@ case $cmd in
       esac
       shift
     done ;;
-  -h | --help) sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,76p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "$prog: unknown command $cmd" >&2; usage ;;
 esac
 
@@ -519,8 +529,12 @@ def stage(source, target, state, values, dec_path, tracked):
             os.symlink(readlink(target, rel), dst)
     # The old core's files, for the summary.
     backup = os.path.join(state, "old-core")
+    tracked_at_head = in_head(target)
     for rel in plan["entries"]:
         if kind(target, rel) == "file":
+            if rel not in tracked_at_head:
+                raise Stop("the core file %s is not in the target's HEAD (is it ignored?), so its old content cannot "
+                           "be compared: commit it, or remove it and use --discard" % rel)
             plain_write(os.path.join(backup, *parts_of(rel)), read(target, rel)[0])
     # In the copy: the pin names the new version; the installer's update mode does the rest.
     ydata, ymode, _ = pinned(st, plan["new"])
@@ -798,19 +812,33 @@ def lines_of(data):
         return None
 
 
-def counts(a, b):
-    la, lb = lines_of(a), lines_of(b)
-    if la is None or lb is None:
-        return "binary"
-    plus = minus = 0
-    for line in difflib.unified_diff(la, lb, lineterm="", n=0):
-        if line.startswith("+++") or line.startswith("---"):
-            continue
-        if line.startswith("+"):
-            plus += 1
-        elif line.startswith("-"):
-            minus += 1
-    return "+%d −%d" % (plus, minus)
+def in_head(target):
+    """The paths HEAD holds below the target (which may be a folder of its repository), relative to the target."""
+    r = subprocess.run(["git", "-C", target, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", "."],
+                       stdout=subprocess.PIPE)
+    if r.returncode != 0:
+        raise Stop("cannot read the files of the target's HEAD (git ls-tree exit %d)" % r.returncode)
+    return {p.decode("utf-8", "surrogateescape") for p in r.stdout.split(b"\0") if p}
+
+
+def git_index(target, state, *args):
+    """git in the target with an index of its own in the state folder, so the project's index stays as it is."""
+    r = subprocess.run(["git", "-C", target, *args], stdout=subprocess.PIPE,
+                       env=dict(os.environ, GIT_INDEX_FILE=os.path.join(state, "numstat.index")))
+    if r.returncode != 0:
+        raise Stop("git %s failed in the target (exit %d)" % (args[0], r.returncode))
+    return r.stdout
+
+
+def numstat(target, state, rel):
+    """rel's line counts as `git diff --numstat` gives them for the update: HEAD's content against the file now, with
+    the project's .gitattributes. summary() has filled the index: HEAD, and the added files as intent to add."""
+    r = git_index(target, state, "diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD", "--",
+                  ":(literal)" + rel)
+    if not r:
+        return "+0 −0"
+    plus, minus = r.decode("utf-8", "replace").split("\t")[:2]
+    return "binary" if plus == "-" else "+%s −%s" % (plus, minus)
 
 
 def load_reader(source):
@@ -904,9 +932,10 @@ def summary(source, target, state, report, check_out, commit_sha):
         with open(p, "rb") as f:
             return f.read()
 
-    def new_data(rel):
-        return read(target, rel)[0] if kind(target, rel) == "file" else None
-
+    git_index(target, state, "read-tree", "HEAD")
+    new_files = [r for r in sorted(set(new_entries) - in_head(target)) if kind(target, r) != "missing"]
+    if new_files:
+        git_index(target, state, "add", "--intent-to-add", "--force", "--", *(":(literal)" + r for r in new_files))
     rows, changed, added, removed, unchanged, process = [], 0, 0, 0, 0, []
     for rel in sorted(set(old_entries) | set(new_entries)):
         o, n = old_entries.get(rel), new_entries.get(rel)
@@ -923,13 +952,13 @@ def summary(source, target, state, report, check_out, commit_sha):
             continue
         if o is None:
             added += 1
-            rows.append((rel, "added", counts(b"", new_data(rel) or b"")))
+            rows.append((rel, "added", numstat(target, state, rel)))
         elif n is None:
             removed += 1
-            rows.append((rel, "removed", counts(old_data(rel) or b"", b"")))
+            rows.append((rel, "removed", numstat(target, state, rel)))
         else:
             changed += 1
-            rows.append((rel, "changed", counts(old_data(rel) or b"", new_data(rel) or b"")))
+            rows.append((rel, "changed", numstat(target, state, rel)))
         if rel.startswith(PROCESS):
             process.append(rel)
 
@@ -1054,6 +1083,8 @@ def summary(source, target, state, report, check_out, commit_sha):
         f.write("\n".join(md) + "\n")
     out("summary  %s  (core %s -> %s: %d changed, %d added, %d removed, %d kept edits, %d proposed)"
         % (path, plan["old"], new_version, changed, added, removed, len(keep), len(proposed)))
+    # An update is config work (the helper writes it), so it takes the chore type and the light tier.
+    out("issue  labels: type:chore, tier:light  (give the update's tracking issue both)")
     return 0
 
 
@@ -1067,8 +1098,12 @@ def main(argv):
             hook("staged")
         return r
     if cmd == "commit":
-        target, state = argv[1], argv[2]
+        target, state, source, pause_from = argv[1:5]
         writes, removes, ydata = sort(target, state)
+        r = subprocess.run(["sh", os.path.join(source, "core", "bin", "factory-install"), "pause-check", "--target",
+                            target] + (["--pause-from", pause_from] if pause_from else []))
+        if r.returncode:
+            raise Stop("no update: the emergency stop (above)", 6)
         commit(target, state, writes, removes, ydata)
         return 0
     if cmd == "rollback":
@@ -1094,13 +1129,16 @@ if [ "$cmd" = rollback ]; then
 fi
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/factory-update.XXXXXX")
-trap 'rm -rf "$W"' EXIT
+# completed is set only where the script ends well: bash 3.2 (macOS sh) hands this trap a 0 when an unset variable stops
+# the script, so a 0 without it becomes 1.
+completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; rm -rf "$W"; exit "$rc"' EXIT
 printf '%s' "$DECISIONS" > "$W/decisions"
 
 if [ "$cmd" = check ]; then
   progress_step "comparing .factory/core.lock with the source"
   rc=0; engine check "$SOURCE" "$TARGET" "$W/decisions" || rc=$?
-  exit "$rc"
+  [ "$rc" = 0 ] || exit "$rc"
+  completed=1; exit 0
 fi
 
 # --- run ----------------------------------------------------------------------------------------------------------------
@@ -1131,7 +1169,9 @@ esac
 
 # 2 and 3. Sort and commit (played back from the journal on any failure).
 progress_step "writing the core changes into the project"
-if ! engine commit "$TARGET" "$STATE"; then
+rc=0; engine commit "$TARGET" "$STATE" "$SOURCE" "$PAUSE_FROM" || rc=$?
+[ "$rc" != 6 ] || exit 6   # before the first write
+if [ "$rc" != 0 ]; then
   # The engine plays its journal back itself; a journal still here means it was killed before it could.
   if [ -f "$STATE/journal" ]; then
     engine rollback "$TARGET" "$STATE" || die "the update failed and the rollback did not finish: run '$prog rollback --target $TARGET --state $STATE'"
@@ -1144,3 +1184,4 @@ progress_step "checking the result and writing the summary"
 crc=0; check_out=$(sh "$SOURCE/core/bin/factory-install" check --target "$TARGET" 2>&1) || crc=$?
 commit=$(git -C "$SOURCE" rev-parse HEAD 2> /dev/null || true)
 engine summary "$SOURCE" "$TARGET" "$STATE" "$STATE/install.txt" "$check_out$newline(exit $crc)" "$commit"
+completed=1; exit 0

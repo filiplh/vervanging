@@ -577,17 +577,20 @@ def str_list(v, empty=True):
 
 
 TOP_KEYS = {"factory", "project", "mode", "commands", "work_kinds", "roles", "models", "ci", "licences", "human_gates",
-            "deploy", "packs", "demo"}
+            "deploy", "packs", "demo", "screens"}
 TIERS = ("deep", "standard", "light")
 TOP_EFFORTS = {"xhigh", "max", "ultra", "ultrathink"}
 TOP_MODELS = {"claude-fable-5-2"}
 CROSS_PROVIDER_TIERS = ("deep", "standard")   # a first review of this work runs on another provider than the builder
-REVIEW_LISTS = ("re_review", "docs_only", "audit_validation")   # models.reviews keys holding a list of specs
-MODEL_LISTS = ("re_review", "docs_only")      # the lists that review a builder's, fixer's or the lead's work
+REVIEW_LISTS = ("re_review", "docs_only", "design", "audit_validation")   # models.reviews keys holding a list of specs
+MODEL_LISTS = ("re_review", "docs_only", "design")   # the lists that review a builder's, fixer's or the lead's work
 AUDITOR_ROLES = ("auditor", "auditor_deep", "auditor_light")   # discoverers whose candidates audit_validation checks
 EFFORT_RANK = {"minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5, "ultra": 6, "ultrathink": 6}
 SPEC = re.compile(r"([a-z0-9][a-z0-9-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)(?:/([a-z]+))?")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
+# A model id whose line can be read: claude-<line>-<version>, the line in lower-case letters, the version numbers
+# joined by "-" (claude-opus-5-6: line opus). model-policy.md › Reviews says how the line is read.
+MODEL_LINE = re.compile(r"claude-([a-z]+)-([0-9]+(?:-[0-9]+)*)")
 CHECK_NAME = re.compile(r"[a-z][a-z0-9_]*")
 RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?")
@@ -757,6 +760,14 @@ def unknown(node, allowed, path, errs):
             errs.append("%s: unknown key %s" % (path, shown(k)))
 
 
+def model_line(provider, model):
+    """The model of a spec as the review rules compare it: two versions of one model line are the same model. A
+    claude spec whose id is claude-<line>-<version> (MODEL_LINE) gives (provider, line, True); any other id, such as a
+    Codex one or a Claude id whose line cannot be told, gives (provider, id, False) and is compared by its exact id."""
+    mm = MODEL_LINE.fullmatch(model) if provider == "claude" else None
+    return (provider, mm.group(1), True) if mm else (provider, model, False)
+
+
 def check_models(project_models, defaults, errs, warns):
     core = (defaults or {}).get("models") or {}
     if project_models is not None and not isinstance(project_models, dict):
@@ -811,9 +822,12 @@ def check_models(project_models, defaults, errs, warns):
         if b and r and tier in CROSS_PROVIDER_TIERS and b.group(1) == r.group(1):
             errs.append("models.tiers.%s: build and review use the same provider (%s); a first review of %s work runs"
                         " on another" % (tier, shown(b.group(1), quote=False), tier))
-        elif b and r and (b.group(1), b.group(2)) == (r.group(1), r.group(2)):
+        elif b and r and model_line(b.group(1), b.group(2)) == model_line(r.group(1), r.group(2)):
+            same = "%s/%s" % (b.group(1), b.group(2))
+            if b.group(2) != r.group(2):
+                same += " and %s, versions of one model line" % r.group(2)
             errs.append("models.tiers.%s: build and review use the same model (%s); the reviewer must use another"
-                        % (tier, shown("%s/%s" % (b.group(1), b.group(2)), quote=False)))
+                        % (tier, shown(same, quote=False, limit=120)))
     for part in ("agents", "helpers", "reviews"):
         for k, v in (m.get(part) or {}).items():
             p = "models.%s.%s" % (part, key(k))
@@ -825,29 +839,34 @@ def check_models(project_models, defaults, errs, warns):
             else:
                 defaults_list.append((p, spec(p, v)))
     # Each review list must hold, for every model whose work it may review (each tier's builder and the lead, who fixes
-    # findings itself), a candidate on another model. A different effort never makes a candidate independent.
+    # findings itself), a candidate on another model. A different effort, or another version of the same model line,
+    # never makes a candidate independent.
     def ident(v):
         mm = SPEC.fullmatch(v) if isinstance(v, str) else None
-        return (mm.group(1), mm.group(2)) if mm else None
+        return model_line(mm.group(1), mm.group(2)) if mm else None
+    def name(v):
+        mm = SPEC.fullmatch(v)
+        return "%s/%s" % (mm.group(1), mm.group(2))
     authors = []
     for tier in TIERS:
         t = (m.get("tiers") or {}).get(tier)
         if isinstance(t, dict) and ident(t.get("build")):
-            authors.append(("models.tiers.%s.build" % tier, ident(t["build"])))
+            authors.append(("models.tiers.%s.build" % tier, ident(t["build"]), name(t["build"])))
     if ident((m.get("agents") or {}).get("lead")):
-        authors.append(("models.agents.lead", ident(m["agents"]["lead"])))
+        authors.append(("models.agents.lead", ident(m["agents"]["lead"]), name(m["agents"]["lead"])))
     for k in MODEL_LISTS:
         v = (m.get("reviews") or {}).get(k)
         cands = [ident(x) for x in v] if str_list(v, empty=False) else []
         if not cands or None in cands:
             continue   # a missing list or a bad spec is reported above
         seen = set()
-        for path, who in authors:
+        for path, who, shown_as in authors:
             if who in seen or any(c != who for c in cands):
                 continue
             seen.add(who)
-            errs.append("models.reviews.%s: no entry can review work by %s (%s): every candidate is that model; add one"
-                        " on another model (set in %s)" % (key(k), shown("%s/%s" % who, quote=False), path,
+            what = "that model or another version of its line" if who[2] else "that model"
+            errs.append("models.reviews.%s: no entry can review work by %s (%s): every candidate is %s; add one"
+                        " on another model (set in %s)" % (key(k), shown(shown_as, quote=False), path, what,
                                                            origin("models.reviews." + k)))
     # An audit's validator runs on another provider than the specialist that found the candidate: another model of the
     # same provider never counts, and nothing falls back to the discoverer's provider. So each auditor role needs an
@@ -1020,7 +1039,7 @@ def hosted_ci_facts(target):
 # --- deploy targets: the plain environments and a store recipe's (reference/deploy-contract.md, rule 1 and S1) ----------
 PLAIN_ENVS = ("preview", "staging", "production")
 STORE_ENVS = ("testflight", "app-store")
-DEPLOY_CONTRACT = 2     # the version of reference/deploy-contract.md this core judges recipes against
+DEPLOY_CONTRACT = 3     # the version of reference/deploy-contract.md this core judges recipes against
 RECIPE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
@@ -1360,6 +1379,8 @@ def check_factory_yaml(target, defaults):
                 errs.append("licences.%s: a list of SPDX ids" % lk)
     if "human_gates" in doc and not str_list(doc["human_gates"]):
         errs.append("human_gates: a list of sentences")
+    if "screens" in doc and not str_list(doc["screens"]):
+        errs.append("screens: a glob list")
     if "packs" in doc and not (str_list(doc["packs"]) and all(SLUG.fullmatch(x) for x in doc["packs"])):
         errs.append("packs: a list of pack names")
     else:
@@ -1505,7 +1526,6 @@ def check_factory_yaml(target, defaults):
 # tabs and line ends around it (a value over two lines is refused).
 XCODE_VERSION = re.compile(r"[0-9]+(\.[0-9]+){0,2}")
 SIM_LINE = re.compile(r"-[ \t]+Simulator devices for ui:[ \t]*(.*)")
-SIM_ITEM = re.compile(r"(.+?)[ \t]*\((.+)\)")
 XCODE_APPS = "/Applications"    # FACTORY_XCODE_APPS overrides it, for Xcodes kept elsewhere (and for the tests)
 
 
@@ -1554,6 +1574,26 @@ def agents_lines(path):
         return []
 
 
+def simulator_entry(entry):
+    """The (device type, runtime) of one `<device type> (<runtime>)` entry, or None when it cannot be read. The rule is
+    the same as split_entry's in the ui pack's simulator-session.sh, and the factory-doctor tests run one list of
+    entries through both. The runtime is the last parenthesised group, which ends the entry; the rest is the device
+    type, brackets in its name included. Spaces and tabs around either are dropped. Refused: no group at the end, an
+    empty device type or runtime, a bracket inside the runtime, and a device type whose brackets do not pair up."""
+    head, opened, last = entry.strip(" \t").rpartition("(")
+    if not opened or not last.endswith(")"):
+        return None
+    dev, rt = head.strip(" \t"), last[:-1].strip(" \t")
+    if not dev or not rt or ")" in rt:
+        return None
+    depth = 0
+    for c in dev:
+        depth += (c == "(") - (c == ")")
+        if depth < 0:
+            return None
+    return (dev, rt) if depth == 0 else None
+
+
 def simulator_devices_in(path):
     """The (device type, runtime) pairs of the AGENTS.md line, [] without it, or None when the line cannot be read."""
     found = []
@@ -1561,11 +1601,11 @@ def simulator_devices_in(path):
         m = SIM_LINE.fullmatch(line.strip())
         if not m:
             continue
-        for item in (x.strip() for x in m.group(1).split(";")):
-            im = SIM_ITEM.fullmatch(item)
-            if not im:
+        for item in m.group(1).split(";"):
+            pair = simulator_entry(item)
+            if pair is None:
                 return None
-            found.append((im.group(1).strip(), im.group(2).strip()))
+            found.append(pair)
     return found
 
 

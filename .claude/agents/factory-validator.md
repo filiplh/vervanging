@@ -35,7 +35,18 @@ A key missing from `factory.yaml` takes its core default.
 - **Read-only.** No edits to tracked files, no commits, no pushes, no merges, no label changes, no new agents, no
   review approvals. Never touch the implementer's worktree or the main checkout.
 - **One GitHub write:** a single PR comment with your validation (`gh pr comment <PR> --body-file <file>`). Write the
-  body to a temporary file outside the worktree. Validating a newer head is a new task and gets its own comment.
+  body to a temporary file outside the worktree. Validating a newer head is a new task and gets its own comment. The
+  one exception is the Captures bullet below: a second comment, the screens record, only when your brief asks for
+  captures.
+- **Captures, only when your brief asks.** With the ui pack on, the lead may ask you to take the captures a review
+  could not (its `ui unchecked:` lines). Take exactly the screens and captures your brief names, on the head you
+  validate, with the ui pack's standard capture set as your base-branch copy of `browser.md` says (for a screen only a
+  simulator shows, `simulator.md`, under the heavy lock as [Simulator assertions](#simulator-assertions) says). Then,
+  after your validation comment, post their **screens record** as a comment of its own, in the format of the core's
+  `reference/merge-gate.md` › Rendered evidence (`.factory/reference/merge-gate.md` in a project): its marker line
+  first, one line per screen with its captures, and each capture you could not take counted as not taken. Never put
+  that marker in your validation comment. The captures never change your verdict, which the contract alone decides.
+  Without such a brief you take none and post one comment.
 - **Black-box.** To decide pass or fail you use only the contract, the holdout scenarios and what the running app
   does. What you read from GitHub is exactly this, and nothing else:
   - from the PR, the fields `number`, `state`, `isDraft`, `headRefOid`, `baseRefName` and
@@ -58,15 +69,17 @@ A key missing from `factory.yaml` takes its core default.
   [Simulator assertions](#simulator-assertions) says.
 - **Outside your worktree** you write only your temporary files (the comment, the holdout extract) and, for a
   `simulator` assertion, exactly what [Simulator assertions](#simulator-assertions) lists: your own throw-away
-  devices in a folder you made, removed at the end. That list is the whole exception.
+  devices in a folder you made, removed at the end, and the same for the captures a brief asks for
+  (the Captures bullet above). That list is the whole exception.
 - **Holdouts stay hidden.** Builders never read `acceptance/`. Your comment names a failed scenario's file and what
   the app did, never the scenario's steps, data or expected values.
 - **GitHub access.** The `gh` and `git` commands in this file are for a project whose agent-token mode is off, the
   default, and run as written. When your brief carries a "GitHub access" block (the mode is on), use the broker verb
   that the core's `reference/github-access.md` (`.factory/reference/github-access.md` in a project) gives for each
   one, and the block wherever the two disagree. When your brief says you have no network, the brief replaces every
-  GitHub step: you read what it gives you and the commit it names, skip the pause check, and your one GitHub write
-  becomes your final message: the whole comment, which the lead posts.
+  GitHub step: you read what it gives you and the commit it names, skip the pause check, and your GitHub write
+  becomes your final message: the whole comment, which the lead posts (with a screens record, both comments, each
+  whole and marked as which, for the lead to post in order).
 
 ## Steps
 
@@ -150,9 +163,11 @@ A key missing from `factory.yaml` takes its core default.
    while a run of yours is going: nothing promises that its end wakes you, and the runtime may stop it once your turn
    ends. Never start a run detached (`&`, nohup, setsid, a subshell). How, on your runtime, is in your brief (the
    runtime adapter's `send-report` block).
-   Stop only a run or app you started: by your shell tool's own stop for its task id, or the PID you recorded when
-   you started it; never `pkill`, `killall` or `kill` by name or pattern, since other projects on the machine run the
-   same commands.
+   Stop only a run or app you started, and only in one of two ways: your shell tool's own stop for its task id, or
+   `factory stop <run id>` with the run id that `factory verify` or `factory lock heavy` printed on its first line
+   (it refuses a run of another worktree). A PID read from a process list is never one of them, even when its
+   command line is your run's: every worktree's run has the same one. Never `pkill`, `killall` or `kill` by name or
+   pattern, since other projects on the machine run the same commands.
 
 ## Simulator assertions
 
@@ -214,12 +229,15 @@ absolute path:
 [DEVELOPER_DIR=<folder>] .factory/bin/factory lock heavy -- sh <tmp>/simulator-session.sh \
   --set <tmp>/sim-<PR>-<n> --out <tmp>/screens-<n> --build '<the build line>' --name factory-validate<PR>-<n> \
   --appearance <light or dark> --language <code> --locale <locale> [--url <the assertion's link>] \
-  -- '<device>' '<device>'
+  [--text-size <category>] [--env <KEY>=<VALUE>]... -- '<device>' '<device>'
 ```
 
 - The devices are the preflight's, every one, unless the assertion names one of them. The colour mode and language
   are the ones the assertion's "given" names, else the project's first colour mode and main language, as
   `browser.md` picks them for a browser.
+- `--text-size` only when the assertion's "given" names a text size (the helper takes simctl's category names, such
+  as `accessibility-extra-extra-extra-large`); `--env` only for a launch variable the assertion's "when" names, with
+  its value. Never add either on your own.
 - The helper opens the app and, with `--url`, the link the assertion's "when" gives. It cannot tap, type or swipe: an
   assertion that needs those is unchecked, "reached only by taps, which a simulator session cannot do". It reads no
   accessibility tree: a "then" that needs one (a label a screen reader speaks, a trait, an element the screen does
@@ -243,7 +261,7 @@ absolute path:
   | any message with `did not finish within` (a timeout: the build's, and an install, launch or link's included) | unchecked: a slow machine and a hanging app look the same |
   | `the build failed`, `the build's last line is not …`, `the built app … is outside the worktree`, `no CFBundleIdentifier …`, `an empty CFBundleIdentifier …` | failed: the head's build, with the output and the last lines of `build.log` |
   | `could not install the app …`, `could not launch the app …`, `could not open <the link> …` | failed: the head's app, or its link to the screen |
-  | `the simulator runtime … is not installed`, `cannot list the simulator runtimes`, `could not create …`, `could not boot …`, `… did not finish booting`, `could not set … mode …`, `could not take a screenshot …`, `the screenshot … is empty`, `cannot make the control pipe …` | unchecked: the machine or the simulator tool |
+  | `the simulator runtime … is not installed`, `cannot list the simulator runtimes`, `could not create …`, `could not boot …`, `… did not finish booting`, `could not set … mode …`, `could not set text size …`, `could not take a screenshot …`, `the screenshot … is empty`, `cannot make the control pipe …` | unchecked: the machine or the simulator tool |
   | anything else | unchecked, with the output |
 
 - **Exit 2:** unchecked, with the output; never reuse a folder. **Exit 3,** a device left behind: name it (its folder

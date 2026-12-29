@@ -16,15 +16,27 @@ step 4 says and open the screen as [browser.md](browser.md) says, in the copy yo
 this file (the reviewer's step 1), never the PR head's. A screen a simulator shows (the project names simulator
 devices) is opened as [simulator.md](simulator.md) says instead, in your base-branch copy too, on the devices the
 project names; "the target viewport" below then means each of those devices, and "the narrowest width" the smallest
-of them. When the tool's screenshots fail but it can run a script in the page, measure instead, as
-[browser.md](browser.md) › Measuring says. Without a browser tool or simulator devices, or when the app does not start
-or build, read the code and file only what the code shows for certain.
+of them. For each changed screen, take the standard capture set ([browser.md](browser.md) or
+[simulator.md](simulator.md) › The standard capture set) and walk the items below on those captures. When the tool's
+screenshots fail but it can run a script in the page, measure instead, as [browser.md](browser.md) › Measuring says.
+Without a browser tool or simulator devices, or when the app does not start or build, read the code and file only
+what the code shows for certain.
+
+**What you captured** goes on the PR as its rendered evidence: the screens record for the head you reviewed, one
+comment of its own posted before your review (the core's `reference/merge-gate.md` › Rendered evidence, `.factory/reference/merge-gate.md` in a
+project), with each capture named and every capture of the set you could not take counted as not taken. A screen PR
+merges only with a complete one for its head, or with the owner's waiver.
 
 **An item you could not check** (its trigger matched, but you could neither see nor measure it on a screen) goes on
 its own line under "Needs human": `ui unchecked: <item> on <screen>, <width and mode>`. Never leave it only under
-"Could not check", which blocks nothing. It is not a human gate and is not counted in `human=`. The lead covers each
-such line before the gate: with a narrow re-review that measures, or with validator assertions at the narrowest
-width and in each colour mode. Only what neither can show goes to the user.
+"Could not check", which blocks nothing: a visual item you did not see is always such a line. It is not a human gate
+and is not counted in `human=`. The lead covers each such line before the gate with captures taken after your review:
+a narrow re-review that measures, or a validator at the narrowest width and in each colour mode, either of which posts
+a screens record. Only the owner can let a line nobody could cover pass, with a waiver in words; the gate refuses the
+PR until then. A line starts with `ui unchecked:` only for an item still unseen. With none, write `none` under "Needs
+human", or `ui unchecked: none` (the gate reads a value of `none`, `n/a`, `not applicable` or nothing as no item), and
+in a re-review say in words which earlier item a capture covered: the gate reads every line that starts with the words
+in "Needs human" as open, and such a line anywhere as a sign of a screen.
 
 **Seen apart from judged.** A finding states what you saw or measured (the width, the mode, the size, the ratio, the
 screen text). How a person would feel about it, or where they would tap by mistake, is a judgement: put it under
@@ -32,6 +44,10 @@ screen text). How a person would feel about it, or where they would tap by mista
 
 The project's review checklist owns its own items (its copy item among them). Where an item here covers the same
 ground, it adds what only the screen shows; it never replaces the project's rule.
+
+**With the design pack on**, the designer review (`.factory/packs/design/review.md` › The designer review) renders every changed
+screen too, with the standard capture set of [browser.md](browser.md) or [simulator.md](simulator.md) and a text-size
+ladder, and judges its design. This checklist stays the code reviewer's, as above.
 
 ## The checklist
 

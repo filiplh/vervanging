@@ -1,0 +1,20 @@
+#!/bin/sh
+# factory-test-time: where the CI minutes go, what grows and what fails, from the project's GitHub Actions history.
+#
+#   factory-test-time [--days N] [--logs N] [--top N] [--run ID] [--repo OWNER/NAME] [--json]
+#   factory-test-time --help                                 what each number is and what is counted where
+#
+# Read-only: it writes nothing to GitHub and no file in the project. Everything else is in factory-test-time.py next to
+# this file (python3, standard library only), which uses factory.py's GitHub access (both agent-token modes).
+# Exit codes: 0 printed; 1 a read could not finish (the report says what it cannot tell); 64 bad usage.
+set -u
+unset CDPATH
+here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) ||
+  { echo "factory-test-time: cannot find its own folder" >&2; exit 1; }
+command -v python3 > /dev/null 2>&1 ||
+  { echo "factory-test-time: needs python3 (standard library only); install Python 3" >&2; exit 1; }
+for f in factory-test-time.py factory.py factory-usage.py factory-doctor.py factory-safe-paths.py; do
+  [ -f "$here/$f" ] ||
+    { echo "factory-test-time: $f is missing next to it; restore the core files with factory update" >&2; exit 1; }
+done
+exec python3 -I -B "$here/factory-test-time.py" "$@"

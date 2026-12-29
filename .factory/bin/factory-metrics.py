@@ -17,13 +17,21 @@ then ends at the end of that day, or at the clock when DAY is today):
     several merged pull requests close it (a reopened issue);
   - per merged issue: fix rounds and first-review findings;
   - usage, from the machine's ledger (factory-usage's own open_at, read_fd, parse and weights, read by descriptor
-    under its shared lock; nothing is created or written): the runs of this project that started in the window, their weighted hours and the hours per merged
-    issue, and the usage-limit hits per provider on this machine (every project: a limit is the provider's, not a
-    project's). The ledger names a project by the name its starter gave: factory.yaml's project.name and the name
+    under its shared lock; nothing is created or written): the runs of this project that started in the window, their
+    weighted hours and the hours per merged issue, and the usage-limit hits per provider on this machine (every
+    project: a limit is the provider's, not a project's). The ledger names a project by the name its starter gave: factory.yaml's project.name and the name
     part of project.repo both count, or --project NAME. With --until or --windows, a window whose first UTC day comes
     before the ledger's first record (the day this machine started recording) cannot be told: the usage line says
     cannot tell and why, never 0. After that first record a day with no run is a real 0: every run is recorded in the
-    one append-only ledger. A run without --until or --windows counts as it always did;
+    one append-only ledger. A run without --until or --windows counts as it always did.
+    A run that was open for more than 5 hours (factory-usage's OPEN_RUN_HOURS; from its start to its end, or to the
+    clock while it has none) has hours nobody can tell: it was ended long after its agent stopped, or never. The run
+    is counted, its hours are in no figure, and a line of its own says how many there are and names them (the oldest
+    UNCOUNTED_SHOWN); when no run of the window can be told, the usage line says cannot tell, never 0 hours. The bound
+    is the one at which `factory-usage slots` calls an open run stale, so a run counts the same before and after
+    someone ends it, and one bound holds everywhere. It sits above real work: of some 3,700 ended runs in one
+    machine's ledger 99% took at most 3.2 hours and 99.5% at most 4.8. A real run that did take longer is
+    left out too, and named;
   - the model fit lines again per work kind, the numbers the lead's tier-table proposals rest on;
   - "Compound due": every issue merged in the window that has a factory-compound trigger but no compound record
     (`<!-- factory:compound incident=#N ... -->`, factory-compound › Record and report) in a comment on the issue or
@@ -67,7 +75,9 @@ as the table is:
               "fit_by_kind": [{"kind", "fit": {...}}], "fit_unparsed": [{"pr", "lines"}]},
    "usage": {"state": "read", "none" (no ledger) or "error", "error": why, or null, "runs", "weighted_hours" (one
              decimal), "hours_per_issue" (one decimal, null with no merged issue or when GitHub cannot tell),
-             "limits": {provider: hits}; every number null unless the state is "read"}}
+             "limits": {provider: hits}, "uncounted": {"runs": how many of "runs" were open too long for their hours to
+             be told (they are in no hours figure), "over_hours": the bound, "ids": their run ids, all of them, oldest
+             first}; each null unless the state is "read"}}
 
 It exits as the table does: 1, with the document still printed, when a GitHub read could not finish.
 
@@ -104,6 +114,7 @@ sys.dont_write_bytecode = True
 
 USAGE = "factory metrics [--days N] [--until DAY] [--repo OWNER/NAME] [--project NAME] [--post | --json [--windows W]]"
 SCHEMA = 1
+UNCOUNTED_SHOWN = 5   # the runs without countable hours that the table names; the rest are a number
 DAYS_DEFAULT, DAYS_MAX = 30, 365
 WINDOWS_MAX = 12
 DAY_FORM = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -484,12 +495,14 @@ def coverage_of(got, start, end):
     return "none" if end.date() < first else "partial" if start.date() < first else "full"
 
 
-def ledger_numbers(names, start, end, got=None, coverage=False):
-    """(runs, weighted hours, {provider: limit hits}) of the window from the ledger, None when there is no ledger, or
-    a string: why it cannot tell. Read with read_ledger() (never written) and factory-usage's parse, settings and
+def ledger_numbers(names, start, end, got=None, coverage=False, clock=None):
+    """(runs, weighted hours, {provider: limit hits}, uncounted) of the window from the ledger, None when there is no
+    ledger, or a string: why it cannot tell. Read with read_ledger() (never written) and factory-usage's parse, settings and
     weight; `got` is load_ledger()'s answer when the caller read it already. With `coverage` (--until, --windows), a
     window whose first UTC day comes before the ledger's first record cannot be told: the ledger was not recording yet,
-    so its runs are unknown, never 0. Without it the window counts as it always did."""
+    so its runs are unknown, never 0. Without it the window counts as it always did. `clock` is the time now, which a
+    window in the past ends before (`end` when not given). uncounted: the records of the runs open for more than
+    OPEN_RUN_HOURS, oldest first; `runs` holds them, the hours do not."""
     if got is None:
         got = load_ledger()
     if got is None or isinstance(got, str):
@@ -500,20 +513,36 @@ def ledger_numbers(names, start, end, got=None, coverage=False):
     if coverage and coverage_of(got, start, end) != "full":
         first = min(r["at"] for r in records).date()
         return "the usage ledger starts on %s, after this window's first day %s" % (first, start.strftime("%Y-%m-%d"))
-    runs, hours, limits = 0, 0.0, {}
+    runs, hours, limits, uncounted = 0, 0.0, {}, []
     cap = datetime.timedelta(hours=usage_mod.OPEN_RUN_HOURS)
     for r in records:
         if r["kind"] == "limit" and start <= r["at"] <= end:
             limits[r["provider"]] = limits.get(r["provider"], 0) + 1
         elif r["kind"] == "start" and r["project"] in names and start <= r["at"] <= end:
-            stop = r.get("end") or min(end, r["at"] + cap)
-            stop = min(stop, end)
             runs += 1
+            stop = r.get("end") or clock or end
+            if stop - r["at"] > cap:
+                uncounted.append(r)
+                continue
+            stop = min(stop, end)
             hours += max(0.0, (stop - r["at"]).total_seconds() / 3600.0) * usage_mod.weight(
                 settings, r["model"], r["effort"])
     for p in usage_mod.providers(settings, records):
         limits.setdefault(p, 0)
-    return runs, hours, limits
+    uncounted.sort(key=lambda r: (r["at"], r["line"]))
+    if runs and len(uncounted) == runs:
+        return "%s of this window; no other run to count" % uncounted_text(uncounted)
+    return runs, hours, limits, uncounted
+
+
+def uncounted_text(uncounted):
+    """How many runs were open too long for their hours to be told, and which (the oldest UNCOUNTED_SHOWN)."""
+    n = len(uncounted)
+    named = ["%s %s %s" % (r["id"], "no role" if r["role"] == "-" else r["role"], r["at"].strftime("%Y-%m-%d"))
+             for r in uncounted[:UNCOUNTED_SHOWN]]
+    more = ", and %d more" % (n - UNCOUNTED_SHOWN) if n > UNCOUNTED_SHOWN else ""
+    return "%d run%s open for more than %d h (%s%s)" % (n, "" if n == 1 else "s", usage_mod.OPEN_RUN_HOURS,
+                                                       ", ".join(named), more)
 
 
 # --- the table ------------------------------------------------------------------------------------------------------
@@ -571,10 +600,12 @@ def table(title, days, gh, gh_error, ledger, ledger_name, until=None):
     elif isinstance(ledger, str):
         out.append("Usage: %s (%s)." % (CANNOT, fac.one_line(ledger)))
     else:
-        runs, hours, limits = ledger
+        runs, hours, limits, uncounted = ledger
         each = per(hours, total["issues"]) if total else CANNOT
         out.append("Usage (this machine, project %s): %d run%s, %.1f weighted h, %s h per merged issue."
                    % (ledger_name, runs, "" if runs == 1 else "s", hours, each))
+        if uncounted:
+            out.append("Hours cannot tell: %s; ended late or never, so in no hours above." % uncounted_text(uncounted))
         out.append("Usage-limit hits (this machine, every project): %s."
                    % (", ".join("%s %d" % (p, limits[p]) for p in sorted(limits)) or "none"))
     out += ["", "Model fit by work kind (right/too weak/more than needed):"]
@@ -626,14 +657,16 @@ def json_doc(title, repo, days, start, end, gh, gh_error, ledger, coverage=None)
             fit_by_kind=[{"kind": k, "fit": dict(c)} for k, c in sorted(gh["kinds"].items())],
             fit_unparsed=[{"pr": p, "lines": b} for p, b in gh["unparsed"]])
     usage = {"state": "read", "error": None, "runs": None, "weighted_hours": None, "hours_per_issue": None,
-             "limits": None}
+             "limits": None, "uncounted": None}
     if ledger is None:
         usage["state"] = "none"
     elif isinstance(ledger, str):
         usage.update(state="error", error=ledger)
     else:
-        runs, hours, limits = ledger
-        usage.update(runs=runs, weighted_hours=float("%.1f" % hours), limits=dict(limits),
+        runs, hours, limits, uncounted = ledger
+        usage.update(uncounted={"runs": len(uncounted), "over_hours": usage_mod.OPEN_RUN_HOURS,
+                                "ids": [r["id"] for r in uncounted]},
+                     runs=runs, weighted_hours=float("%.1f" % hours), limits=dict(limits),
                      hours_per_issue=per_number(hours, total["issues"]) if total else None)
     if coverage is not None:
         usage["coverage"] = coverage
@@ -692,7 +725,7 @@ def cmd_metrics(args):
     PROGRESS.step("reading the usage ledger")
     got = load_ledger()
     windowed = until is not None or opts["windows"] is not None   # the coverage rule is the window interface's only
-    ledgers = [ledger_numbers(names, w_start, w_end, got, windowed) if got is not None else None
+    ledgers = [ledger_numbers(names, w_start, w_end, got, windowed, clock) if got is not None else None
                for w_start, w_end, _ in windows]
     covers = [coverage_of(got, w_start, w_end) if windowed else None for w_start, w_end, _ in windows]
     gh, ledger = ghs[-1], ledgers[-1]

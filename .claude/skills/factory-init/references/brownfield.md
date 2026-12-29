@@ -103,7 +103,9 @@ never own the same path. An existing `.factory/roles/<role>.md` is kept as it is
    - "That is something else": run it again with `--not-status <N>` (repeat or comma-separate for several); the
      factory's status issue is created.
    Never pick for them, never open a second board next to one they use, and never reopen or edit an issue yourself.
-   Only a closed `factory:status` issue: it stops too; ask whether to reopen it (the person does) or adopt an open one.
+   Only a closed `factory:status` issue: it stops too, and `--adopt` and `labels` refuse (exit 6), since the factory was
+   here before and its pause cannot be read. Ask the person to reopen it, or to put the label on the open issue that is
+   to be the board; they do either on GitHub.
 
 ## In the PR
 

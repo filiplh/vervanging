@@ -1,13 +1,14 @@
 # Recipe: `cloudflare-workers`
 
 Deploys a Cloudflare Worker (a script, static assets, or both) from GitHub Actions with wrangler, under the
-[deploy contract](../../reference/deploy-contract.md) (contract version 2):
+[deploy contract](../../reference/deploy-contract.md) (contract version 3):
 
 - **preview**: on a pull request that carries a label, its head commit (not GitHub's merge commit) is built and
   uploaded as a version under a preview alias (`pr-<N>`), smoke-checked, and its URLs commented on the PR.
   Production traffic never changes.
 - **production**: on the environment's trigger (`manual`, `merge` or `nightly`), the gate is proven for every commit
-  since the live one, holds are honoured, and the commit is built (in a job without secrets), deployed (in a job that
+  since the live one (since the newest version-tagged one before it, when the live one has no version tag), holds are
+  honoured, and the commit is built (in a job without secrets), deployed (in a job that
   runs no project code), smoke-checked, rolled back automatically if the check fails, and described in release notes
   headed with its version, which is then recorded on the commit as the tag `factory/<target>/v<X.Y.Z>`.
 - **rollback**: one command, using wrangler's own `rollback`. No rebuild.
@@ -140,11 +141,13 @@ when `factory.yaml` changes (`factory doctor` reports a workflow that no longer 
 The workflows also call the core's release checker, `.factory/bin/factory-release-check` (from
 `core/bin/factory-release-check`), which every project gets with the core and every recipe shares. They never run
 the copy in the checkout being released, which is part of what is under proof: the release job reads the checker
-from git out of the live commit (when it is known and on the released commit's first-parent line; a known live commit
-off that line refuses) or, for a first release, out of the released commit's first parent, and the rollback workflow
-out of the live commit (the restored commit's only when the live one is unknown; with none usable, the rollback
-holds). Each time it is written to a new folder and started isolated, with `python3 -I`. A change to the checker is
-judged by the old one and judges from the next release on.
+from git out of the live commit (when it is known, on the released commit's first-parent line and tagged with a
+version; a known live commit off that line refuses, and [one without a version
+tag](#a-live-commit-without-a-version-tag) gives way to the newest tagged commit before it) or, for a first release, out
+of the released commit's first parent, and the rollback workflow out of the live commit (the restored commit's only when
+the live one is unknown; with none usable, the rollback holds). Each time it is written to a new folder and started
+isolated, with `python3 -I`. A change to the checker is judged by the old one, and judges once a
+release that ships it has its version tag.
 
 The scripts need only what GitHub's Ubuntu runners have: bash, curl, jq, git, python3, the `gh` CLI and Node.
 
@@ -209,7 +212,8 @@ there.
    history; while traffic is split between versions it is unknown too, and an unknown live commit holds. If this
    commit, or a newer one, is already live, the run ends green: nothing to do. This is also what makes an unchanged
    nightly a no-op.
-3. **Gate proof, for every commit since the live one** (only this commit when the live one is unknown), in time
+3. **Gate proof, for every commit since the live one** (since the newest tagged one before it when the live commit
+   [has no version tag](#a-live-commit-without-a-version-tag); only this commit when the live one is unknown), in time
    order (the contract's rule 2). Each must be the exact merge commit of a pull request into the default branch, and
    on that pull request:
    - the gate record in force at the merge (`<!-- factory:gate ... -->`, written by `factory gate` before it
@@ -220,8 +224,10 @@ there.
      at the merge, and none has failed since. One green check never stands in for another. Local evidence (an
      `<!-- factory:evidence ... -->` record written before the gate record) counts only where CI did not run, and
      never overrides a CI job that ran and failed or was running;
-   - the review in force when the gate record was written is of that exact head with verdict `merge` and nothing
-     open, and every review marker since says the same. A review posted afterwards cannot complete the chain.
+   - the review in force when the gate record was written is of that exact head, or of an older head it carries over
+     from ([merge-gate.md](../../reference/merge-gate.md#1-up-to-date-and-the-default-branch-green), rule 1, item 3),
+     with verdict `merge` and nothing open, and every review marker since says the same. A review posted afterwards
+     cannot complete the chain.
 
    A record that proves counts only as a comment's first line (or the line after a first-line heading), exactly in
    its format, in a comment never edited, from a User account with write, maintain or admin permission (looked up,
@@ -234,25 +240,24 @@ there.
    Today the lead writes the evidence and gate records by hand at the merge gate (`core/reference/merge-gate.md`,
    step 6); a pull request merged without them refuses here.
 4. **Hold or go.** The run holds when the Worker does not exist, the live version names no commit the factory knows,
-   the environment has `approve: always`, a pull request in the range recorded an H7 release hold (a review marker's
-   `release_hold=` or a `release hold: H7 …` line), an earlier commit can never be proven (step 3), or any commit in
-   the range has a breaking change or touches `migrations`. These last two are read from one normalised view of the whole range: every commit (also those of a branch
-   merged without squashing, and merges nested in it), every changed path (each merge against its first parent,
-   read raw from git), and each message as one text in which every kind of line break, Unicode form and common
-   look-alike reads the same. `type!:` anywhere on a line, the words "breaking change" anywhere, or a pull request
-   title that says so, mark a breaking change. This reading holds more than strictly needed; see
-   [False holds and refusals](#false-holds-and-refusals). Holding changes nothing, opens or updates one
-   `status:needs-human` issue with the reasons, the release notes and, for a migration or H7 hold, the checklist
-   (rehearsed on real-shaped data, backup before), and ends green. The release job only decides: a small job of
-   its own, `Release hold`, writes that issue from its text. Your approval names this commit's full SHA; the run
-   then records it, and two more small jobs write it, beside the build: `Release approval note` (the `note` job)
-   notes it on the held-release issue, and `Release approval link` comments it on each held pull request, if
-   any. The deploy waits for both: nothing is deployed unless each passed (or was skipped because there was
-   nothing to write), so a failed or cancelled note or comment stops the release before anything changes. When
-   no held-release issue is open, the note is skipped without a word; when GitHub refuses the issue list or the
-   comment, it is only a warning. The exception is an approval past commits that can never be proven: there the
-   note is the record of what the approval covered, so the job fails, also when no held-release issue is open,
-   and nothing is deployed.
+   the live commit has no version tag, the environment has `approve: always`, a pull request in the range recorded an H7
+   release hold (a review marker's `release_hold=` or a `release hold: H7 …` line), an earlier commit can never be
+   proven (step 3), or any commit in the range has a breaking change or touches `migrations`. These last two are read
+   from one normalised view of the whole range: every commit (also those of a branch merged without squashing, and
+   merges nested in it), every changed path (each merge against its first parent, read raw from git), and each message
+   as one text in which every kind of line break, Unicode form and common look-alike reads the same. `type!:` anywhere
+   on a line, the words "breaking change" anywhere, or a pull request title that says so, mark a breaking change. This
+   reading holds more than strictly needed; see [False holds and refusals](#false-holds-and-refusals). Holding changes
+   nothing, opens or updates one `status:needs-human` issue with the reasons, the release notes and, for a migration or
+   H7 hold, the checklist (rehearsed on real-shaped data, backup before), and ends green. The release job only decides:
+   a small job of its own, `Release hold`, writes that issue from its text. Your approval names this commit's full SHA;
+   the run then records it, and two more small jobs write it, beside the build: `Release approval note` (the `note` job)
+   notes it on the held-release issue, and `Release approval link` comments it on each held pull request, if any. The
+   deploy waits for both: nothing is deployed unless each passed (or was skipped because there was nothing to write), so
+   a failed or cancelled note or comment stops the release before anything changes. When no held-release issue is open,
+   the note is skipped without a word; when GitHub refuses the issue list or the comment, it is only a warning. The
+   exception is an approval past commits that can never be proven: there the note is the record of what the approval
+   covered, so the job fails, also when no held-release issue is open, and nothing is deployed.
 
    **The version.** The same run of the release checker ends with the version this release gets (the contract's
    rule 5): from the highest version ever recorded for the target, a breaking change raises the major, any `feat` the
@@ -271,18 +276,19 @@ there.
 7. **On failure:** roll back to the version that was live before, check again, open a `type:bug` `priority:P1`
    issue that names the release version it left (not recorded) and the one it returned to (or says that one had
    none), fail the run. The run summary says the same. The automatic rollback is skipped when `rollback_on_failure` is off, when no earlier version
-   exists, and **whenever the release needed your OK for what it carries**: a migration path, an H7 hold, a breaking
-   change, or a range that could not be shown. Old code may not work with what the new version changed, and your
-   approval to release does not cover putting it back; the bug then says so, and a manual rollback asks for its own
-   approval. A failure before the smoke check (setup, build, the artefact check, deploy) opens a `priority:P2` bug
-   instead: production most likely did not change.
+   exists, when the version live before has no version tag, and **whenever the release needed your OK for what it
+   carries**: a migration path, an H7 hold, a breaking change, or a range that could not be shown. Old code may not work
+   with what the new version changed, and your approval to release does not cover putting it back; the bug then says so,
+   and a manual rollback asks for its own approval. A failure before the smoke check (setup, build, the artefact check,
+   deploy) opens a `priority:P2` bug instead: production most likely did not change.
 8. **On success:** release notes in the run summary, and the held-release issue, if any, is closed. Then a last job,
    `Release version`, records the version as the lightweight tag `factory/<target>/v<X.Y.Z>` on the released commit,
    through GitHub's API. The factory's own prefix and the target's name keep it apart from the project's own tags and
    from other targets. That job holds no secret, checks out nothing and runs one reviewed step; its token may write
    the repository's contents, for the tag. When the tag cannot be created (a tag ruleset, or a tag of that name on
    another commit), the job fails and says so: the release stays live without a version, and the next release counts
-   from the highest recorded one. A tag ruleset on `factory/**` must let the workflow's token create tags.
+   from the highest recorded one and holds once. A tag ruleset on `factory/**` must let the workflow's token create
+   tags.
 
 These release runs, and the rollback runs, run on the default branch, never on a pull request, so the merge gate
 never sees them. The preview jobs are different: they run on a pull request, and the gate judges them like any
@@ -303,8 +309,52 @@ to hold or refuse although nothing is wrong, and how to clear each.
 | "Not gated … a review marker later than the review in force" or "a gate marker was written after…" | A later comment, review or the description contains a `factory:review`, `factory:gate` or `factory:evidence` marker that is not a clean result for this head: a quoted example, an old marker pasted back, an edit. | Edit that text out of the comment, or delete the comment. |
 | "Not gated … no review record written before its gate record" | The review, gate or evidence comment was edited (an edited comment proves nothing), posted in the wrong order, or the gate ran before the review. | Before the merge: post the record again, in order. After the merge it cannot be repaired; see below. |
 | "Not gated … do not back the gate record" | A check or status on the head, any one of them, failed or was still running when the gate record was written or at the merge, or failed on a later re-run. Also: a failed job was "fixed" by starting a new workflow run (a failure is only superseded by a re-run of the same run); a status was first reported after the gate record without a `pending` before it. | Before the merge: re-run the failed run itself, wait for every check, and gate again. After: see below. |
-| A failed release was not rolled back automatically | It needed your OK for a migration, an H7 hold, a breaking change (also a false `breaking:` hold above) or an unknown range, so old code may not be safe to restore. | Decide yourself: `factory deploy <target> production --rollback`, which asks for its own approval. |
+| "the live commit … has no version tag" | The commit that is live was never recorded as a good release: its smoke check failed and it stayed live, its tag could not be written, or it went live before the factory recorded versions (so the first release after an update of the factory can hold once). Or the run named the wrong live commit. | Check that the commit the issue names is what you expect to be live, then approve the held commit. Its own tag, after its smoke check, ends it. More: [A live commit without a version tag](#a-live-commit-without-a-version-tag). |
+| "Version tags not read … could not be read from origin" | GitHub did not list the repository's tags, so the run could not tell whether the live commit has one. | Run the release again. |
+| A failed release was not rolled back automatically | It needed your OK for a migration, an H7 hold, a breaking change (also a false `breaking:` hold above) or an unknown range, or the version live before it has no version tag, so old code may not be safe to restore. | Decide yourself: `factory deploy <target> production --rollback`, which asks for its own approval. |
 | "could not be checked" | GitHub could not be read (an error, a short page, a missing time). | Run the release again. |
+
+### A live commit without a version tag
+
+The tag `factory/<target>/v<X.Y.Z>` is written only after a passing smoke check, so it marks a commit that a release
+proved. The script that asks Cloudflare what is live comes from the commit being released. Without this rule, one that
+named the wrong commit could choose its own judge, and leave every commit before it out of the proof. So the live
+commit's tag decides, read from GitHub (`git ls-remote origin`) in the step that decides, after that script ran:
+
+- **The live commit has one:** its checker judges, and the range starts there.
+- **It has none, a commit before it does:** the newest such commit on the default branch's first-parent line judges, the
+  range starts there, and the release holds. The held issue names both commits. The version and the release notes cover
+  that longer range.
+- **No commit before it has one either:** handled as a first release. The released commit's first parent judges, only
+  the released commit is proven, and the release holds.
+
+Only a version tag of this target counts, and only on GitHub. The ordinary approval of the held commit clears this
+reason, once. A commit in the longer range that can never be proven is approved by name, as below, the live commit
+included.
+
+**When it refuses instead.** The checker that judges can be several releases old. If it does not know an argument these
+workflows use, or a form of record the merge gate writes now, the release refuses, and an approval does not help. Then
+check that the site works, and check every commit since the last tagged one yourself (its pull request and its review;
+`git log --first-parent --oneline '<last tagged commit>..<live commit>'` lists them). With no tagged commit, that is every
+commit up to the live one (`git log --first-parent --oneline '<live commit>'`); one from before the factory has no such
+records, so for it, know what it changed. Then record the missing tag by hand,
+in your own terminal. List the recorded versions first (every `<…>` below is a placeholder; replace it and keep the
+quotes):
+
+```sh
+git ls-remote origin 'refs/tags/factory/<target>/v*'
+```
+
+Take the highest `X.Y.Z` it lists, compared number by number (the list is in name order: `1.10.0` stands before
+`1.9.0`), and add one to the last number. When it lists none, take `1.0.0`. Then:
+
+```sh
+gh api 'repos/<owner>/<repo>/git/refs' -f 'ref=refs/tags/factory/<target>/v<X.Y.Z>' -f 'sha=<live commit, in full>'
+```
+
+GitHub refuses a tag that exists already. The tag says that a release proved the live commit and every commit
+before it: its checker judges the next release, and no later release proves those commits or reads their holds. An agent
+never records it.
 
 ### A commit that can never be proven
 
@@ -324,9 +374,9 @@ It holds, and only your approval releases past it:
    **approve_unprovable**; or the `gh workflow run` command the issue gives. `factory deploy` never passes an
    approval.
 4. **That run deploys like any approved release**: the same build and deploy jobs, the same tag and message, so the
-   live commit is recognisable afterwards and the next release starts from it. It first notes your approval on the
-   held-release issue, with the list; when that note cannot be written (no open held-release issue, or GitHub refuses
-   the comment), nothing is deployed. Its summary names the commits it released past.
+   live commit is recognisable afterwards, and the next release starts from it once it has its version tag. It first
+   notes your approval on the held-release issue, with the list; when that note cannot be written (no open held-release
+   issue, or GitHub refuses the comment), nothing is deployed. Its summary names the commits it released past.
 
 The approval is narrow on purpose. It counts only when it names the released commit and **exactly** the commits this
 run found, each in full: a missing, extra or shortened SHA counts for nothing, and the release holds again. It also
@@ -344,16 +394,17 @@ a commit is
 never rolled back automatically, like any release whose range could not be shown.
 
 These still refuse, and no approval helps: the released commit itself cannot be proven (merge a gated pull request
-after it), the live commit is unknown, GitHub could not be read for a commit ("could not be checked": run again), or
-the release checker cannot be trusted (the live commit is not on the default branch's first-parent line, or holds no
-checker).
+after it), no commit starts the range (the live commit is unknown, or neither it nor one before it has a version tag),
+GitHub could not be read for a commit ("could not be checked": run again), or the release checker cannot be trusted (the
+live commit is not on the default branch's first-parent line, or holds no checker).
 
 When Actions cannot run at all (refused for billing), the hand deploy remains: check the code yourself, then deploy
 the tip from your own terminal the way the workflow does. Build and bundle first, in a shell without the token
 (`wrangler deploy --dry-run --outdir out`), then, in a fresh shell with the token and the pinned wrangler
 (`bin/deploy-tool.sh`, as in [Testing the recipe](#testing-the-recipe-on-a-throwaway-worker)), `wrangler deploy
 out/<entry>.js --no-bundle --name <worker> --tag <first 12 of the SHA> --message "factory <target> production <full
-SHA>"`. The live commit is then past it, and the next release starts from there.
+SHA>"`. The live commit is then past it, but it has no version tag: the next release holds once and starts from the
+newest tagged commit before it, unless you record that tag by hand ([how](#a-live-commit-without-a-version-tag)).
 
 ## Manual commands
 
@@ -410,8 +461,16 @@ live.
   setup and build (`Preview build`, `Release build`) hold no secret and can only read the repo. The jobs that hold
   the secrets (`Preview`, `Release`, `Release deploy`, `Rollback`) run no project install, build or lifecycle
   script. They run only GitHub's own pinned actions (checkout, setup-node without a package cache,
-  download-artifact), the recipe's scripts from the commit's checkout, the core's release checker from the live commit
-  or the first parent (never the checkout's own copy, see above), and the pinned wrangler. In those jobs the secrets appear only in the `env` of the steps that call Cloudflare.
+  download-artifact), the recipe's scripts from the commit's checkout, the core's release checker (from the live
+  commit, the newest tagged one before it or the first parent; for a rollback from the live commit, or from the
+  restored one when the live commit is unknown; never the checkout's own copy, see above), and the pinned wrangler. In
+  those jobs the secrets appear only in the `env` of the steps that call Cloudflare.
+- **A wrong answer about what is live does not choose the judge**
+  ([A live commit without a version tag](#a-live-commit-without-a-version-tag)). That is all the version tag gives. The
+  workflow and the recipe's scripts still come from the released commit, and are trusted because they passed the merge
+  gate. A script in the release job that does more than answer wrongly could still change what the later steps run
+  (their environment or `PATH`), or where `origin` points. And whoever may write tags in the repository can tag a commit
+  that no release proved.
 - **No job that may write to GitHub runs third-party code** (deploy contract, rule 7). H7 hold lines are read from a
   pull request's description and comments, which stay editable after the merge. A token that may write pull requests
   can edit both, and one that may write issues can edit and delete a pull request's comments too: GitHub's REST

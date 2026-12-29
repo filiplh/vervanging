@@ -1,7 +1,7 @@
 # Manifest of the cloudflare-workers recipe, read by factory doctor, factory-init, factory deploy and the merge gate.
 # The fields are defined in core/reference/deploy-contract.md ("How a recipe declares itself").
 recipe: cloudflare-workers
-contract: 2
+contract: 3
 summary: >-
   A Cloudflare Worker (a script, static assets or both), deployed from GitHub Actions with wrangler: previews on a
   pull-request label, production releases on the environment's trigger, smoke check, wrangler rollback, release notes

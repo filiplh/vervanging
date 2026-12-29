@@ -81,7 +81,10 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
    (`gh api repos/<owner>/<repo>/issues/<N>/dependencies/blocked_by`). For each one, confirm its code is **merged on
    origin/main**: find the merged PR (`gh pr list --state merged --search "<B>" --json number,title,mergeCommit`),
    check `git merge-base --is-ancestor <mergeCommit> origin/main`, and look for the code or contract it promised. A
-   closed issue alone is not proof. If anything is missing, stop and report exactly what.
+   closed issue alone is not proof. If anything is missing, stop and report exactly what. One exception: when your
+   brief says this is an early start ([board.md › Early start](../../../.factory/reference/board.md#early-start)),
+   the parent PR it names need not be merged, and the head it names is your base in place of `origin/main` in steps 1.4
+   and 3.
 7. **Human gates.** Check the issue and the work it asks for against every gate in
    [the core's human-gate list](../../../.factory/reference/human-gates.md) (`.factory/reference/human-gates.md` in a project): labels (`gh issue view <N> --json labels`), the core gates
    and the project's `human_gates`. If a merge-blocking gate applies and is unresolved, stop and report which gate,
@@ -108,8 +111,11 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   linked approval (gate H2 in [the core's human-gate list](../../../.factory/reference/human-gates.md)). If you really need one, stop
   and report its name, version, licence and why. Code copied from elsewhere keeps its source, licence and commit next
   to it.
-- **Tests as you go.** Which layers need which kind of test is in `AGENTS.md` and your role file; follow them. Two
-  rules hold everywhere:
+- **Tests as you go.** Which layers need which kind of test is in `AGENTS.md` and your role file; follow them. A
+  stand-in for a tool (a stub, a fake) refuses what the real tool refuses, for every condition the change depends on
+  (no login, a sandbox, a name already taken, a lock), since one that allows more keeps a broken change green; the real
+  tool is better still where it runs on throwaway files alone (no network, account or shared folder). Two rules hold
+  everywhere:
   - every bug fix gets a regression test that fails before the fix and passes after it, and the report records the
     failing run: put the test alone on the fix's parent commit in a throwaway worktree (in your scratch folder,
     removed by its exact path afterwards), run it, and note its name, that commit, "failed" and one line of its
@@ -156,8 +162,9 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
   - **A colon after a variable:** brace the name, `"${B}:path"`, never `$B:path`. zsh reads the letter after the
     colon as a modifier of the value, and an unbraced `git show $B:<path>` once silently extracted the wrong file
     during a release check. The hook refuses it in `git` commands.
-  - **Stop only what you started:** by the task id your shell tool gave the run (its own stop or cancel), or with
-    `kill <PID>`, the PID you recorded when you started it. Never `pkill`, `killall`, or `kill` of a PID looked up by
+  - **Stop only what you started:** with `factory stop <run id>`, the run id that `factory verify` or `factory lock
+    heavy` printed on its first line, or, for any other run, by the task id your shell tool gave it (its own stop or
+    cancel); these are the only ways. Never `pkill`, `killall`, or `kill` of a PID looked up by
     name or pattern (`pgrep`, `pidof`, `$(...)`): other projects on the machine run the same command lines, and one
     such stop once killed another project's gate run an hour in. The hook refuses these forms.
   - **Edit scripts go in a file** that you then run, not in a here-document. A here-document ends at the first line
@@ -192,6 +199,8 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
      shell call's time limit, and the [long-run rule](#7-report) holds here too: run it in the foreground within one
      call. When the slot is busy or the run would not fit in one call, don't run it: leave it to the gate and say so
      in your report.
+   - Either way, name in your report each heavy test file you added or changed and left unrun, with the command the
+     project uses to run single test files (or say it has none): the lead may run just those before the gate.
    - Never run load or performance experiments, and never the full end-to-end suite, on your own initiative.
 3. **Honest evidence.** Never call the work done or review-ready while verify or a required check you ran failed, or
    while one that you should have run did not run. Fix what your change caused. If something outside your change
@@ -204,7 +213,7 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
 
 Run the [pause check](#emergency-stop) right before each push and before `gh pr create` or `gh pr ready`.
 
-1. `git fetch origin && git rebase origin/main`; if anything came in, run step 5 again. Then `git push -u origin HEAD`.
+1. `git fetch origin && git rebase origin/main` (an early start: no rebase); if anything came in, run step 5 again. Then `git push -u origin HEAD`.
    Prefer one complete push to many partial ones: every push to a ready PR costs CI minutes.
 2. Write the PR body from `.github/pull_request_template.md`, or from [references/pr-body.md](references/pr-body.md)
    when the repo has none. Fill in every section; write "none" rather than leaving one empty. The issue line is always
@@ -213,7 +222,8 @@ Run the [pause check](#emergency-stop) right before each push and before `gh pr 
    ([references/pr-body.md](references/pr-body.md)). Follow the [record-tag wording rule](#record-tags-in-prose).
 3. `gh pr create --base <default> --title "<conventional title>" --body-file <file>`. Add `--draft` when you push
    before the work is complete (to save it, or because the brief asks for an early PR): a draft runs no CI. Mark it
-   ready with `gh pr ready <PR>` once verify is green on the head and the body is complete.
+   ready with `gh pr ready <PR>` once verify is green on the head and the body is complete. An early start is always
+   `--draft`, and the lead marks it ready.
 4. Check CI once with `gh pr checks <PR>`. Fix failures your change caused. Don't wait on long-running checks; report
    their state. Tell apart a job that ran and failed from a run that never started (billing, spending limit, minutes
    used up: the run annotation says so) and from a run cancelled by a newer push.
@@ -239,7 +249,8 @@ Write the report with [references/report.md](references/report.md). Then:
 ### Record tags in prose
 
 The release reads every PR's description and comments for record markers (the review, evidence, gate and validation
-records of the [deploy contract](../../../.factory/reference/deploy-contract.md), rule 2), and a marker later than a
+records of the [deploy contract](../../../.factory/reference/deploy-contract.md), rule 2, and the design and screens
+records of [merge-gate.md › 3](../../../.factory/reference/merge-gate.md#3-the-latest-review)), and a marker later than a
 record contradicts it: the gate refuses, or the release does after the merge. The description always counts as later
 than every record. So in the PR body, your report and every other comment you write:
 

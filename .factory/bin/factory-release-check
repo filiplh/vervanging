@@ -111,13 +111,15 @@ contradicted it since (in_force()):
   - check runs and commit statuses on H, per check: the latest attempt finished before G decides, and no later
     attempt may have failed.
 Proof and doubt are read differently on purpose. A record that proves is read strictly: the comment's first line (or
-the line right after a first-line `#` heading), exactly `<!-- factory:<gate|evidence|review|validation> key=value ... -->`, in
+the line right after a first-line `#` heading), exactly `<!-- factory:<gate|evidence|review|validation|design|screens> key=value ... -->`, in
 a comment never edited, by a User account whose repository permission is write, maintain or admin. A marker that
 contradicts is read loosely: anywhere in any comment, by anyone, edited or not, quoted or not; when in doubt it
 counts. So a release refuses or holds whenever anything is unclear. Only a mention of the tag in prose, with no record
 field after it (before the next tag) and no HTML comment around it, is not a marker (counts_as_marker()). The
-validation record (the validator's result) is read here the same way, by factory gate's rule 4; --prove does not read
-it, since the gate record in force at the merge stands for every rule of the gate.
+validation record (the validator's result) is read here the same way, by factory gate's rule 4, and so is the design
+record (the designer review's result on a screen pull request, which the design pack adds), by factory gate's rule 3,
+and the screens record (the rendered evidence of a screen pull request: its captures, for a head), by rule 3 too;
+--prove reads none of them, since the gate record in force at the merge stands for every rule of the gate.
 """
 
 import argparse
@@ -134,12 +136,17 @@ import unicodedata
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 LINE_BREAK = re.compile(r"\r\n|\r|\n")                    # CommonMark line endings, for strict records only
 ATX_HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
-RECORD = re.compile(r"<!-- factory:(gate|evidence|review|validation)((?: [a-z0-9_]+=[0-9A-Za-z._:/-]+)+) -->")
+RECORD = re.compile(r"<!-- factory:(gate|evidence|review|validation|design|screens)((?: [a-z0-9_]+=[0-9A-Za-z._:/-]+)+) -->")
 RECORD_KEYS = {                                            # the exact key sets each kind may have
     "gate": ({"head", "base", "result", "checks", "evidence"},),
     "evidence": ({"head", "tree", "result"}, {"head", "result"}),      # tree= names the tree the checks ran on
     "review": ({"head", "verdict", "p0", "p1", "p2", "p3", "human", "release_hold"},),
     "validation": ({"head", "verdict", "contract", "passed", "failed", "unchecked", "holdouts"},),
+    # The designer review's result: the review's own keys, so it adds no record field (RECORD_FIELD reads as before).
+    "design": ({"head", "verdict", "p0", "p1", "p2", "p3", "human", "release_hold"},),
+    # The rendered evidence of a screen pull request: the screens captured in full (passed) and the captures of the
+    # standard set not taken (unchecked), for a head. Keys the validation record has, so it adds no record field either.
+    "screens": ({"head", "passed", "unchecked"},),
 }
 COUNT = re.compile(r"[0-9]+")                              # ASCII digits only: int() would accept other scripts
 # A version-only merge (carried_review): the one file whose `version` line may differ from git's own merge, as
@@ -168,11 +175,11 @@ HOLD_LINE = re.compile(r"release[\s_-]*hold\s*:\s*H\s*7\b[^\n]*", re.IGNORECASE)
 # A tag in any spelling. A tag alone is only a mention: Trust.markers() counts it as a marker when it opens an HTML
 # comment or a record field follows it (counts_as_marker), and reads its fields from it up to the next tag of its own
 # group (fields_of). factory's holds_marker refuses any mention.
-LOOSE_MARKER = re.compile(r"factory\s*:\s*(gate|evidence|review|validation)\b", re.IGNORECASE)
+LOOSE_MARKER = re.compile(r"factory\s*:\s*(gate|evidence|review|validation|design|screens)\b", re.IGNORECASE)
 # The groups of kinds whose tags end each other's spans. A tag of another group never ends a span: a kind added later
 # goes in a group of its own, so its tags can never cut short the span of an older kind's marker and hide a field that
 # contradicts it, or a hold (a shorter span reads fewer fields, and may lose the field that makes a tag a marker).
-SPAN_GROUPS = (("gate", "evidence", "review"), ("validation",))
+SPAN_GROUPS = (("gate", "evidence", "review"), ("validation",), ("design",), ("screens",))
 # A field: a whole-word key, `=`, and in group 2 its value. The value sits in a lookahead, so a field inside another
 # field's value (`x= p1=1`, `p1=\nhead=...`) is found as a field of its own too. Only the first 80 characters of a
 # value are read (every clean value is shorter), so reading stays linear; group 3 is set when the value goes on.

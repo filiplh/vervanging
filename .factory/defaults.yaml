@@ -49,52 +49,57 @@ roles: {}
 # Fixed in the core, so not keys:
 # - the validator and fix rounds run on the issue's tier (its `build` model); trivial fixes may be made by the lead;
 # - a helper that makes decisions runs on its parent's model;
-# - a reviewer's model always differs from the model whose work it reviews, and a first review of standard or deep
-#   work runs on another provider than the builder;
+# - a reviewer's model always differs from the model whose work it reviews (two versions of one model line, such as
+#   Opus 5.5 and Opus 5.6, are the same model), and a first review of standard or deep work runs on another provider
+#   than the builder;
 # - escalation goes one step up the ladder and never back down on that issue;
 # - usage limits lower concurrency, never the tier;
 # - escalation-only settings, never a default here or in a project: the efforts `xhigh`, `max`, `ultra` and
 #   `ultrathink` on any provider, and the model claude-fable-5-2 at any effort.
 models:
   tiers:
-    deep:     { build: claude/claude-opus-5-5/high,   review: codex/gpt-6.1-sol/high }
-    standard: { build: claude/claude-opus-5-5/medium, review: codex/gpt-6.1-sol/high }
-    light:    { build: claude/claude-sonnet-5-5/high, review: claude/claude-opus-5-5/medium }
+    deep:     { build: claude/claude-opus-5-6/high,   review: codex/gpt-6.1-sol/high }
+    standard: { build: claude/claude-opus-5-6/medium, review: codex/gpt-6.1-sol/high }
+    light:    { build: claude/claude-sonnet-5-6/high, review: claude/claude-opus-5-6/medium }
   reviews:                                    # reviews other than a tier's first review (model policy › Reviews)
     re_review:                                # the first entry whose model differs from the fixer's
-      - claude/claude-sonnet-5-5/high         # the fixer was Opus: the lead, a standard or deep builder
-      - claude/claude-opus-5-5/medium         # the fixer was Sonnet: a light builder
+      - claude/claude-sonnet-5-6/high         # the fixer was Opus: the lead, a standard or deep builder
+      - claude/claude-opus-5-6/medium         # the fixer was Sonnet: a light builder
       - codex/gpt-6.1-sol/high                # both made changes in the round
     docs_only:                                # a docs-only PR: the first entry whose model differs from the builder's
-      - claude/claude-opus-5-5/medium
-      - claude/claude-sonnet-5-5/high
+      - claude/claude-opus-5-6/medium
+      - claude/claude-sonnet-5-6/high
       - codex/gpt-6.1-sol/medium
+    design:                                   # the designer review (design pack): the first entry whose model differs from the builder's (a re-review: every fixer's)
+      - claude/claude-sonnet-5-6/high         # the builder was Opus: the lead, a standard or deep builder
+      - claude/claude-opus-5-6/medium         # the builder was Sonnet: a light builder
+      - codex/gpt-6.1-sol/high                # a round both changed
     cross_check: codex/gpt-6.1-sol/high       # when a Claude review asks for one, on the same head
     audit_validation:                         # an audit's validator: the first entry on another provider than the discoverer's
       - codex/gpt-6.1-sol/high
-      - claude/claude-opus-5-5/high           # for a candidate that a Codex specialist found
+      - claude/claude-opus-5-6/high           # for a candidate that a Codex specialist found
   agents:
-    lead: claude/claude-opus-5-5/high
-    grill: claude/claude-opus-5-5/high
-    plan: claude/claude-opus-5-5/high
-    tickets: claude/claude-opus-5-5/high
-    hunter: claude/claude-opus-5-5/medium
-    process_hunter: claude/claude-opus-5-5/high
-    domain_hunter: claude/claude-opus-5-5/high
-    architecture_review: claude/claude-opus-5-5/high
-    maintenance: claude/claude-sonnet-5-5/high  # weekly upkeep scan; it only files tickets, each fix runs on its tier
-    audit_lead: claude/claude-opus-5-5/high     # the Lead Auditor in an audit office
-    auditor: claude/claude-opus-5-5/medium      # an audit specialist on a standard scope
-    auditor_deep: claude/claude-opus-5-5/high   # a deep scope: architecture, security, data integrity, a cross-component workflow
-    auditor_light: claude/claude-sonnet-5-5/high  # a light scope: documentation consistency, sorting tool output
+    lead: claude/claude-opus-5-6/high
+    grill: claude/claude-opus-5-6/high
+    plan: claude/claude-opus-5-6/high
+    tickets: claude/claude-opus-5-6/high
+    hunter: claude/claude-opus-5-6/medium
+    process_hunter: claude/claude-opus-5-6/high
+    domain_hunter: claude/claude-opus-5-6/high
+    architecture_review: claude/claude-opus-5-6/high
+    maintenance: claude/claude-sonnet-5-6/high  # weekly upkeep scan; it only files tickets, each fix runs on its tier
+    audit_lead: claude/claude-opus-5-6/high     # the Lead Auditor in an audit office
+    auditor: claude/claude-opus-5-6/medium      # an audit specialist on a standard scope
+    auditor_deep: claude/claude-opus-5-6/high   # a deep scope: architecture, security, data integrity, a cross-component workflow
+    auditor_light: claude/claude-sonnet-5-6/high  # a light scope: documentation consistency, sorting tool output
   helpers:
     search: claude/claude-haiku-5-5           # search and lookups
-    read: claude/claude-sonnet-5-5/low        # reading and summarising; up to medium when needed
+    read: claude/claude-sonnet-5-6/low        # reading and summarising; up to medium when needed
   escalation:                                 # one step up at a time, from the issue's current build model; the step onto claude-fable-5-2 needs the owner's OK
-    - claude/claude-sonnet-5-5/high
-    - claude/claude-opus-5-5/medium
-    - claude/claude-opus-5-5/high
-    - claude/claude-opus-5-5/xhigh
+    - claude/claude-sonnet-5-6/high
+    - claude/claude-opus-5-6/medium
+    - claude/claude-opus-5-6/high
+    - claude/claude-opus-5-6/xhigh
     - claude/claude-fable-5-2/high
 
 # What GitHub Actions runs on a ready PR, and on main once a night; changes that touch only skip_paths start no run.
@@ -120,6 +125,10 @@ licences:
 human_gates: []
 deploy: {}
 packs: []
+# Paths of the screens a person sees (a glob list): with the ui or the design pack on, a pull request that changes one
+# is a screen PR for the merge gate, which then needs its rendered evidence or the owner's waiver. Empty: the gate
+# knows a screen PR only by what the reviews and reports on it say.
+screens: []
 
 # The key flows the lead records for the acceptance demo at the end of each milestone. Unset, the lead takes the flows
 # from the milestone's acceptance contracts.
@@ -158,7 +167,7 @@ machine:
     week_reset: {}                              # per provider, "<day> HH:MM" UTC; a provider left out: the last 7 days
     weights:                                    # one hour of a run counts model weight × effort weight; left out: 1
       effort: { minimal: 0.5, low: 0.6, medium: 1, high: 1.5, xhigh: 2, max: 3, ultra: 3, ultrathink: 3 }
-      model: { claude-haiku-5-5: 0.2, claude-sonnet-5-5: 0.6, claude-opus-5-5: 1, claude-fable-5-2: 2, gpt-6.1-sol: 1 }
+      model: { claude-haiku-5-5: 0.2, claude-sonnet-5-5: 0.6, claude-sonnet-5-6: 0.6, claude-opus-5-5: 1, claude-opus-5-6: 1, claude-fable-5-2: 2, gpt-6.1-sol: 1 }
   # Shift windows (docs/factory-yaml.md › Shifts): night, quiet and busy, each "HH:MM-HH:MM" in the machine's local
   # time. No default: left out, there are no shifts.
   shifts: {}

@@ -6,9 +6,10 @@ taught this, one child thread failed on every resume, even with a fresh context,
 
 Recover at once, without asking the user and without halting the board:
 
-1. **Resume once.** `continue` the child's thread: "Resume: your last turn stopped on a transient 403 from the model
-   API. Continue issue #<N> where you stopped; your worktree and branch are as you left them." Do not set
-   `freshContext`: it did not help. Comment the new task id on the issue.
+1. **Resume once,** at once, so the child keeps its open run (ended already: `start --slot` first; `factory-lead` ›
+   references/slots.md › The one rule). `continue` the child's thread: "Resume: your last turn stopped on a transient 403
+   from the model API. Continue issue #<N> where you stopped; your worktree and branch are as you left them." Do not set
+   `freshContext`: it did not help. Comment the new task and run ids on the issue.
 2. **If the resumed turn dies on the same error, save the work.** `t3_thread_read` on the child's thread (`limit: 1`)
    gives `worktreePath` and `branch`. Save every commit not on the remote and every uncommitted change, outside the
    worktree, in a place that survives a lead handoff:
@@ -26,8 +27,10 @@ Recover at once, without asking the user and without halting the board:
    ```
 
    Never paste a patch into an issue or PR comment. If both are empty, skip to step 3 without a patch.
-3. **Start a fresh child** with the same spec: a 403 is not a depth problem, so no escalation. It takes over the dead
-   child's slot. Its brief is the normal brief plus:
+3. **Start a fresh child** with the same spec: a 403 is not a depth problem, so no escalation. It is another
+   child: end the dead one's run, then `factory-usage start --slot`. When the pool is full by then, queue it,
+   and post the comment of step 4 now with the patch folder, so that a restarted lead does not build the work again. Its
+   brief is the normal brief plus:
 
    ```
    Continue issue #<N> on branch <branch>. Earlier work is saved in <out>.
@@ -37,7 +40,7 @@ Recover at once, without asking the user and without halting the board:
    Push with: git push origin HEAD:<branch>
    ```
 
-4. **Tell people.** Comment on the issue (cause, the new task and thread ids, the patch folder) and tell the user in
+4. **Tell people.** Comment on the issue (cause, the new task, thread and run ids, the patch folder) and tell the user in
    one line. Do not ask.
 5. **If the fresh child also dies on a 403**, it is not transient. Start nothing more on that provider, tell the user,
    and wait. Never move the work to another provider or model.

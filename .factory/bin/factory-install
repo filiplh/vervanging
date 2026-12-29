@@ -4,12 +4,13 @@
 #
 #   factory-install apply  --source DIR --target DIR --values DIR [--report FILE] [--proposals DIR] [--dry-run]
 #                          [--source-stamp FILE] [--update-from VERSION [--keep PATH]... [--discard PATH]...]
-#                          [--rerender] [--adopt PATH]...
+#                          [--rerender] [--adopt PATH]... [--pause-from FILE]
 #   factory-install labels --source DIR --repo OWNER/NAME --values DIR [--keep-existing [--use-factory NAME]...] [--dry-run]
 #   factory-install status-issue --repo OWNER/NAME [--adopt N] [--not-status N[,N...]] [--dry-run]
 #   factory-install pin    OWNER/REPO TAG
 #   factory-install check  --target DIR
 #   factory-install no-stack-verify --target DIR
+#   factory-install pause-check --target DIR [--pause-from FILE]
 #   factory-install fs-tool id PATH | fs-tool flush ROOT ROOT_ID GUARD_ID KIND QUEUE
 #   factory-install machine-install --source CLONE --tag vX.Y.Z --repo OWNER/NAME
 #   factory-install machine-update  --source CLONE --tag vX.Y.Z --repo OWNER/NAME
@@ -67,7 +68,11 @@
 #               commands.verify is still exactly this placeholder, read fail-closed with factory-doctor.py's YAML
 #               reader; once it names a real command, it fails (exit 1), so a CI workflow still rendered with the
 #               placeholder goes red instead of passing as the project's verify.
-# fs-tool       The descriptor-relative writer below (fs_tool), for factory-update's commit and rollback.
+# pause-check   The emergency stop for one write in the project whose checkout DIR is in, with the answer apply gets
+#               (below): exit 0 may write, 6 not. factory-update runs it right before its commit, and an agent before
+#               each write of its own in an init or an update.
+# fs-tool       The descriptor-relative writer below (fs_tool), for factory-update's commit and rollback. It checks no
+#               pause: factory-update does, before the commit starts.
 # machine-install, machine-update, machine-check
 #               The machine copy of the core, for a person in their own terminal (never an agent): ~/.factory/bin/
 #               (core/bin without its tests, and core/templates/agent-tokens/machine/factory-machine-status when the
@@ -93,16 +98,46 @@
 # is the plugin's install folder. --values is a folder with one file per answer, described in the factory-init skill's
 # references/values.md.
 #
+# The emergency stop (reference/board.md, How a pause check guards a step). Before each write to the project or to GitHub,
+# this runs `factory-pause status` (the file next to it), a second time when the first cannot tell, and refuses with
+# exit 6 when the factory is paused or it still cannot be told:
+#   apply         once, right before the first write in the target. Its writes are one step: a pause set after that
+#                 check never leaves the project half-written, and stops the next step. A target in no git checkout is
+#                 a copy (factory-update's staging copy), not the project, and is not checked.
+#   labels        before each label it creates or changes; no answer is kept from one label to the next.
+#   status-issue  once, before it creates or adopts the issue; the pin belongs to that step.
+# --dry-run writes nothing and checks nothing, and so does a run with nothing to write.
+#
+# The fresh-install exception: a project that never had the factory has no status issue to read a pause from. It is
+# asked for only when the pause cannot be read (an answer that says paused always wins), for every command by one
+# function, never_installed, which takes any sign of an install, and any question without an answer, as installed:
+#   - in the checkout that holds the target or, for labels and status-issue, the current folder: a .factory/core.lock
+#     anywhere in any commit it knows (HEAD, every branch, every remote branch it fetched), or one in the work tree
+#     that git ignores. A lock in the work tree that is in no commit is no sign by itself: that is a first install
+#     before its commit, and what tells it from an installed project is that no commit, here or on GitHub, has a lock;
+#   - on GitHub: an issue labelled factory:status, open or closed; the lock on the default branch, or on the head of any
+#     open pull request (an install that is not merged yet). A repository with no remote has nothing there to ask.
+#
+# Agent-token mode (reference/github-access.md). factory-pause asks the broker, which refuses a call from a script
+# inside the sandbox. So a sandboxed agent reads the pause itself, right before the command and from the target's own
+# checkout, as factory-pause's header says, and passes the file it got: --pause-from FILE (apply, pause-check). It is
+# judged by `factory-pause status --from`, at the moment of the write: this checkout's own export, at most 5 minutes
+# old. The broker writes no file twice: each read takes a new --out name. A person in their own terminal needs no file.
+# Two things have no way through the broker, so they stop and write nothing: labels and status-issue (a person runs
+# them in their own terminal, outside every checkout, where plain gh has their login), and a first install (a person
+# sets the mode to off for the project in ~/.factory/github.json first; it is switched on after the install).
+#
 # Every line of output starts with what happened: added, unchanged, kept, differs, merged, replaced, linked, created,
 # updated, proposed, skipped, removed (with "would " in front under --dry-run).
 #
 # Needs: a POSIX shell, cp, find, awk, sort, sha256sum or shasum; python3 (standard library only) to check the action
 # pins in rendered workflows, to merge .claude/settings.json and the rules file and to write diffs, and Python 3.11+
-# for .codex/config.toml; gh for labels, status-issue and pin; git, gh and python3 for the machine-* commands.
+# for .codex/config.toml; gh for labels, status-issue, pin and the pause check; git, gh and python3 for machine-*.
 # Exit codes: 0 done; 1 error, nothing half-written; 64 bad usage; 3 done, but some core files differ from the core
 # or need a person (listed as "differs"); 4 the project pins another core version (that is factory-update's job), or
 # the lock does not record the --update-from version; 5 the source changed since the dry run (--source-stamp) or
-# during the run: nothing was written in the target, the dry run is run again.
+# during the run: nothing was written in the target, the dry run is run again; 6 the factory is paused, or it cannot be
+# told whether it is: the write was not made.
 # shellcheck disable=SC2030,SC2031 # apply's dry pass runs apply_run in a subshell with DRY=1 on purpose
 set -eu
 unset CDPATH
@@ -112,7 +147,7 @@ newline='
 '
 
 die() { printf '%s\n' "$prog: $*" >&2; exit 1; }
-usage() { sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+usage() { sed -n '5,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
 hash_file() {
   if command -v sha256sum > /dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1
@@ -123,7 +158,7 @@ hash_file() {
 [ $# -gt 0 ] || usage
 cmd=$1; shift
 SOURCE='' TARGET='' VALUES='' REPORT='' REPO='' DRY=0 PROPOSALS='' PROPOSE_WRITE=1 KEEP_LABELS=0 USE_FACTORY='' ADOPT='' NOT_STATUS='' ADOPT_PATHS=''
-UPDATE_FROM='' DECISIONS='' SOURCE_STAMP='' SOURCE_VERSION='' SOURCE_DIGEST='' TAG='' PROJECTS='' RERENDER=0
+UPDATE_FROM='' DECISIONS='' PAUSE_FROM='' SOURCE_STAMP='' SOURCE_VERSION='' SOURCE_DIGEST='' TAG='' PROJECTS='' RERENDER=0
 case $cmd in
   pin)
     [ $# -eq 2 ] || usage ;;
@@ -144,7 +179,7 @@ case $cmd in
     else [ -n "$SOURCE" ] && [ -n "$TAG" ] && [ -n "$REPO" ] || usage; fi ;;
   fs-tool)
     case ${1:-} in id) [ $# -eq 2 ] || usage ;; flush) [ $# -eq 6 ] || usage ;; *) usage ;; esac ;;
-  apply | labels | status-issue | check | no-stack-verify)
+  apply | labels | status-issue | check | no-stack-verify | pause-check)
     while [ $# -gt 0 ]; do
       case $1 in
         --source) [ $# -ge 2 ] || usage; SOURCE=$2; shift ;;
@@ -154,6 +189,7 @@ case $cmd in
         --repo) [ $# -ge 2 ] || usage; REPO=$2; shift ;;
         --proposals) [ $# -ge 2 ] || usage; PROPOSALS=$2; shift ;;
         --source-stamp) [ $# -ge 2 ] || usage; SOURCE_STAMP=$2; shift ;;
+        --pause-from) [ $# -ge 2 ] && [ -n "$2" ] || usage; PAUSE_FROM=$2; shift ;;
         --keep-existing) KEEP_LABELS=1 ;;
         --use-factory)
           [ $# -ge 2 ] || usage
@@ -178,13 +214,15 @@ case $cmd in
       esac
       shift
     done ;;
-  -h | --help) sed -n '2,99p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,140p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) printf '%s\n' "$prog: unknown command $cmd" >&2; usage ;;
 esac
 [ "$cmd" = apply ] || { [ -z "$UPDATE_FROM$DECISIONS$SOURCE_STAMP" ] && [ "$RERENDER" = 0 ]; } || usage
+[ -z "$PAUSE_FROM" ] || [ "$cmd" = apply ] || [ "$cmd" = pause-check ] || usage
 [ -z "$USE_FACTORY" ] || { [ "$cmd" = labels ] && [ "$KEEP_LABELS" = 1 ]; } || usage
 
 abs_dir() { (cd -P "$1" 2> /dev/null && pwd -P) || die "not a folder: $1"; }
+here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || here=.
 
 valid_repo() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; }
 valid_slug() { printf '%s' "$1" | grep -Eq '^[a-z0-9][a-z0-9_-]*$'; }
@@ -196,6 +234,115 @@ val_lines() {
   _vl_vf=${2:-$VALUES}/$1
   [ -f "$_vl_vf" ] || return 0
   grep -v '^[[:space:]]*$' "$_vl_vf" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true
+}
+
+# --- the emergency stop (see the header) --------------------------------------------------------------------------------
+# pause_check NOT_DONE FOLDER [OWNER/NAME]: returns when this one write may be made, else says why and exits 6. Nothing is
+# kept for the next write. factory-pause runs in FOLDER, and reads the repository of that checkout when no OWNER/NAME is
+# given. When it cannot tell, the fresh-install exception is asked for, and then the pause once more.
+pause_check() {
+  for _pc_try in 1 2; do
+    _pc_rc=0
+    _pc_out=$(cd "$2" && sh "$here/factory-pause" status ${3:+-R "$3"} ${PAUSE_FROM:+--from "$PAUSE_FROM"} 2>&1 < /dev/null) \
+      || _pc_rc=$?
+    case $_pc_rc in
+      0) return 0 ;;
+      3) printf '%s\n' "$prog: the factory is paused (factory:paused on the status issue); $1" >&2; exit 6 ;;
+    esac
+    [ "$_pc_try" = 2 ] || ! never_installed "$2" "${3:-}" || return 0
+  done
+  printf '%s\n' "$_pc_out" >&2
+  printf '%s\n' "$prog: cannot tell whether the factory is paused, so it counts as paused; $1. It is no first install either: $NI_WHY" >&2
+  if [ "$NI_MODE" = off ]; then
+    case $NI_WHY in
+      *'that git ignores'*)
+        echo "A person removes the rule that ignores it, since the install could not be committed otherwise; then run this again." >&2; exit 6 ;;
+      *'did not answer'* | 'git cannot read'*) echo "Run this again once that can be read." >&2 ;;
+    esac
+    echo "When a project that has the factory lost its status issue, a person repairs that on GitHub: reopen the issue, or put the label factory:status on the one open issue that is to be it." >&2
+  elif [ -n "${3:-}" ]; then
+    echo "In agent-token mode a person runs this command, in their own terminal, outside every checkout of the project." >&2
+  else
+    echo "In agent-token mode a sandboxed agent first runs the broker's issue-list as above, in $2, with an --out name not used before, and passes the file it printed with --pause-from; a person runs the command in their own terminal. A first install is made with the mode off: a person sets it in ~/.factory/github.json, and switches the mode on after the install." >&2
+  fi
+  exit 6
+}
+
+# checkout_root FOLDER: the folder at or above it that holds .git, as factory-pause finds it; nothing when there is none.
+checkout_root() {
+  _cr=$(cd -P "$1" && pwd -P) || return 0
+  while [ ! -e "$_cr/.git" ] && [ ! -L "$_cr/.git" ]; do
+    [ -n "$_cr" ] || return 0
+    _cr=${_cr%/*}
+  done
+  printf '%s\n' "${_cr:-/}"
+}
+
+# never_installed FOLDER [OWNER/NAME]: the fresh-install exception, for every command (see the header). It succeeds only
+# when each question had an answer and none showed an install; else NI_WHY says which one stopped it. NI_MODE is the
+# agent-token mode: in any but off, plain gh has no login and the broker cannot answer these questions.
+never_installed() {
+  NI_WHY='' NI_MODE=off _ni_bin=$(command -v factory-github 2> /dev/null) || _ni_bin=''
+  [ -n "$_ni_bin" ] || [ ! -x "${HOME:-}/.factory/bin/factory-github" ] || _ni_bin=$HOME/.factory/bin/factory-github
+  [ -z "$_ni_bin" ] || NI_MODE=$(cd "$1" && "$_ni_bin" mode 2> /dev/null < /dev/null) || NI_MODE=unknown
+  [ "$NI_MODE" = off ] || { NI_WHY="agent-token mode is $NI_MODE here, so GitHub cannot be asked"; return 1; }
+
+  _ni_top=$(checkout_root "$1")
+  if [ -n "$_ni_top" ]; then
+    _ni=$(git -C "$_ni_top" log --all --full-history -1 --format=%H -- ':(top,glob)**/.factory/core.lock' 2> /dev/null) \
+      || { NI_WHY="git cannot read the history of $_ni_top"; return 1; }
+    [ -z "$_ni" ] || { NI_WHY="a commit in $_ni_top holds a .factory/core.lock ($_ni)"; return 1; }
+    for _ni_d in "$_ni_top" "$1"; do
+      [ -e "$_ni_d/.factory/core.lock" ] || [ -L "$_ni_d/.factory/core.lock" ] || continue
+      _ni_rc=0; (cd "$_ni_d" && git check-ignore -q .factory/core.lock) 2> /dev/null || _ni_rc=$?
+      [ "$_ni_rc" = 1 ] || { NI_WHY="$_ni_d has a .factory/core.lock that git ignores, so no commit would show it"; return 1; }
+    done
+    if [ -z "${2:-}" ]; then
+      _ni=$(git -C "$_ni_top" remote 2> /dev/null) || { NI_WHY="git cannot read the remotes of $_ni_top"; return 1; }
+      [ -n "$_ni" ] || return 0
+    fi
+  fi
+
+  if [ -n "${2:-}" ]; then set -- "$1" -f "owner=${2%%/*}" -f "name=${2#*/}"
+  else set -- "$1" -F 'owner={owner}' -F 'name={repo}'; fi
+  _ni_dir=$1; shift
+  NI_WHY="GitHub did not answer whether the factory was ever installed"
+  # One line per page of open pull requests: the issues labelled factory:status, whether the default branch could be
+  # read, whether it holds the lock, and each pull request's head commit that has a .factory folder at all.
+  # shellcheck disable=SC2016 # GraphQL variables, not shell
+  _ni=$(cd "$_ni_dir" && gh api graphql --paginate "$@" -f query='query($owner: String!, $name: String!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        issues(first: 1, states: [OPEN, CLOSED], labels: ["factory:status"]) { totalCount }
+        files: object(expression: "HEAD:") { oid }
+        lock: object(expression: "HEAD:.factory/core.lock") { oid }
+        pullRequests(first: 100, after: $endCursor, states: [OPEN]) {
+          nodes { commits(last: 1) { nodes { commit { oid tree { entries { name } } } } } }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }' --jq '.data.repository | "\(.issues.totalCount) \(.files.oid != null) \(.lock != null)" + ([.pullRequests.nodes[]
+      | .commits.nodes[0].commit | if any(.tree.entries[]; .name == ".factory") then " \(.oid)" else "" end] | add // "")' \
+    2> /dev/null < /dev/null) || return 1
+  [ -n "$_ni" ] || return 1
+  if printf '%s\n' "$_ni" | grep -qvE '^0 true false( [0-9a-f]{40,64})*$'; then
+    NI_WHY="GitHub shows an install, or gave no full answer (issues with factory:status, default branch read, lock on it: $(printf '%s\n' "$_ni" | head -n 1 | cut -d' ' -f1-3))"
+    return 1
+  fi
+  # A .factory folder can be another tool's: ask for the lock in it.
+  _ni=$(printf '%s\n' "$_ni" | tr ' ' '\n' | grep -E '^[0-9a-f]{40,64}$' | sort -u)
+  [ -n "$_ni" ] || { NI_WHY=''; return 0; }
+  _ni_n=$(printf '%s\n' "$_ni" | wc -l | tr -d ' ')
+  _ni_q=$(printf '%s\n' "$_ni" | awk '{ printf " c%d: object(expression: \"%s:.factory/core.lock\") { oid }", NR, $0 }')
+  _ni=$(cd "$_ni_dir" && gh api graphql "$@" -f query="query(\$owner: String!, \$name: String!) {
+      repository(owner: \$owner, name: \$name) {$_ni_q }
+    }" --jq '.data.repository | "\(length) \([.[] | select(. != null)] | length)"' 2> /dev/null < /dev/null) || return 1
+  [ "$_ni" = "$_ni_n 0" ] || { NI_WHY="an open pull request holds a .factory/core.lock, or GitHub gave no full answer"; return 1; }
+  NI_WHY=''
+}
+
+# target_pause NOT_DONE: the check before a write in the target, for apply; a copy in no checkout is not the project.
+target_pause() {
+  [ -z "$(checkout_root "$TARGET")" ] || pause_check "$1" "$TARGET"
 }
 
 # --- output -----------------------------------------------------------------------------------------------------------
@@ -1031,9 +1178,13 @@ queue_remove() {
   printf '%s\t-\t%s\t-\n' "${2:-remove}" "$1" >> "$WORK/target.queue"
 }
 
-# flush_writes: the queued writes, the proposals' and then the target's (a pass has only one of the two).
+# flush_writes: the queued writes, the proposals' and then the target's (a pass has only one of the two). The emergency
+# stop is checked once, before the first write in the target, never between two of them.
 flush_writes() {
-  [ "$DRY" = 1 ] || [ ! -s "$WORK/target.queue" ] || source_unchanged "the source changed during this run"
+  if [ "$DRY" = 0 ] && [ -s "$WORK/target.queue" ]; then
+    source_unchanged "the source changed during this run"
+    target_pause "nothing was written in the target"
+  fi
   if [ -s "$WORK/proposals.queue" ]; then
     fs_tool flush "$PROPOSALS" "$PROPOSALS_ID" "$TARGET_ID" proposal "$WORK/proposals.queue" || exit 1
   fi
@@ -2408,7 +2559,9 @@ apply() {
   if [ "$DRY" = 0 ] || [ -n "$PROPOSALS" ]; then
     _err=$(mktemp "${TMPDIR:-/tmp}/factory-install.XXXXXX")
     _rc=0
-    (DRY=1 REPORT='' PROPOSE_WRITE=0 && apply_run) > /dev/null 2> "$_err" || _rc=$?
+    (DRY=1 REPORT='' PROPOSE_WRITE=0 && apply_run || exit
+      completed=1; exit 0
+    ) > /dev/null 2> "$_err" || _rc=$?
     case $_rc in
       0 | 3) rm -f "$_err" ;;
       *) cat "$_err" >&2; rm -f "$_err"; printf '%s\n' "$prog: nothing was written" >&2; exit "$_rc" ;;
@@ -2420,7 +2573,9 @@ apply() {
   if [ "$DRY" = 0 ] && [ -n "$PROPOSALS" ]; then
     _err=$(mktemp "${TMPDIR:-/tmp}/factory-install.XXXXXX")
     _rc=0
-    (DRY=1 REPORT='' PROPOSE_WRITE=1 && apply_run) > /dev/null 2> "$_err" || _rc=$?
+    (DRY=1 REPORT='' PROPOSE_WRITE=1 && apply_run || exit
+      completed=1; exit 0
+    ) > /dev/null 2> "$_err" || _rc=$?
     case $_rc in
       0 | 3) rm -f "$_err" ;;
       *) cat "$_err" >&2; rm -f "$_err"; printf '%s\n' "$prog: nothing was written in the target" >&2; exit "$_rc" ;;
@@ -2550,7 +2705,9 @@ apply_run() {
   fi
 
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/factory-install.XXXXXX")
-  trap 'rm -rf "$WORK"' EXIT
+  # completed is set only where the script ends well: bash 3.2 (macOS sh) hands this trap a 0 when an unset variable stops
+  # the script, so a 0 without it becomes 1.
+  completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; rm -rf "$WORK"; exit "$rc"' EXIT
   # ci.services (SERVICES): checked and turned into the block now, before anything is written.
   services_block "$WORK/services.block" || exit 1
   MANIFEST=$WORK/manifest
@@ -2784,7 +2941,7 @@ labels() {
   _prev=$(val_lines PREVIEW_LABELS)
   for _p in $_prev; do printf '%s' "$_p" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9:_.-]*$' || die "bad preview label: $_p"; done
   W=$(mktemp -d "${TMPDIR:-/tmp}/factory-install.XXXXXX")
-  trap 'rm -rf "$W"' EXIT
+  completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; rm -rf "$W"; exit "$rc"' EXIT
 
   # name<TAB>color<TAB>description, expanded from the overlay, first of each name (case-insensitive) wins.
   awk -v roles="$_roles" -v areas="$(words "$_areas")" -v previews="$(words "$_prev")" '
@@ -2830,6 +2987,7 @@ labels() {
     _n=$((_n + 1))
     _cur=$(awk -F '\t' -v n="$_name" 'tolower($1) == tolower(n) { print $2 "\t" $3; exit }' "$W/have")
     if [ -z "$_cur" ]; then
+      [ "$DRY" = 1 ] || pause_check "the label $_name was not created, nor any after it" . "$REPO"
       [ "$DRY" = 1 ] || gh label create "$_name" --repo "$REPO" --color "$_color" --description "$_desc" > /dev/null \
         || die "could not create the label $_name"
       report created "label $_name"
@@ -2842,6 +3000,7 @@ labels() {
         label_desc_quote "$_cd"; _qo=$_lq_r; label_desc_quote "$_desc"; _qn=$_lq_r
         report kept "label $_name" "the project's colour or description; the project's is $_cc, $_qo; the factory's is $_color, $_qn"
       else
+        [ "$DRY" = 1 ] || pause_check "the label $_name was not changed, nor any after it" . "$REPO"
         [ "$DRY" = 1 ] || gh label edit "$_name" --repo "$REPO" --color "$_color" --description "$_desc" > /dev/null \
           || die "could not update the label $_name"
         label_desc_quote "$_cd"; _qo=$_lq_r; label_desc_quote "$_desc"; _qn=$_lq_r
@@ -2857,7 +3016,7 @@ status_issue() {
   [ -n "$REPO" ] || usage
   valid_repo "$REPO" || die "not owner/name: $REPO"
   W=$(mktemp -d "${TMPDIR:-/tmp}/factory-install.XXXXXX")
-  trap 'rm -rf "$W"' EXIT
+  completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; rm -rf "$W"; exit "$rc"' EXIT
   # Every state: a closed status issue still holds the board's records, so it is never replaced by a second one.
   gh issue list --repo "$REPO" --label factory:status --state all --limit 100 --json number,state \
     --jq '.[] | "\(.number) \(.state)"' > "$W/found" || die "could not look for the status issue in $REPO"
@@ -2885,6 +3044,7 @@ status_issue() {
   if [ -n "$ADOPT" ]; then
     awk -F '\t' -v n="$ADOPT" '$1 == n { f = 1 } END { exit !f }' "$W/open" || die "#$ADOPT is not an open issue of $REPO"
     if [ "$DRY" = 0 ]; then
+      pause_check "#$ADOPT was not labelled" . "$REPO"
       gh issue edit "$ADOPT" --repo "$REPO" --add-label factory:status > /dev/null || die "could not label #$ADOPT"
     fi
     report updated "status issue #$ADOPT" "labelled factory:status; its title and body are left as they are"
@@ -2908,6 +3068,7 @@ This issue is the factory's status board. **The latest status is the newest comm
 older ones are collapsed. Comment here to reach the lead.
 EOF
   if [ "$DRY" = 1 ]; then report created "status issue" "Factory status, labelled factory:status, pinned"; return 0; fi
+  pause_check "the status issue was not created" . "$REPO"
   _url=$(gh issue create --repo "$REPO" --title "Factory status" --label factory:status --body-file "$W/body") \
     || die "could not create the status issue"
   _num=$(printf '%s\n' "$_url" | sed -n 's#.*/issues/\([0-9][0-9]*\)$#\1#p' | tail -n 1)
@@ -2962,7 +3123,7 @@ check() {
   [ -f "$_lock" ] || die "no .factory/core.lock in $TARGET"
   _rc=0 _ok=0
   W=$(mktemp -d "${TMPDIR:-/tmp}/factory-install.XXXXXX")
-  trap 'rm -rf "$W"' EXIT
+  completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; rm -rf "$W"; exit "$rc"' EXIT
   # Every line of the lock is a comment, version:, upstream: or "<sha256>  <relative path>"; anything else is refused.
   if grep -Ev '^(#.*|version: [0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?|upstream: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[0-9a-f]{64}  [^/[:space:]][^[:space:]]*)$' "$_lock" > "$W/bad"; then
     sed 's/^/malformed lock line  /' "$W/bad"; _rc=3
@@ -3576,7 +3737,13 @@ case $cmd in
   pin) pin "$1" "$2" ;;
   check) check ;;
   no-stack-verify) no_stack_verify ;;
+  pause-check)
+    [ -n "$TARGET" ] || usage
+    TARGET=$(abs_dir "$TARGET")
+    [ -n "$(checkout_root "$TARGET")" ] || { printf '%s\n' "$prog: $TARGET is in no git checkout, so cannot tell whether the factory is paused" >&2; exit 6; }
+    pause_check "do not make the write" "$TARGET" ;;
   fs-tool)
     command -v python3 > /dev/null 2>&1 || die "python3 (standard library only) is needed"
     fs_tool "$@" ;;
 esac
+completed=1; exit 0

@@ -6,6 +6,7 @@
 #
 #   sh <this script> --set <new folder> --out <folder> --build '<command>' --name <prefix>
 #     [--appearance light|dark] [--language <code> --locale <locale>] [--url <app link>]
+#     [--text-size <category>]... [--env KEY=VALUE]...
 #     [--build-timeout <seconds>] [--boot-timeout <seconds>] [--step-timeout <seconds>] [--] '<device type> (<runtime>)'...
 #
 # What the script itself enforces:
@@ -20,13 +21,23 @@
 #           the path of the built .app, which must be inside the current folder. Where else the build writes (a
 #           derived-data or module cache) is up to that command; the script does not check it.
 # --name    a prefix for the device names, such as factory-pr12.
+# --text-size  a content size category as `simctl ui <udid> content_size` takes it (extra-small ... extra-extra-extra-
+#           large, accessibility-medium ... accessibility-extra-extra-extra-large; increment and decrement are
+#           refused). Given more than once, each device takes one screenshot per size, in that order: the size is set,
+#           then the app is launched again (simctl launch --terminate-running-process) and --url opened. Each line and
+#           file name names the size. Without --text-size the calls, files and lines are as before the option existed.
+# --env     KEY=VALUE for the launched app: simctl passes it on as KEY=VALUE when the environment of its launch call
+#           holds SIMCTL_CHILD_KEY=VALUE, and only that call gets it (never the build). KEY is a plain identifier
+#           (letters, digits, _; not a digit first), each KEY once. Lines name the keys; a command's output the script
+#           quotes in a message has every supplied value replaced by [value of KEY].
 # --build-timeout, --boot-timeout, --step-timeout: the build, each device's boot wait and every other simctl call
 #           (the cleanup's shutdown and delete included) are stopped after this many seconds (defaults 1800, 300 and
 #           300; whole seconds from 1 to 999999); the run then fails and cleans up. A stopped command gets TERM, and
 #           KILL 2 seconds later. A command still running when the script is interrupted is stopped the same way,
 #           and waited for, so the cleanup ends within 2 + 2 × devices × (--step-timeout + 2) seconds. Each bounded
 #           command runs under a small Python runner (python3 -I, in this file), which alone signals it.
-# Devices are the entries of the project's `Simulator devices for ui:` line, one argument each.
+# Devices are the entries of the project's `Simulator devices for ui:` line, one argument each. The runtime is an
+#           entry's last parenthesised group, the rest is the device type: split_entry says what is refused (exit 2).
 #
 # What it leaves to the caller: the machine's heavy lock (`.factory/bin/factory lock heavy -- sh <this script> ...`)
 # and where the scratch folder is. It installs nothing, and every simctl call names its own set, so it never touches
@@ -39,9 +50,66 @@ prog=simulator-session
 say() { printf '%s: %s\n' "$prog" "$*"; }
 usage() { say "$*" >&2; exit 2; }
 
+# split_entry <entry>: sets dtype and rt from one '<device type> (<runtime>)' entry, or returns 1 when it cannot be read.
+# The rule is the same as simulator_entry's in factory-doctor, and the factory-doctor tests run one list of entries
+# through both. The runtime is the last parenthesised group, which ends the entry; the rest is the device type, brackets
+# in its name included. Spaces and tabs around either are dropped. Refused: no group at the end, an empty device type
+# or runtime, a bracket inside the runtime, and a device type whose brackets do not pair up.
+TAB=$(printf '\t')
+trim() { # trim <text>: sets trimmed to it without the spaces and tabs around it
+  trimmed=$1
+  while :; do
+    case $trimmed in
+      ' '* | "$TAB"*) trimmed=${trimmed#?} ;;
+      *' ' | *"$TAB") trimmed=${trimmed%?} ;;
+      *) break ;;
+    esac
+  done
+}
+split_entry() {
+  trim "$1"; _e=$trimmed
+  case $_e in *'('*')') ;; *) return 1 ;; esac
+  trim "${_e%'('*}"; dtype=$trimmed
+  _r=${_e##*'('}; _r=${_r%')'}
+  case $_r in *')'*) return 1 ;; esac
+  trim "$_r"; rt=$trimmed
+  [ -n "$dtype" ] && [ -n "$rt" ] || return 1
+  # Take out one innermost pair at a time: a bracket left without its partner is unbalanced.
+  _r=$dtype
+  while :; do
+    case $_r in *'('* | *')'*) ;; *) return 0 ;; esac
+    case $_r in *')'*) ;; *) return 1 ;; esac
+    _p=${_r%%')'*}
+    case $_p in *'('*) ;; *) return 1 ;; esac
+    _r=${_p%'('*}${_r#*')'}
+  done
+}
+
 SET='' OUT='' BUILD='' NAME='' APPEARANCE='' LANGUAGE='' LOCALE='' URL='' BUILD_TIMEOUT=1800 BOOT_TIMEOUT=300 STEP_TIMEOUT=300
+SIZES='' ENV_KEYS=''
+# The content size categories simctl's `ui <device> content_size` lists (`xcrun simctl help ui`), smallest first.
+CATEGORIES='extra-small small medium large extra-large extra-extra-large extra-extra-extra-large accessibility-medium
+accessibility-large accessibility-extra-large accessibility-extra-extra-large accessibility-extra-extra-extra-large'
 while [ $# -gt 0 ]; do
   case $1 in
+    --text-size)
+      [ $# -ge 2 ] || usage "$1 needs a value"
+      ok=0; for c in $CATEGORIES; do [ "$2" != "$c" ] || ok=1; done
+      [ "$ok" = 1 ] || usage "--text-size is one of: $(echo $CATEGORIES); not: $2"
+      case " $SIZES " in *" $2 "*) usage "--text-size $2 is given twice" ;; esac
+      SIZES="${SIZES:+$SIZES }$2"
+      shift 2 ;;
+    --env)
+      [ $# -ge 2 ] || usage "$1 needs a value"
+      case $2 in *=*) ;; *) usage "--env takes KEY=VALUE" ;; esac
+      _k=${2%%=*}
+      # The key goes into a variable name below, so it is a plain identifier or nothing happens at all.
+      case $_k in '' | [0-9]* | *[!A-Za-z0-9_]*) usage "--env: the key must be letters, digits and _, not starting with a digit" ;; esac
+      case " $ENV_KEYS " in *" $_k "*) usage "--env $_k is given twice" ;; esac
+      ENV_KEYS="${ENV_KEYS:+$ENV_KEYS }$_k"
+      _v=${2#*=}
+      eval "_fenv_$_k=\$_v"
+      shift 2 ;;
     --set | --out | --build | --name | --appearance | --language | --locale | --url | --build-timeout | --boot-timeout | --step-timeout)
       [ $# -ge 2 ] || usage "$1 needs a value"
       case $1 in
@@ -67,7 +135,7 @@ done
 case $SET in /*) ;; *) usage "--set must be an absolute path" ;; esac
 case $SET in */) usage "--set must not end with /" ;; esac
 for d in "$@"; do
-  case $d in *' ('*')') ;; *) usage "a device is '<device type> (<runtime>)', not: $d" ;; esac
+  split_entry "$d" || usage "a device is '<device type> (<runtime>)', not: $d"
 done
 
 # Where --set and --out may be: --set in an existing folder, --out in the worktree or in that same folder.
@@ -128,7 +196,9 @@ finish() { # finish <exit code>: cleanup, then exit with the worse of the two
   [ "$_c_rc" = 0 ] || _f_rc=$_c_rc
   exit "$_f_rc"
 }
-trap 'finish $?' EXIT
+# completed is set only where the script ends well: bash 3.2 (macOS sh) hands this trap a 0 when an unset variable stops
+# the script, so a 0 without it becomes 1.
+completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; finish "$rc"; exit "$rc"' EXIT
 trap 'say "interrupted" >&2; finish 1' INT TERM HUP
 
 # One mkdir, without -p: it fails when anything (a folder, a file, a link) is already at --set, so the folder the
@@ -231,14 +301,38 @@ timed_out() { [ -e "$SET/.timed-out" ]; }
 # enough. The known informational lines are left out (all of the output is kept when nothing else is left), empty
 # lines too, and the rest is joined with " | ": at most 6 lines of at most 300 characters each, then the number of
 # lines left out, so the message stays readable.
+# Every --env value is replaced by "[value of KEY]" first, on the whole output (a value may hold a newline), longest
+# value first, as plain text (never a pattern); the values reach awk through its environment, in a subshell, so
+# nothing else ever sees them.
 step_err() {
-  awk '
-    { sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
-    $0 == "" { next }
-    { all[++na] = $0 }
-    /^Detected file type from extension: / || /^Wrote screenshot to: / { next }
-    { kept[++nk] = $0 }
+  (
+    for _k in $ENV_KEYS; do eval "export _fenv_$_k"; done
+    _FENV_KEYS=$ENV_KEYS; export _FENV_KEYS
+    awk '
+    function lit(s, v, r,   out, i) {
+      out = ""
+      while ((i = index(s, v)) > 0) { out = out substr(s, 1, i - 1) r; s = substr(s, i + length(v)) }
+      return out s
+    }
+    { raw = (NR > 1 ? raw "\n" : "") $0 }
     END {
+      nkeys = split(ENVIRON["_FENV_KEYS"], keys, " ")
+      for (j = 1; j <= nkeys; j++) used[j] = 0
+      for (pass = 1; pass <= nkeys; pass++) {
+        best = 0
+        for (j = 1; j <= nkeys; j++)
+          if (!used[j] && (best == 0 || length(ENVIRON["_fenv_" keys[j]]) > length(ENVIRON["_fenv_" keys[best]]))) best = j
+        used[best] = 1; v = ENVIRON["_fenv_" keys[best]]
+        if (v != "") raw = lit(raw, v, "[value of " keys[best] "]")
+      }
+      count = split(raw, lines, "\n")
+      for (li = 1; li <= count; li++) {
+        l = lines[li]; sub(/\r$/, "", l); sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l)
+        if (l == "") continue
+        all[++na] = l
+        if (l ~ /^Detected file type from extension: / || l ~ /^Wrote screenshot to: /) continue
+        kept[++nk] = l
+      }
       if (nk == 0) { for (i = 1; i <= na; i++) kept[i] = all[i]; nk = na }
       if (nk == 0) { print "no output"; exit }
       out = ""
@@ -248,7 +342,8 @@ step_err() {
       }
       if (nk > 6) out = out " | (" (nk - 6) " more lines)"
       print out
-    }' "$1" 2> /dev/null || echo "its output cannot be read"
+    }' "$1" 2> /dev/null
+  ) || echo "its output cannot be read"
 }
 # sim <what failed> <simctl arguments>...: one simctl call on the set, bounded by --step-timeout; a failure or a
 # timeout ends the run (exit 1) with <what failed> and the call's error (step_err).
@@ -291,6 +386,10 @@ displays() {
       for (i = 1; i <= got; i++) printf "%s\t%s\n", ids[i], names[i]
     }' "$1" 2> /dev/null
 }
+
+# The app's launch environment, for the launch call only: simctl hands SIMCTL_CHILD_<KEY> to the app as <KEY>.
+env_on() { for _k in $ENV_KEYS; do eval "SIMCTL_CHILD_$_k=\$_fenv_$_k; export SIMCTL_CHILD_$_k"; done; }
+env_off() { for _k in $ENV_KEYS; do unset "SIMCTL_CHILD_$_k"; done; }
 
 # --- build ------------------------------------------------------------------------------------------------------------
 say "build: $BUILD"
@@ -375,8 +474,7 @@ no("no installed %s supports %s" % (rt, dev))
 n=0
 for entry in "$@"; do
   n=$((n + 1))
-  dtype=${entry% (*}
-  rt=${entry##* (}; rt=${rt%)}
+  split_entry "$entry" || fail "a device is '<device type> (<runtime>)', not: $entry"
   picked=$(runtime_id "$rt" "$dtype") || fail "${picked:-cannot pick the simulator runtime $rt for $dtype}"
   tab=$(printf '\t')
   case $picked in *"$tab"*) ;; *) fail "cannot pick the simulator runtime $rt for $dtype" ;; esac
@@ -397,33 +495,44 @@ for entry in "$@"; do
     sim "could not set $APPEARANCE mode on $dtype" ui "$udid" appearance "$APPEARANCE"
   fi
   sim "could not install the app on $dtype" install "$udid" "$app_real"
-  if [ -n "$LANGUAGE" ]; then
-    sim "could not launch the app on $dtype" launch "$udid" "$BUNDLE" -AppleLanguages "($LANGUAGE)" ${LOCALE:+-AppleLocale "$LOCALE"}
-  else
-    sim "could not launch the app on $dtype" launch "$udid" "$BUNDLE"
-  fi
-  if [ -n "$URL" ]; then
-    sim "could not open $URL on $dtype" openurl "$udid" "$URL"
-  fi
-  sleep "${SIMULATOR_SESSION_SETTLE:-3}"
-  base="$OUT/$n-$(printf '%s' "$dtype" | tr -c 'A-Za-z0-9' '-')"
-  about="device $dtype | runtime $rt | mode ${APPEARANCE:-as the app opens} | language ${LANGUAGE:-the default of the app}"
-  # A device with one display: one screenshot, as simctl takes it by default. A device with several: simctl refuses
-  # and lists them, and then each display gets its own screenshot, file and line.
-  if bounded "$STEP_TIMEOUT" "$SET/.step.out" "$SET/.step.out" xcrun simctl --set "$SET" io "$udid" screenshot "$base.png"; then
-    [ -s "$base.png" ] || fail "the screenshot on $dtype is empty"
-    say "screenshot: $base.png | $about"
-    continue
-  fi
-  timed_out && fail "could not take a screenshot on $dtype: simctl io did not finish within $STEP_TIMEOUT s"
-  list=$(displays "$SET/.step.out") || fail "could not take a screenshot on $dtype: $(step_err "$SET/.step.out")"
-  printf '%s\n' "$list" > "$SET/.displays"
-  while IFS="$tab" read -r did dname; do
-    shot="$base-display-$did.png"
-    sim "could not take a screenshot of display $did ($dname) on $dtype" io "$udid" screenshot --display="$did" "$shot"
-    [ -s "$shot" ] || fail "the screenshot of display $did ($dname) on $dtype is empty"
-    say "screenshot: $shot | display $did: $dname | $about"
-  done < "$SET/.displays"
+  # One pass per text size (one pass without a size when none is given): set it, launch the app again, take the
+  # screenshots. The line names the size that was set.
+  for size in ${SIZES:-_}; do
+    [ "$size" != _ ] || size=''
+    if [ -n "$size" ]; then
+      sim "could not set text size $size on $dtype" ui "$udid" content_size "$size"
+    fi
+    # With --text-size the app is launched again for each size; without it, the launch is as it always was.
+    env_on
+    if [ -n "$LANGUAGE" ]; then
+      sim "could not launch the app on $dtype" launch ${SIZES:+--terminate-running-process} "$udid" "$BUNDLE" -AppleLanguages "($LANGUAGE)" ${LOCALE:+-AppleLocale "$LOCALE"}
+    else
+      sim "could not launch the app on $dtype" launch ${SIZES:+--terminate-running-process} "$udid" "$BUNDLE"
+    fi
+    env_off
+    if [ -n "$URL" ]; then
+      sim "could not open $URL on $dtype" openurl "$udid" "$URL"
+    fi
+    sleep "${SIMULATOR_SESSION_SETTLE:-3}"
+    base="$OUT/$n-$(printf '%s' "$dtype" | tr -c 'A-Za-z0-9' '-')${size:+-text-$size}"
+    about="device $dtype | runtime $rt | mode ${APPEARANCE:-as the app opens} | language ${LANGUAGE:-the default of the app}${size:+ | text size $size}${ENV_KEYS:+ | environment $ENV_KEYS}"
+    # A device with one display: one screenshot, as simctl takes it by default. A device with several: simctl refuses
+    # and lists them, and then each display gets its own screenshot, file and line.
+    if bounded "$STEP_TIMEOUT" "$SET/.step.out" "$SET/.step.out" xcrun simctl --set "$SET" io "$udid" screenshot "$base.png"; then
+      [ -s "$base.png" ] || fail "the screenshot on $dtype is empty"
+      say "screenshot: $base.png | $about"
+      continue
+    fi
+    timed_out && fail "could not take a screenshot on $dtype: simctl io did not finish within $STEP_TIMEOUT s"
+    list=$(displays "$SET/.step.out") || fail "could not take a screenshot on $dtype: $(step_err "$SET/.step.out")"
+    printf '%s\n' "$list" > "$SET/.displays"
+    while IFS="$tab" read -r did dname; do
+      shot="$base-display-$did.png"
+      sim "could not take a screenshot of display $did ($dname) on $dtype" io "$udid" screenshot --display="$did" "$shot"
+      [ -s "$shot" ] || fail "the screenshot of display $did ($dname) on $dtype is empty"
+      say "screenshot: $shot | display $did: $dname | $about"
+    done < "$SET/.displays"
+  done
 done
 say "done: $n device(s); every device and the set are deleted on exit"
-exit 0
+completed=1; exit 0
