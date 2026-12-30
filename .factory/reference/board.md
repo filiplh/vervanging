@@ -4,7 +4,7 @@ The board's rules, and the `gh` queries that check them by hand. `factory ready`
 `factory unblock` ([Unblock](#unblock)), `factory claim` ([Claim](#claim)) and `factory status` (the status update,
 from the [Rebuild](#rebuild) reads) implement them: use those, and the queries here only where the tool cannot run (a
 checkout without `factory.yaml`) or for a read it has no subcommand for. A refusal says why; it is not a reason to
-take the step by hand around it.
+take the step by hand around it (one exception: the claim of an [early start](#early-start)).
 
 `<repo>` is `project.repo` from `factory.yaml`. `<default>` is the default branch:
 `gh repo view <repo> --json defaultBranchRef --jq .defaultBranchRef.name`.
@@ -168,6 +168,72 @@ board is not paused ([Pause](#pause)). `factory claim <N>` checks these and move
 gh issue edit <N> -R <repo> --remove-label status:ready --add-label status:in-progress
 ```
 
+## Early start
+
+The lead may build a blocked issue on the branch of the pull request it waits for (the parent) before that one
+merges. It is the lead's decision, never automatic, and nothing merges in another order than without it.
+
+**When.** All of these hold:
+
+- the parent has a clean review on its current head (no open P0–P2 finding) and waits only for CI or the gate;
+- the parent is all the issue waits for: every other blocker is done ([Unblock](#unblock));
+- the issue's owned paths overlap no issue in progress or in review ([Owned paths](#owned-paths)), the parent's issue
+  included: with a path in common, it waits until the parent has merged;
+- the parent is not itself an early start, and the project has no other one. An early start ends when its pull
+  request leaves draft or the lead drops it (both below).
+
+**Start.** `factory unblock` leaves the issue blocked and `factory claim` refuses it, since its blocker is not merged.
+Both are right, and neither changes. The lead checks the rest of [Claim](#claim) by hand, the pause included, then
+records the start and moves the label:
+
+```sh
+gh issue comment <N> -R <repo> --body "🤖 Lead: early start on PR #<parent>, built on <full head SHA>."
+gh issue edit <N> -R <repo> --remove-label status:blocked --add-label status:in-progress
+```
+
+The brief is [briefs.md › Early start](briefs.md#early-start). The pull request is a draft against the default branch,
+and its body names the parent and the head it was built on. Until the parent has merged it stays a draft, with no
+review and no CI, and its issue stays `status:in-progress`.
+
+**The parent changes.** The lead watches the parent; the builder does not.
+
+| The parent | What happens |
+| --- | --- |
+| gets a clean merge of the default branch (git's own result; one that also raises the version is the next row) | The work goes on, and the recorded head stays. |
+| gets any other new commit | The lead tells the builder to stop. The builder commits, pushes, reports and stops. Once the parent meets **When** again, the lead merges its new head into the child's branch (never a rebase), lists any conflict solved by hand on the child's pull request, and writes the new head there and on the issue as the one it is built on. Then the builder goes on, or runs its checks again when the work was done. |
+| is sent back or closed | The builder stops in the same way. The lead lets the issue wait and then updates the branch as above, or drops the early start: close its pull request and move the issue to `status:blocked`, never `status:ready`. It is built again from the default branch once [Unblock](#unblock) frees it. |
+
+**The parent has merged.** Once the builder has reported, the lead checks in a clean worktree on the child's pushed
+head whether the default branch is exactly what the child was built on:
+
+```sh
+git fetch origin \
+  && tip=$(git rev-parse --verify "origin/<default>^{commit}") \
+  && tip_tree=$(git rev-parse --verify "${tip}^{tree}") \
+  && built_tree=$(git rev-parse --verify "<built-on SHA>^{tree}") \
+  && git merge-base --is-ancestor "<built-on SHA>" HEAD \
+  && [ -n "$tip_tree" ] && [ "$tip_tree" = "$built_tree" ] \
+  && echo "equal: $tip" || { echo "not equal, or could not tell" >&2; false; }
+```
+
+- **`equal: <tip SHA>`, exit 0:** the squash holds nothing the child lacks, and any conflict with it is false. Merge
+  that SHA and keep the child's content. Use the printed SHA, never the branch name: another worktree's fetch can move
+  the branch, and `-s ours` would silently drop what came in. The last command shows the version file alone, or
+  nothing.
+
+  ```sh
+  git merge -s ours --no-commit <tip SHA>
+  # a project with a version: raise it here, and git add its file
+  git commit --no-edit
+  git diff --stat HEAD^1 HEAD
+  ```
+- **Anything else:** when git printed an error, fix it and run the check again. Otherwise it is an ordinary merge of
+  the default branch ([merge-gate.md › 1](merge-gate.md#1-up-to-date-and-the-default-branch-green)), with each
+  conflict solved by hand and listed on the pull request for the reviewer.
+
+Then push, mark the pull request ready and move the issue to `status:in-review`. The review covers the whole diff
+against the default branch, and its brief says that this was an early start.
+
 ## Pause
 
 What `.factory/bin/factory-pause status` does, for a project without it. Run the query into a checked file:
@@ -183,21 +249,34 @@ Not paused only when the query succeeded and the file holds **exactly one line**
 failed query, an empty file (no status issue), two lines (several status issues; a person keeps one), or a line
 that is not a number, one space and exactly `true` or `false`. Only the user sets or clears the label.
 
+**What is still written while paused**, and nothing else: a stopping child's paused report, and the lead's status
+update. `factory status` posts it with the **Paused** line first; when the pause cannot be read, it posts nothing.
+
 ### How a pause check guards a step
 
 Every step that checks the emergency stop before acting (a reviewer's post, a builder's commit, push, PR and report,
-the lead's and solo session's starts, claims, label moves, gates and merges) runs it the same way:
+a hunter's steps, issues, comments and report, each write of a factory update or of an init on an installed project, the
+lead's and solo session's starts, claims, label moves, gates and merges) runs it the same way:
 
-1. **The check is a command of its own:** `.factory/bin/factory-pause status`, or the query above. Nothing else runs
-   in that command.
+1. **The check is a command of its own:** `.factory/bin/factory-pause status`, or the query above (in an init or an
+   update, `factory-install pause-check`). Nothing else runs in that command.
 2. **Read its exit status,** then act in a **later** command, and only when the check exited 0 (the query: succeeded,
    and its file reads `<number> false`).
 3. **Never** chain the action to the check (`check; gh pr comment …` runs the post whatever the check said), never put
    the check in a pipe or a substitution that hides its exit status (`factory-pause status | tail -1`), and never act
    when the check failed, timed out or could not tell: that counts as paused. Try once more as its own command; if
    that does not exit 0 either, take the paused path of your step. A paused answer (exit 3) is not tried again. Every
-   `factory` subcommand that checks it itself (a claim, a gate record, a status post, ...) and the hook make this
-   one extra try on their own.
+   `factory` subcommand that checks it itself (a claim, a gate record, a status post, ...), `factory-install`,
+   `factory-update` and the hook make this one extra try on their own.
+4. **A write of several files is one step.** The check comes before its first file, never between two of them, so a
+   pause never leaves a project half-updated; it stops the next step.
+
+**The fresh-install exception.** A project that never had the factory has no status issue to read a pause from. One
+function in `factory-install` decides that, for its own writes and for the agent's (`factory-install pause-check`), and
+asks anew before each write. An answer that says paused always wins. Any sign of an install counts as installed, and so
+does a question without an answer: a `.factory/core.lock` in any commit the checkout knows, on the default branch or on
+an open pull request, or an issue labelled `factory:status`, open or closed. Nobody, and no option, decides it from the
+step they are in. An installed project whose status issue is missing is "could not tell".
 
 ## Follow-ups
 

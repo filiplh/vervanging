@@ -24,9 +24,11 @@ evidence comments, back-off records. The record keeps only what the board cannot
 
 `factory handoff-due` turns the time case into a check, so it does not hang on remembering the prose. Run it in every
 wake scan and right after each summary of the conversation (the resume step); act on exit 3 at the next quiet point.
-It reads the status issue and its comments (two reads), posts nothing, and prints one line:
+It reads the status issue and its comments (two reads), posts nothing, and prints one line, plus the line about an
+edited status issue body when there is one ([below](#the-line-about-an-edited-body)):
 
-- exit 3, `handoff due: lead since <time> UTC (<source>), over 2 days; ...`;
+- exit 3, `handoff due: lead since <time> UTC (<source>), over 2 days; hand off at the next quiet point, starting with
+  factory handoff plan`;
 - exit 0, `handoff not due: ...; due after <time> UTC`;
 - exit 1, `cannot tell (<why>)` on stderr: a failed read, no status issue or several, or no time to count from. Find
   your start by hand (your handoff record, the first status comment) and apply the trigger yourself.
@@ -37,12 +39,37 @@ each one is the moment to count them.
 
 ## Handing off
 
+Build the handoff from `factory handoff plan` and these steps only. A project note or a memory that lists handoff steps
+never replaces them.
+
+**The record must be editable.** Each change of the handoff's state is an edit of the same comment. In agent-token mode
+`on` that edit is the broker's `issue-comment-edit`
+([github-access.md](../../../../.factory/reference/github-access.md)). Where you cannot make it (the machine's broker is
+older than the verb: `<bin>/factory-github help` does not list it), do not hand off: you stay the lead, keep your wakes,
+tell the user that the broker must be updated first, and launch nothing. Replacing an issue's body, the user's
+credentials or a `gh` call around the broker is never the way round it.
+
+**No handoff while you own the wake of an open back-off record, in agent-token mode `on`.** The handoff would have to
+edit that record, and the broker does not. Read the open back-off records before step 1. When one names you as the owner
+of its wake, or when they cannot all be read, you stay the lead, keep your wakes, write no handoff record, launch nothing,
+and tell the user which record is in the way.
+
+**An edit that was not confirmed** (the broker's exit 5, `uncertain`, or an edit call that failed after it was sent or was
+cut off) may have changed the record. Read the comment again before anyone decides who leads, and go on as the adapter
+says. After a second try that was not confirmed and did not change the record, make no third one: tell the user.
+
 1. **Compound first.** Run `factory-compound` (lead-handoff trigger) over the temporary rules in force and the calls you
    made: each one it makes permanent goes through its destination and gate, and is no longer temporary; the rest end
    with your session and are listed below as ending. A compound run still waiting on a gate or a draft stays on the
    board, and the record points to it.
-2. **Write the record** as one comment on the status issue, headed `Lead handoff <YYYY-MM-DD HH:MM> UTC`, with
-   the adapter's fields. What only you know goes in it:
+2. **Write the record.** `factory handoff plan --highest <k>` prints it: the heading `Lead handoff <YYYY-MM-DD HH:MM>
+   UTC`, the new lead's title and request id, the adapter's fields and `Compound`. The adapter says how to find `<k>`,
+   the highest number among the lead thread titles, and which `--runtime` to add. Save the output, fill in every field
+   (`none` where there is nothing; `Compound` with the outcome of step 1), and post it as one comment on the status
+   issue. Then run `factory handoff check <its link>`, before anything is launched. What each exit asks of you is in
+   [the two commands](#the-two-commands). Name review, gate, evidence and other factory records in words, never by
+   their tag: in agent-token mode `on` a record that holds a tag cannot be edited afterwards, so its state could never
+   change. What only you know goes in the record:
    - the merge queue with the next step per PR ("gate after the re-review", "update with the default branch, then
      gate", "waits for a reviewer slot");
    - the review queue (PRs waiting for a reviewer slot), in order;
@@ -57,18 +84,68 @@ each one is the moment to count them.
    - scripts the next lead needs, each in its own comment, linked from the record;
    - the outgoing lead in its `Lead Agent #<n> (…)` title when it has one (a lead the user started by hand keeps its
      own name), and the new lead's planned title, so the next lead can read the number from it.
-3. **Release your back-off wakes and night wake**, and delete each follow-up task that ends with your session
-   (runtime: `follow-up`). A task that continues stays, listed in the record: it can only be bound to a thread from that
-   thread, so the new lead rebinds it. Never leave one out of the record. Then runtime: `launch-lead` on
-   `models.agents.lead`, with the adapter's prompt. The new lead's title is `Lead Agent #<n> (<YYYY-MM-DD>)`: the
-   number and the local date are worked out once, before the first launch, and written with the launch's request id
-   into the record, so a retry reuses both. Before any retry, look for a thread with the planned title first and launch
-again only when there is none, so a retry never starts a second lead (the adapter says where `<n>` comes from and how
-to search).
-4. Right after the launch returns, add your end date to your own title, `Lead Agent #<n> (<start> → <end>)`, only
+3. **Hand over with runtime: `launch-lead`**, on `models.agents.lead`, with the adapter's prompt. Release no wake and
+   delete no follow-up task before it: the adapter does each at its moment, in this order:
+   - check the new lead's home; when none passes, nothing is released;
+   - release your back-off wakes and night wake, then launch the new lead, which only checks its home and answers;
+   - hand over when it passed. Only then delete each follow-up task that ends with your session. A task that continues
+     stays, listed in the record: it can only be bound to a thread from that thread, so the new lead rebinds it. Never
+     leave one out of the record.
+
+   **On any failure, or no answer by the deadline,** you stay the lead: the adapter marks the record as stopped, tells
+   the new thread never to take over, and gives you your back-off wakes and night wake back. Go on with normal work, and
+   hand off again later with a new record.
+
+   The new lead's title is `Lead Agent #<n> (<YYYY-MM-DD>)`: the number and the local date are worked out once, before
+   the first launch, and written with the launch's request id into the record, so a retry reuses both. Before any
+   retry, look for a thread with the planned title first and launch again only when there is none, so a retry never
+   starts a second lead (the adapter says where `<n>` comes from and how to search).
+4. Right after the handover, add your end date to your own title, `Lead Agent #<n> (<start> → <end>)`, only
    when your title is already in that form. Edit the record with the new lead's link, and tell the user in one line
-   with that link. A thread the user started by hand, and any title in an older form, is never renamed.
+   with that link. A thread the user started by hand, and any title in an older form, is never renamed. After your
+   last edit of the record, run `factory handoff check <its link>` again and repair what it names. It never undoes the
+   handover.
 5. **Become relay-only** (below).
+
+### The two commands
+
+`factory handoff plan` and `factory handoff check` only read: they post nothing, change no state and give nobody the
+lead. One lead coordinates at a time, by the adapter's states; two leads that both ran `plan` would both get a draft, so
+the command is no lock. What to do after each exit:
+
+| Command, exit | What it means | What you do |
+| --- | --- | --- |
+| `plan`, 0 | the draft is on stdout | step 2 |
+| `plan`, 64 | an argument is missing or wrong | correct it. `--highest none` only when the whole title list was read and no title has a number; a failed read is never `none` |
+| `plan`, 3 | the latest handoff is pending, or its record does not say how it ended | start no new one. Resume that attempt from its state, with its saved title and request id ([Relay](#relay), after a restart); when the record is unclear, first look for its thread with the adapter's search. Write only a state that the adapter's steps have really reached, never one that makes `plan` succeed. One case: the record's state already gives **you** the lead, and its outgoing lead never wrote the last step. That step is your own thread's link and the state that goes with it: write both, then run `plan` again. A thread that the record does not give the lead never does this |
+| `plan`, 1 | `cannot tell`: there is no draft | you stay the lead and launch nothing. After a failed read, run it again later. Only when the adapter's file is missing or broken, and the record and the title list have both been read, write the record by hand with the adapter's rules, and tell the user |
+| `check`, 0 | every part is there | go on |
+| `check`, 2 | one line per part to repair | edit the record and check again. After a second exit 2, go on and tell the user the lines |
+| `check`, 1 or 64 | it did not check | correct a wrong argument; otherwise go on and tell the user what it printed |
+
+**`check` is advice.** Going on after its exit 1 or 2 is the one exception to the rule that a tool's refusal is never
+passed by hand, and it covers this check only. It never stands in for a step of the adapter: the home check, each edit of
+the state that must succeed, the full search before a retry, the deadline and the emergency stop hold whatever it
+printed. A failed read of the threads or the record is still never "no match".
+
+**One value per field, the rest is your note.** Each value stands in one place and is read whole. What else you write in
+the field is never read, whatever states or titles it names:
+
+- **the state:** its name, first in the field, up to a comma, semicolon, colon, full stop, bracket, dash or line break
+  (`handed over (granted 20:19 UTC, the wake is deleted)` is handed over; `handed over at 20:19` is no state);
+- **the planned title:** all of the text between the first backticks in the new lead's field, where `plan` writes it;
+- **the outgoing lead's end date:** in its own title, `Lead Agent #<n> (<start> → <end>)`, anywhere in its field, plain
+  or marked. Of several titles there, its own is the one with the highest number, leaving out the new lead's planned
+  number; so name any other lead in that field without `Agent` (`Lead 14`), which is never read as a title;
+- **ids and links:** whole, anywhere in their field. The new lead's thread is an id that the outgoing lead's field does
+  not have, so write it in the new lead's field only.
+
+A repair line says what was expected and what was found.
+
+`check` reads the form, not the truth: that a field is filled in, not that the compound run took place; that the end
+date is in the record, not that the thread was renamed. A heading more than 30 minutes from the time the comment was
+posted is named, because the 2 days count from the heading. Keep the heading's time when you edit the record, except to
+repair it.
 
 ## Relay
 
@@ -80,24 +157,37 @@ An outgoing lead does only this, until the user closes the thread:
 - nothing else: no labels, comments, merges, gates or starts.
 
 After a restart or a compaction, an outgoing lead reads the latest handoff record first; when it is named there as the
-outgoing lead, it runs no session start. If the record has the new lead's planned title and request id but not yet its
-thread link, the handoff is pending: finish steps 3–4 with the saved title and request id (never a new number or id,
-and searching before the launch is retried), then become relay-only. Otherwise it stays relay-only.
+outgoing lead, it runs no session start before the handoff has ended. If the record has the new lead's planned title and request id but not yet its
+thread link, the handoff is pending: go on from the record's state as the adapter says, with the saved title and
+request id (never a new number or id, and searching before the launch is retried). Become relay-only only after the
+handover; after a stopped handoff you are still the lead and run the session start. When the record names the new lead's
+thread, it stays relay-only.
 
 ## Taking over
 
-The new lead's first step, before the session start's other steps: rebind each follow-up task of the record to its own
-thread, or delete it and create it again (runtime: `follow-up`), and delete one that has ended; a task still bound to
-the outgoing, relay-only thread is a task nobody acts on. It then runs the skill's session start. The record speeds
+**Check your record at every session start and every resume,** once you have the lead (the record's state says so, never
+this check): `factory handoff check <record link> --title "<your thread's title>"`. The link is in the message that
+launched you, and the adapter says where your title comes from. Lost the link? Leave it out: the check then reads the
+latest record. A title that differs is a finding, never a sign that no handoff launched you. Only a lead the user
+started by hand, by the user's own word, has no record and skips this.
+
+On any exit but 0, comment on the status issue `🤖 Lead: the check of my handoff record found: <its lines>`, unless your
+last such comment there says the same, and go on with your work. When you cannot post it, tell the user in your session
+and go on; never wait for it. The check takes the lead from nobody and gives it to nobody. Never rename another thread,
+whatever it says about the title.
+
+The new lead's first step after the handover, before the session start's other steps: rebind each follow-up task of
+the record to its own thread, or delete it and create it again (runtime: `follow-up`), and delete one that has ended; a
+task still bound to the outgoing, relay-only thread is a task nobody acts on. It then runs the skill's session start. The record speeds
 it up but the board stays the source: a "started" comment, a review marker or an evidence comment wins over a line in the record. A child whose report is late: read
 its thread once (runtime: `read-child`) with the ids from its "started" comment.
 
 ## Status issue
 
 The open, pinned issue labelled `factory:status`. The user reads it on a phone, so each update is short and current.
-**The body belongs to the lead**, and **the lead never rewrites it** (not until
-`factory status` takes the body over with tests, and today it posts comments only): the body is a short fixed note,
-and every status update is a **new comment**. Comments are
+**The body belongs to the lead**, and **no agent rewrites it**, neither the lead nor
+`factory status`, which posts comments only: the body is a short fixed note, and every status update is a
+**new comment**. Comments are
 append-only, so no update can overwrite or lose anything the user wrote, and the user can comment freely to reach the
 lead.
 
@@ -184,10 +274,29 @@ Upstream drafts are `factory-compound`'s general lessons for the factory repo; f
 here, as a single line for all of them (not one per lesson), until the user says which to file
 ([upstream.md](../../factory-compound/references/upstream.md) › Filing it).
 
-While the factory is paused, the first line under the heading is: **Paused**: `factory:paused` is on this issue;
-nothing starts or merges until it is removed. Group by milestone when the board is large. Other comments on the
+While the factory is paused, status updates go on, and the first line under the heading is: **Paused**:
+`factory:paused` is on this issue; nothing starts or merges until it is removed. `factory status` puts it there from a
+check right before it posts, and posts nothing when the pause cannot be read.
+
+Group by milestone when the board is large. Other comments on the
 status issue hold the handoff records and the back-off records. Post a status update after every merge, every new
 "waiting on you" item and at the end of a session.
+
+### The line about an edited body
+
+`factory status` and `factory handoff-due` print one line on stderr when the body was edited anyway: `status issue
+body edited at <time> UTC: no agent rewrites it (decisions 29, 30); post status as a comment`. It is advice: it changes no
+exit code and is never in the posted update. It names a time, not who did it:
+
+- **You edited it:** stop doing that, whatever habit or older note it came from, and post your status as a comment. Do
+  not write the old body back, since that is one more edit. Tell the user once, in one line, that they can put the fixed
+  body above back.
+- **The user edited it, or asked for the edit:** nothing to do. It is their issue.
+- **You do not know:** tell the user once, in one line, with the time.
+
+The line goes away by itself: it is not printed while the body is the fixed body above, whoever wrote it, nor for an
+edit from before your own start (the "Lead since" time). In agent-token mode `on` it never shows, because the broker
+gives no edit time; no line there proves nothing.
 
 ### Publishing status
 
@@ -262,7 +371,11 @@ rm -rf "<status dir>"; mkdir -p "<status dir>"     # fresh files only
 
    `v=1` stops the update. `v=2` (a `CHECK`) stops it too, unless the reason is known and deliberate (an issue tracked
    elsewhere on purpose, the status issue itself); then name the reason in your message to the user.
-3. **Post it:** `gh issue comment <status issue> -R <repo> --body-file "<status dir>/new.md"`. If posting fails, nothing was written; say
+3. **Check the pause, then post it.** Run the check as a command of its own
+   ([board.md › How a pause check guards a step](../../../../.factory/reference/board.md#how-a-pause-check-guards-a-step)):
+   paused, the **Paused** line goes in first and you post; still "could not tell" after the extra try, you post nothing.
+   Then `gh issue comment <status issue> -R <repo> --body-file "<status dir>/new.md"`. If posting fails,
+   nothing was written; say
    so.
 4. **Collapse the previous status comment** (optional, reversible): GitHub's `minimizeComment` mutation with the
    classifier `OUTDATED` on the lead's previous "Status" comment, so the phone shows the newest one first. Collapsing
@@ -283,5 +396,4 @@ Keep it as the status issue. **Never rewrite its body**, never replace the issue
 posting status comments on it (above), and make the first one begin with: "From now on the latest status is the newest
 comment headed Status; the body above is frozen as of <date>." Then ask the user once whether they want to replace the
 old body with the fixed note themselves. That is a person editing their own issue, with no agent writing at the same
-time; the lead never does it. From then on no status body is written by an agent until `factory status` takes the
-body over; today it posts comments only.
+time; the lead never does it. From then on no agent writes a status body; `factory status` posts comments only.

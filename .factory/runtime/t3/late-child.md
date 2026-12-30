@@ -5,8 +5,8 @@
 
 Look at the PR or issue first, once per wake, whatever woke you: a child may have posted its report there while the
 notice that reached you shows an older line (`task_status` still shows it as `summary`,
-`latestTerminalSummary: null`; [`result`](../t3.md#result)). A report found there is its result: act on it, and skip
-the rest of this page.
+`latestTerminalSummary: null`; [`result`](../t3.md#result)). A report found there is its result: act on it. Of this page only
+the check of a run it left alive still counts, before you end its ledger run.
 
 - **It waits for a run** ("Waiting for <command>, started <time>"): the [`send-report`](../t3.md#send-report-what-every-child-does-at-the-end)
   block forbids this, because on this T3 version the child's session is closed within seconds of its turn's end and
@@ -16,8 +16,8 @@ the rest of this page.
     several match, `lsof -a -d cwd -p <pid>` shows which runs in the child's worktree);
   - the child: a newer turn in its thread than the waiting line (`read-child`).
 
-  If the child has a newer turn, it is working: leave it alone. If the run is gone (dead or finished) and the child
-  has no newer turn, `continue` it at once: "Your turn ended while <command> was running, and T3 closed your session,
+  If the child has a newer turn, it is working: leave it alone, on its one open ledger run. If the run is gone (dead or finished) and the child
+  has no newer turn, `continue` it at once (its run: slots.md › The one rule): "Your turn ended while <command> was running, and T3 closed your session,
   which stopped the run. Run it again in the foreground, split over several calls if it is longer than one, then push
   and report. Never end your turn while a run of yours is still going." If the run is still alive (it survived the
   close, so it was most likely detached), count the child's slot as busy and check again on your next wake; its end

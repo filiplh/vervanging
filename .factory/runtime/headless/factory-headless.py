@@ -11,16 +11,18 @@ How the pieces fit:
   - The core's own tools do the factory's work, found next to the core (.factory/bin in a project, core/bin in the
     factory repo): factory-pause (the emergency stop), factory-usage (the reserve and the ledger), factory lock heavy,
     factory gate, factory-settings (a spec named by its key of `models`). factory-doctor.py lends its YAML reader, its
-    machine check, its hook check, its secret shapes and its redaction; factory-safe-paths.py opens ~/.factory.
+    machine check, its hook check, its secret shapes and its redaction; factory-safe-paths.py opens ~/.factory;
+    factory-usage.py says which pools a role takes a slot of (pools_of), here as for the machine's shared pools.
   - execute() is one run, start to report, for `run` and `start` alike: refusals first (spec, CLI, pause, reserve,
-    caps), then the worktree (git-locked while the run lives, so factory gc leaves it alone), the ledger start, the
+    caps), then the worktree (git-locked while the run lives, so factory gc leaves it alone), the ledger start (which
+    takes the run's slot of the machine's shared pool, or refuses), the
     CLI in its own process group with the time cap (stopped in a finally if anything breaks before the wait), the
     ledger end, the result, the gate for a reported PR, the worktree clean-up and the report.
   - Each run's merge denial is merge-guard.py next to this file: a PreToolUse hook added with --settings, and the gh
     first on the run's PATH. Each run's guard (start_guard) holds the slot with the runner and ends the run if the
     runner dies; a later start or cancel ends a run whose runner and guard both died (recover_stale, reconcile).
   - State lives under ~/.factory/headless/: runs/<run>/ (run.json, the brief, the CLI's output, report.md), slots/ (the
-    concurrency locks), worktrees/ and logs/ (the launchd jobs' output).
+    locks of this runtime's own concurrency limit), worktrees/ and logs/ (the launchd jobs' output).
 
 Output: everything printed passes factory-doctor's redact() with control characters replaced. The CLI's environment
 leaves out every variable whose name looks like a credential, so the CLIs, gh and git use their own stored logins.
@@ -46,7 +48,7 @@ sys.dont_write_bytecode = True
 PROG = "factory-headless"
 SETTINGS = "headless.yaml"
 LABEL = "local.factory-headless.%s"
-CORE_TOOLS = ("factory", "factory-pause", "factory-usage", "factory-settings", "factory-doctor.py",
+CORE_TOOLS = ("factory", "factory-pause", "factory-usage", "factory-usage.py", "factory-settings", "factory-doctor.py",
               "factory-safe-paths.py")
 
 DONE, REFUSED, ENDED, BAD = 0, 3, 2, 64
@@ -67,18 +69,20 @@ EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
 NEEDS = {"claude": ("--model", "--effort", "--output-format", "--verbose", "--include-hook-events", "--setting-sources",
                     "--permission-prompts", "--settings"),
          "codex": ("--model", "--cd", "--json", "--output-last-message", "--config")}
-# Codex runs without the factory's Claude Code hooks, so it runs only roles that never push or merge.
-CODEX_ROLES = ("reviewer", "validator", "hunter", "process_hunter", "domain_hunter")
-# The roles that take a slot of the reviewer pool, as the core's slot table has it (core/skills/factory-lead/references/
-# slots.md: first review, re-review, cross-check, validator, with the dash and underscore spellings); every other role
-# takes a builder slot. The dashboard's limits source keeps the same list (ROLE_CAP).
-REVIEW_ROLES = ("reviewer", "review", "re_review", "re-review", "cross_check", "cross-check", "validator")
+# Codex runs without the factory's Claude Code hooks, so it runs only roles that never push or merge: the read-only
+# review roles (first review, re-review, cross-check, designer review, both spellings), the validator and the hunters.
+# REVIEW_ROLES says nothing about slots: which pools a role takes is factory-usage's pools_of.
+REVIEW_ROLES = ("reviewer", "review", "re_review", "re-review", "cross_check", "cross-check", "design_review", "design-review", "validator")
+CODEX_ROLES = REVIEW_ROLES + ("hunter", "process_hunter", "domain_hunter")
 
 ROLE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 KEY_SPEC = re.compile(r"models(\.[a-z0-9_-]+)+")
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}")
+# A Claude model id whose line can be read: claude-<line>-<version> (claude-opus-5-6: line opus). The same reading as
+# factory-doctor's model_line (core model policy › Reviews).
+MODEL_LINE = re.compile(r"claude-([a-z]+)-([0-9]+(?:-[0-9]+)*)")
 HM = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 PR_LINE = re.compile(r"PR (https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/([0-9]+)), head ([0-9a-f]{7,40}), "
                      r"checks and reviews (.+)")
@@ -121,13 +125,14 @@ def load(name, filename):
 
 
 BIN = core_bin()
-doc = paths = None
+doc = paths = usage_mod = None
 if BIN:
     try:
         doc = load("factory_doctor", "factory-doctor.py")
         paths = load("factory_safe_paths", "factory-safe-paths.py")
+        usage_mod = load("factory_usage", "factory-usage.py")
     except Exception:  # noqa: BLE001 (one fixed refusal in main)
-        doc = paths = None
+        doc = paths = usage_mod = None
 
 
 # --- output ------------------------------------------------------------------------------------------------------------
@@ -587,7 +592,8 @@ def alive(pid):
 
 
 def take_slot(state, pool, cap):
-    """An open, exclusively locked slot file of the pool, or None when all `cap` are held. The descriptor is
+    """An open, exclusively locked slot file of this runtime's own limit for the pool, or None when all `cap` are held
+    (the machine's shared slot is the run's record in the usage ledger). The descriptor is
     close-on-exec, so the CLI never holds it: this runner does, and its guard (start_guard), which keeps it across the
     fork. The slot frees when both are gone."""
     for i in range(cap):
@@ -749,6 +755,12 @@ def tail(path, size=16384):
         return ""
 
 
+def model_line(model):
+    """The line of a Claude model id (claude-opus-5-6: opus), or None when it cannot be told from the id."""
+    mm = MODEL_LINE.fullmatch(model) if isinstance(model, str) else None
+    return mm.group(1) if mm else None
+
+
 def parse_claude(path):
     """What the stream-json output says: the result message, the turns, the session, hook events, tool calls."""
     info = {"subtype": None, "is_error": None, "result": "", "turns": None, "session": None, "hooks": 0, "tools": 0,
@@ -862,6 +874,7 @@ def post(project, path):
 def finish(run, req, status, why=""):
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, quiet_signal)
+    settle_usage(run)       # before the final status: recovery skips a run that has one
     run["status"], run["ended"] = status, fmt(utc_now())
     if why:
         run["why"] = why
@@ -899,7 +912,8 @@ def execute(req, state):
     save(run)
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, on_signal)
-    worktree = slot = ledger = guard = None
+    worktree = guard = hold = proc = None
+    slots = []
     project = req["project"]
     try:
         # A run whose runner and guard both died is ended first, whatever this start turns out to be.
@@ -937,6 +951,13 @@ def execute(req, state):
         # out.log is bare stream-json (undated events: observe-claude-logs drops those) in runs/<run>/, one folder
         # deeper than the reader looks. The refresh below is this runtime's way to a live figure.
         args = ["may-start", provider] + (["--urgent"] if req.get("urgent") else [])
+        if provider != "claude" and not req.get("urgent"):
+            # The one refresh start (factory-usage --help) is held for this run, not used up: the ledger start takes
+            # it, and every way out before that releases it. The id is saved first, so a later start can release it
+            # for a runner that died.
+            hold = run["refresh_hold"] = "h" + os.urandom(8).hex()
+            save(run)
+            args += ["--hold", hold]
         rc, out, err = core("factory-usage", *args, timeout=60)
         after = ""
         if rc == 1 and provider == "claude":
@@ -954,6 +975,7 @@ def execute(req, state):
         if rc != 0:
             return finish(run, req, "refused: factory-usage may-start %s answered %s%s (%s)" % (
                 provider, "no" if rc == 3 else "cannot tell", after, last_line(out + err)))
+        held = hold is not None and "hold " + hold in out.splitlines()
         try:
             exe = check_cli(provider, req)
         except Stop as e:
@@ -962,14 +984,15 @@ def execute(req, state):
         if not real_gh:
             return finish(run, req, "refused: gh is not on PATH; a run needs it for its report")
         limits = machine_limits()
-        pool = "reviewers" if req["role"] in REVIEW_ROLES else "builders"
-        cap = min(req["concurrency"], limits[pool])
-        if backed_off(state, provider):
-            cap = max(1, cap // 2)
-        slot = take_slot(state, pool, cap)
-        if slot is None:
-            return finish(run, req, "refused: cap: concurrency (%d headless %s run(s) at once on this machine, all "
-                                    "taken)" % (cap, pool[:-1]))
+        for pool in usage_mod.pools_of(req["role"]):
+            cap = min(req["concurrency"], limits[pool])
+            if backed_off(state, provider):
+                cap = max(1, cap // 2)
+            slot = take_slot(state, pool, cap)
+            if slot is None:
+                return finish(run, req, "refused: cap: concurrency (%d headless %s run(s) at once on this machine, all "
+                                        "taken)" % (cap, pool[:-1]))
+            slots.append(slot)
         if req.get("area"):
             busy = other_hunts(state)
             if req["area"] in busy:
@@ -991,14 +1014,6 @@ def execute(req, state):
                                         "headless Claude Code run never starts without them" % (branch, why))
         brief = compose_brief(req, run, branch, sha, state)
         settings, shims = merge_denial(run["dir"])
-        rc, out, err = core("factory-usage", "start", "--spec", spec, "--project", run["project_name"], "--role",
-                            req["role"], timeout=60)
-        if rc != 0 or not re.fullmatch(r"r[0-9a-f]{16}", out.strip()):
-            return finish(run, req, "refused: the usage ledger did not record the start (factory-usage start exit "
-                                    "%d)" % rc)
-        ledger = out.strip()
-        run["ledger"] = ledger
-
         # The run. The CLI does not hold the slot: the runner and its guard do, so the slot frees only when both
         # are gone, and a run whose runner dies is ended by the guard at once.
         last = os.path.join(run["dir"], "last-message.md")
@@ -1009,20 +1024,39 @@ def execute(req, state):
         out_path, err_path = os.path.join(run["dir"], "out.log"), os.path.join(run["dir"], "err.log")
         killed = ""
         with open(brief, "rb") as fin, open(out_path, "wb") as fout, open(err_path, "wb") as ferr:
-            # A signal from just before the spawn until the run's state is recorded is deferred, not raised: it could
-            # otherwise land after Popen started the CLI but before the handle exists. It is acted on just before the
+            # A signal from just before the ledger start until the run's state is recorded is deferred, not raised: it
+            # could otherwise land after the start was recorded but before its id is known, or after Popen started the
+            # CLI but before the handle exists. It is acted on just before the spawn and just before the
             # wait. And whatever else stops this code before the wait has settled (an error in save or start_guard),
             # the finally stops the CLI's process tree, so nothing runs on without a cap or a slot.
             deferred = []
             for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
                 signal.signal(s, lambda signum, frame: deferred.append(signum))
-            proc, settled = None, False
+            # The start takes the run's slot of the machine's shared pool in the same step, or refuses (exit 4).
+            rc, out, err = core("factory-usage", "start", "--slot", "--spec", spec, "--project", run["project_name"],
+                                "--role", req["role"], *(["--hold", hold] if held else []),
+                                *(["--urgent"] if req.get("urgent") else []), timeout=60)
+            if rc == 4:
+                # The holders may be other projects' runs, so they are printed here and kept out of the posted report.
+                for line in err.splitlines():
+                    note(line)
+                return finish(run, req, "refused: cap: the machine's shared pool has no free slot for role %s "
+                                        "(factory-usage slots, on the machine, says who holds them)" % req["role"])
+            if rc != 0 or not re.fullmatch(r"r[0-9a-f]{16}", out.strip()):
+                return finish(run, req, "refused: the usage ledger did not record the start (factory-usage start exit "
+                                        "%d: %s)" % (rc, last_line(out + err)))
+            run["ledger"] = out.strip()
+            run.pop("refresh_hold", None)
+            save(run)
+            if deferred:
+                raise Interrupted(deferred[0])
+            settled = False
             try:
                 proc = subprocess.Popen(argv, cwd=worktree, env=child_env(limits, shims, real_gh), stdin=fin,
                                         stdout=fout, stderr=ferr, start_new_session=True)
                 run.update(status="running", started=fmt(utc_now()), pid=proc.pid)
                 save(run)
-                guard = start_guard(run, slot)
+                guard = start_guard(run, slots)
                 run["guard_pid"] = guard[0]
                 save(run)
                 try:
@@ -1049,10 +1083,7 @@ def execute(req, state):
                     if proc is not None:
                         stop_tree(proc, req["grace_seconds"])
         run["exit"] = rc
-        end_ledger(ledger)
-        ledger = None
-        run["ledger_ended"] = True
-        save(run)
+        settle_usage(run)
         return conclude(run, req, state, provider, model, killed, rc, out_path, err_path, last)
     except Interrupted as e:
         if run.get("started"):
@@ -1069,23 +1100,20 @@ def execute(req, state):
     finally:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(s, quiet_signal)
-        if ledger:
-            end_ledger(ledger)
-            run["ledger_ended"] = True
-            save(run)
+        settle_usage(run)
         if worktree and not run.get("worktree_state"):
             run["worktree_state"] = clean_worktree(project, worktree)
             save(run)
         if guard:
             stop_guard(guard)
-        if slot is not None:
+        for slot in slots:
             os.close(slot)
 
 
 # --- the guard and stale runs ------------------------------------------------------------------------------------------
 
-def start_guard(run, slot):
-    """Fork the run's guard: a process in a session of its own that holds the slot too and waits on a pipe from the
+def start_guard(run, slots):
+    """Fork the run's guard: a process in a session of its own that holds the run's slots too and waits on a pipe from the
     runner. The runner writes "ok" and closes the pipe when it is done; an end of the pipe without it means the runner
     died (SIGKILL, a crash), and the guard then ends the run at once: its processes, its ledger run, its report.
     Returns (guard pid, write end of the pipe)."""
@@ -1099,7 +1127,7 @@ def start_guard(run, slot):
                 signal.signal(s, signal.SIG_IGN)
             os.setsid()
             os.close(wfd)
-            keep = sorted({rfd, slot})
+            keep = sorted({rfd, *slots})
             low = 3
             for fd in keep:
                 os.closerange(low, fd)
@@ -1176,8 +1204,11 @@ def reconcile(run_dir, reason, force=False):
                 time.sleep(0.1)
             kill_groups([g for g in groups if group_alive(g)], signal.SIGKILL)
         if run.get("ledger") and not run.get("ledger_ended"):
+            # Whether the CLI started is not known for a runner that died right after the ledger start, so the run
+            # counts as started: its refresh start is never given out twice.
             end_ledger(run["ledger"])
             run["ledger_ended"] = True
+        settle_usage(run)
         if run.get("worktree") and os.path.isdir(run["worktree"]) and not run.get("worktree_state"):
             run["worktree_state"] = clean_worktree(run["project"], run["worktree"])
         if run.get("provider") == "claude" and run.get("started"):
@@ -1201,8 +1232,30 @@ def recover_stale(state, current=None):
             reconcile(r["dir"], "its runner and guard died; ended by a later start")
 
 
-def end_ledger(ledger):
-    rc, _, _ = core("factory-usage", "end", ledger, timeout=60)
+def settle_usage(run):
+    """Close what the run still has open in the usage ledger, once: end its ledger run (as never started when its CLI
+    did not start) and give back the refresh start it holds."""
+    if run.get("ledger") and not run.get("ledger_ended"):
+        end_ledger(run["ledger"], started=bool(run.get("started")))
+        run["ledger_ended"] = True
+        save(run)
+    if run.get("refresh_hold"):
+        release_hold(run)
+        del run["refresh_hold"]
+        save(run)
+
+
+def release_hold(run):
+    """Give back the refresh start the run holds; nothing when it holds none (its ledger start took it, or may-start
+    answered without one)."""
+    rc, _, _ = core("factory-usage", "release", run["provider"], run["refresh_hold"], timeout=60)
+    if rc != 0:
+        note("the refresh start of %s was not released (factory-usage release exit %d); it is free again after a "
+             "while on its own" % (run["provider"], rc))
+
+
+def end_ledger(ledger, started=True):
+    rc, _, _ = core("factory-usage", "end", ledger, *([] if started else ["--not-started"]), timeout=60)
     if rc != 0:
         note("the usage ledger did not record the end of %s (factory-usage end exit %d); add it by hand: "
              "factory-usage end %s" % (ledger, rc, ledger))
@@ -1220,6 +1273,14 @@ def conclude(run, req, state, provider, model, killed, rc, out_path, err_path, l
         if info["models"] and not any(m == model or m.startswith(model + "[") for m in info["models"]):
             run["warnings"].append("the CLI reports model(s) %s, not %s: a silent model switch; tell the owner"
                                    % (", ".join(info["models"]), model))
+        elif info["models"] and model_line(model):
+            # The model asked for ran, but another version of its line ran too: part of the run moved to it (a refused
+            # request that the CLI answered on an earlier version). A helper on another line is not a switch.
+            other = [m for m in info["models"]
+                     if m.split("[", 1)[0] != model and model_line(m.split("[", 1)[0]) == model_line(model)]
+            if other:
+                run["warnings"].append("the CLI reports model(s) %s beside %s: another version of the same model line,"
+                                       " a partial model switch; tell the owner" % (", ".join(other), model))
         if killed:
             status = killed
         elif info["subtype"] == "error_max_turns":
@@ -1562,7 +1623,7 @@ def usage_text():
 
 
 def main(argv):
-    if doc is None or paths is None:
+    if doc is None or paths is None or usage_mod is None:
         sys.stderr.write("%s: the core's tools are not next to the runtime (.factory/bin or core/bin); restore the "
                          "core files with factory update\n" % PROG)
         return 1

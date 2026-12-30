@@ -18,3 +18,5 @@ limit hits per merged issue, not money.
   the window and the move (a `work_kinds` entry to another tier, or a table entry). The change is a PR to
   `factory.yaml` or the core that the user approves; you never change a table yourself, and a proposal never moves
   an issue that is already running.
+- **CI time** has its own command: `factory test-time` prints where the CI minutes go per job, step, suite and pull
+  request, what grew since the period before and how often each failed. It only prints; `--help` says what is counted.

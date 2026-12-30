@@ -14,6 +14,7 @@ for building, reviewing or gating. It runs the shared ones in order:
 | Build, fix rounds | you or a builder child, with the `factory-implement` skill | `.claude/skills/factory-implement/` |
 | Review | a reviewer child on another model, with the `factory-reviewer` agent | `.claude/agents/factory-reviewer.md` |
 | What a pack in `factory.yaml` › `packs` adds to both | the pack's `build.md` (factory-implement) and `review.md` (the reviewer, from the base branch) | `.factory/packs/<pack>/` |
+| Designer review, on a screen PR when `packs` lists `design` | a second reviewer child, beside the code review ([the designer review](#the-designer-review)) | `.factory/packs/design/review.md` › The designer review |
 | Briefs for children | the lead's briefs, used as they are | [`.factory/reference/briefs.md`](../../../.factory/reference/briefs.md) (`core/reference/briefs.md` in the factory repo) |
 | Merge gate | `factory gate <PR>` and `factory verify <PR> --why "<reason>"`, or by hand where merge-gate.md says | [`.factory/reference/merge-gate.md`](../../../.factory/reference/merge-gate.md) (`core/reference/merge-gate.md` in the factory repo) |
 | Labels, unblock, follow-ups, escalation record | `factory ready`, `claim`, `unblock`, `status`; by hand for the rest, or where the tool cannot run | [`.factory/reference/board.md`](../../../.factory/reference/board.md) (`core/reference/board.md` in the factory repo) |
@@ -22,7 +23,7 @@ for building, reviewing or gating. It runs the shared ones in order:
 | What an incident, a rework or an escalation teaches | the `factory-compound` skill, run in this session at the triggers in [close out](#close-out) and [human gates](#7-human-gates) | `.claude/skills/factory-compound/` |
 | Start, wait, watch, recover, back off | the runtime adapter, named as "runtime: `start`" | [`.factory/runtime/t3.md`](../../../.factory/runtime/t3.md) (`runtime/t3.md` in the factory repo) |
 | Commands, checks, CI, licences, project gates, deploy targets | the project | `factory.yaml` (a missing key takes its core default) |
-| Builder and reviewer caps, test workers | the machine | `~/.factory/machine.yaml`; solo mode takes at most **one builder slot and one reviewer slot** |
+| Builder and reviewer caps, test workers | the machine | `~/.factory/machine.yaml`; solo mode takes at most **one builder slot and one reviewer slot**, and a second reviewer slot for a [designer review](#the-designer-review) |
 | The weekly allowance reserve and the usage ledger | the machine | `~/.factory/machine.yaml` › `usage`, through `sh .factory/bin/factory-usage` ([the usage reserve](#the-usage-reserve)) |
 | The broker verb for each `gh` and `git` step when the project's agent-token mode is on | one mapping | [`.factory/reference/github-access.md`](../../../.factory/reference/github-access.md) (`core/reference/github-access.md` in the factory repo) |
 
@@ -95,10 +96,10 @@ check those yourself. Without `factory.yaml`, list them by hand with [board.md](
    | --- | --- |
    | `status:ready`, no branch, no PR | [2. Claim](#2-claim-and-choose-the-builder) |
    | a branch with commits, no PR, no running child | 2, then 3 with "finish issue #N on branch `<b>`" |
-   | a PR without a review marker for its head, or a fix pushed since the latest review | [4. Review](#4-review) |
+   | a PR without a review marker for its head, or a fix pushed since the latest review; on a screen PR with the design pack, the same for its designer review | [4. Review](#4-review) |
    | a review marker with open P0–P2 ("fix the review findings on PR #P") | [5. Act on the verdict](#5-act-on-the-verdict) |
    | a `merge` verdict on the current head | [6. Merge gate](#6-merge-gate) |
-   | a "started" comment for a child that has not reported | runtime: `read-child` once with its ids; never in a loop |
+   | a "started" comment for a child that has not reported, or an open run of this project in `factory-usage slots` | runtime: `read-child` once with its ids, or by the run id; never in a loop |
 
    When the issue already has a PR, also [collect every review source](#all-review-sources) on it now.
 
@@ -134,8 +135,11 @@ check those yourself. Without `factory.yaml`, list them by hand with [board.md](
 
 Every round of building holds the one builder slot while it runs: the first build, each fix or rework round (yours, a `continue` on the child, or an escalated `start`), also when you enter at a fix round. Take it
 before the round starts and give it back when the round reports, is parked or is cancelled. When the machine's pool
-is full, wait and tell the person why. The slot rules are the lead's (`factory-lead` › Picking work › Slots): heavy
-slots are shared through the `factory` tool; builder and reviewer slots you count yourself.
+is full, wait and tell the person why. The pools are shared by every project on the machine. The slot rules are the
+lead's (`factory-lead` › references/slots.md): `factory-usage start --slot` takes a builder or reviewer slot, `end` gives
+it back, and `slots` shows who holds them. At session start, match this project's open runs to their children as that
+page says (› After a restart), before you put anything back to ready; end one only with proof that its child ended. The
+run of a build an earlier session did itself has no child: ask the person whether that session is over.
 
 ### The usage reserve
 
@@ -143,19 +147,21 @@ The weekly allowances are shared by every project on the machine and by the pers
 lead's (`factory-lead` › Picking work › Usage reserve), with you in the lead's place:
 
 - **Before every start,** right after the emergency stop check and the same way: each build or fix round (yours or a
-  child's) and each review, run `sh .factory/bin/factory-usage may-start <provider of the spec>`, with `--urgent` for
-  urgent work (a review, a fix round of a PR in review, a `priority:P0` fix, work for a gate the person waits on).
+  child's) and each review, run `sh .factory/bin/factory-usage start --slot --spec <spec> --project <project name>
+  --role <role>`, with `--urgent` for urgent work (a review, a fix round of a PR in review, a `priority:P0` fix, work
+  for a gate the person waits on). It checks the reserve, takes the slot and records the run in one step.
   When the runtime adapter names a Claude log folder (its `refresh-usage` section), add `--claude-logs <folder>` to
-  every `may-start` and `estimate` here: they then read the newest weekly Claude figure from the streams the runtime
+  every `start --slot` and `estimate` here: they then read the newest weekly Claude figure from the streams the runtime
   keeps, before they judge, at no cost, and the paid refresh stays the fallback. A runtime with no such folder: no option.
-  Exit 0: go on. Exit 3 or 1 without `--urgent` (the reserve reached, or it cannot tell): show the person the
-  printed line and ask whether to start anyway; the person in the session decides for their own allowance, and their
-  "go" makes that start urgent. With `--urgent`, nothing starts on exit 3 or 1 whatever the person says: exit 3 is a
+  Exit 0: start. Exit 4: the pool is full; say who holds it, and wait. Exit 3 or 1 without `--urgent` (the reserve
+  reached, or it cannot tell): show the person the printed line and ask whether to start anyway; the person in the
+  session decides for their own allowance, and their "go" makes that start urgent. With `--urgent`, nothing starts on exit 3 or 1 whatever the person says: exit 3 is a
   usage limit until a reset (the runtime's `back-off`: wait for the reset), and exit 1 is a ledger or path problem
   that may hide one. Show the person the printed lines and what is wrong, and start only once a check exits 0.
-- **The ledger:** after each start, `sh .factory/bin/factory-usage start --spec <spec> --project <project name>
-  --role <role>`, with the run id in the "started" comment (`run <id>`); a build you run yourself is recorded with the
-  session's spec. When the round or review reports, is parked or is cancelled: `factory-usage end <id>`.
+- **The ledger:** give the run id that command prints to the child (the adapter's `start`) and put it in the "started"
+  comment (`run <id>`); a build you run yourself is
+  recorded with the session's spec. When the round or review reports, is parked or is cancelled: `factory-usage end
+  <id>`; when the runtime refused the start: `end <id> --not-started`.
 - **Status:** when you tell the person where things stand, add the lines of `sh .factory/bin/factory-usage estimate`.
 
 ## 3. Build
@@ -205,6 +211,27 @@ the reviewer reads the change fresh.
 4. On the completion: runtime: `result`, check the model it ran on, give the slot back, and read the marker line of
    its PR comment (`<!-- factory:review head=… verdict=… p0= p1= p2= p3= human= release_hold= -->`).
 
+### The designer review
+
+Only when the default branch's `factory.yaml` › `packs` lists `design`. The rules are the lead's
+(`factory-lead` › references/designer-review.md), with you in the lead's place:
+
+- **Which PRs:** decide from the issue and the diff whether the PR changes a screen a person sees
+  (`.factory/packs/design/build.md` › When it applies). A code review whose "Needs human" has a `design: screen PR`
+  line, on a PR with no designer review, makes it one: start the designer review then.
+- **Start it with the code review,** in step 2 above, never after it: a second reviewer slot, the
+  emergency stop check and `start --slot` as for every start, runtime: `start` with role `design_review` (also its role in the usage ledger), a worktree, and [briefs.md](../../../.factory/reference/briefs.md) › Designer review. Its spec is the one
+  the [model policy](../../../.factory/reference/model-policy.md#reviews) › Reviews gives the designer review: a model
+  different from the builder's (yours when you built), and on a re-review from every fixer's in the round (yours when
+  you fixed it). When the machine's reviewer pool has only one free slot, start it the moment the code review gives
+  its slot back, and tell the person; the gate waits for it either way.
+- **Its record** is its own kind (`<!-- factory:design … -->`, the code review's keys); read it back with
+  `.factory/bin/factory markers --posted --design <PR> <comment>`, and act on it as on the code review's in
+  [5. Act on the verdict](#5-act-on-the-verdict). Neither record stands in for the other.
+- **Every runtime the solo session uses starts it the same way:** each review is a runtime `start`. Should one ever
+  start only one reviewer child, the code reviewer's design check stays: tell the code reviewer in its brief to apply
+  the designer review's checks to the screens itself, and say so on the PR.
+
 ### All review sources
 
 The gate reads only the latest factory review marker, but a person or a review bot may also have commented. Collect
@@ -233,20 +260,24 @@ round, and the triage that allows a follow-up starts only after one). Don't offe
 | --- | --- |
 | `human` above 0 | [human gates](#7-human-gates): nothing merges until the person's approval is linked |
 | `release_hold` above 0 | record the hold ([human gates](#7-human-gates)); the merge may go ahead |
+| `ui unchecked:` lines under "Needs human" (ui pack on) | cover each with captures taken after that review, as the lead does (`factory-lead` › Reviews, its row for these lines): a narrow re-review that posts a screens record. One nobody can cover passes only with the person's waiver in words, asked once and recorded as [human-gates.md › The owner's waiver of rendered evidence](../../../.factory/reference/human-gates.md#the-owners-waiver-of-rendered-evidence) says |
 | verdict `merge`, no open P0–P2, no open finding from [other sources](#all-review-sources) | [merge gate](#6-merge-gate) |
-| verdict `merge-after-fixes` | a fix round for the open P0–P2 findings |
+| verdict `merge-after-fixes` | a fix round for the open P0–P2 findings (of both reviews on a screen PR: one round takes them all) |
 | verdict `needs-rework` | a rework round with the findings; [escalate](references/fix-round-limits.md) first when "Builder depth" says depth was lacking |
 
 **Fix rounds.** Each round first takes [the builder slot](#the-builder-slot). The builder's spec does the round: you, in the same worktree, with factory-implement's "Addressing
 review findings" steps (if the worktree is gone, make it again from the PR branch as in 3); or, when a child built,
 runtime: `continue` on its thread with the lead's fix-round brief. How a round handles each finding (fix, reject
 with evidence, pre-existing, P3) is factory-implement's, and it ends with the fix-round report on the PR. Every round
-that handled a P0–P2 finding goes back to [4. Review](#4-review) for a re-review, whatever its disposition: fixed,
+that handled a P0–P2 finding goes back to [4. Review](#4-review) for a re-review (on a screen PR, a designer re-review
+too: it never carries over a fix), whatever its disposition: fixed,
 rejected with evidence or moved out as pre-existing. Only a fresh review can accept a rejection and clear the old
 marker, so a round that changed no code is re-reviewed on the unchanged head. A round that only fixed P3 findings is no
-exception: a commit after the reviewed head other than a version-only commit or a clean merge of the default branch needs a
-review record of the new head for the release proof ([deploy contract](../../../.factory/reference/deploy-contract.md) rule 2
-link 5), so leave the P3 fix for a later round, or start a narrow re-review.
+exception: a commit after the reviewed head that the review does not carry over
+([merge-gate.md](../../../.factory/reference/merge-gate.md#1-up-to-date-and-the-default-branch-green) › rule 1, item 3)
+needs a review record of the new head for the release proof
+([deploy contract](../../../.factory/reference/deploy-contract.md) rule 2 link 5), so leave the P3 fix for a later
+round, or start a narrow re-review.
 
 **The bound and the round rule.** Read [references/fix-round-limits.md](references/fix-round-limits.md) when a PR has had a fix round that counts, a review says `needs-rework`, or the builder is stuck: it holds the escalation bound (two counted fix rounds, lack of depth, a stuck builder) and what to do when the third review finds new findings of the same kind.
 
@@ -264,19 +295,36 @@ Nothing about it is lighter in solo mode. The points that most often go wrong:
   you call it either. When unsure, it is red.
 - **Up to date.** The head must contain the current default branch. If it does not, update the branch with a merge
   (never a rebase or a force-push), run the required checks again on the new head and post new evidence. A merge
-  that resolved conflicts changed code, so it needs a re-review first.
+  that resolved conflicts or made an edit of its own needs a re-review first, except for the version line alone
+  (merge-gate.md › rule 1, item 3).
 - **Local evidence** is one PR comment for the exact head SHA, with the exact commands and their counts:
   `factory verify <PR> --why "<reason>"`, started as a background command, posts it, and by hand it is merge-gate.md's format with your `🤖 Solo:` prefix. It counts for every head with exactly the tree it names, and for
   no other (merge-gate.md › rule 2): any change in content means running again. Heavy checks run under the machine's
   heavy lock, never two at once.
-- **The review** is the latest marker, on the current head (or on a head whose later commits are only clean merges of
-  the default branch): `p0=0 p1=0 p2=0 human=0` and verdict `merge`.
+- **The review** is the latest marker, on the current head (or on a head it carries over from,
+  [merge-gate.md](../../../.factory/reference/merge-gate.md#1-up-to-date-and-the-default-branch-green) › rule 1,
+  item 3): `p0=0 p1=0 p2=0 human=0` and verdict `merge`. On a screen PR with the design pack, the latest
+  designer review's record must say the same, for the head or a head it carries over from
+  ([merge-gate.md › 3](../../../.factory/reference/merge-gate.md#the-designer-review)); never run the gate while a designer
+  review of the head is still going or not yet started. On a screen PR with the ui or design pack, a complete screens record covers the
+  head, or the person's waiver is on the PR ([merge-gate.md › Rendered evidence](../../../.factory/reference/merge-gate.md#rendered-evidence)).
 - **The issue** has no `status:needs-human`, and every acceptance criterion is ticked or its gap has a linked new
   issue.
 
 Then write the records and merge exactly as [merge-gate.md › 6](../../../.factory/reference/merge-gate.md#6-the-records-then-the-merge)
 says: `factory gate <PR> --record` writes the gate record after checking that nothing moved or is running, and the
 merge of that head is yours. Never `--admin`.
+
+**Never merge without a gate record that is there:** such a merge cannot be proven afterwards.
+
+- **The automatic gate:** merge only after `factory gate <PR> --record` exits 0. Read the exit code itself, not only
+  the output. On any other exit, stop: do not merge, even when it printed `pass`, and do what its message says.
+  When that is `factory gate <PR> --status` (the record is there and reads back, only its status is not set), run it:
+  its exit 0 then counts.
+- **A hand gate** replaces that exit 0 only in a case that the list at the top of
+  [merge-gate.md](../../../.factory/reference/merge-gate.md) names. Then what that case asks for holds: its checks,
+  the gate record posted and read back, and the `factory/gate` status set.
+- **A gate record that was NOT posted, or did not read back,** is never a hand-gate case: stop, do not merge, rerun.
 
 **A hand gate record for an H4 PR** (a rules or process change merged with records written by hand, because
 `factory gate` could not run or judge it) must still pass the release checker, or it blocks every later release:

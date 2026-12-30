@@ -69,8 +69,9 @@
 #        still clean, the same HEAD, no process inside. If anything differs it is moved back. A record of its
 #        identity and listing is kept next to it. Nothing is deleted in this step.
 #   --purge-quarantine is a separate run. For each record it takes the same lock files and checks that the worktree
-#   and its git dir are the recorded ones by dev:inode, that the listing, HEAD and branch are unchanged, that it is
-#   clean, that no process is inside and that it has rested --min-age minutes. Then the worktree is renamed to a
+#   and its git dir are the recorded ones by dev:inode (after a restart: by inode on one device, see "After a
+#   restart" below), that the listing, HEAD and branch are unchanged, that it is clean, that no process is inside and
+#   that it has rested --min-age minutes. Then the worktree is renamed to a
 #   private name; under that name the process list, its listing and its state are compared once more, and it is
 #   removed. Its git dir goes through rename, compare (our two locks in it included), remove. The branch is deleted
 #   only if it still points at the recorded commit.
@@ -99,6 +100,37 @@
 #     changes (its entries are still compared), and its .git file, which git rewrites on a move and which is
 #     checked by its content. The listing is compared through a checksum (cksum): a guard against accidents, not
 #     against forgery.
+#   - After a restart the system may give the same volume another device number (macOS does), and then every
+#     recorded dev:inode is off by that one number. The purge accepts another number only as one renumbering of the
+#     whole record: the recorded worktree and git dir share one device number, and the worktree, its git dir, the
+#     quarantine folder and every entry of the tree are on one device today. Today's number is then read as the
+#     recorded one, and the inodes and the listing's checksum must match exactly as before; nothing else is relaxed.
+#     A file system mounted inside the tree is a second device, and refused; a copy or a restore of the files has
+#     other inodes and change times, and differs. In quarantine itself, before and after the move, the numbers must be
+#     equal as they are.
+#   - One volume per run: --remove-worktrees --apply and --purge-quarantine keep the git directory open from start to
+#     end, and act only while that open folder and the one at its path are the same on the same device. So the volume
+#     cannot be unmounted without force, its number cannot pass to another, and after a forced unmount, or another
+#     volume mounted over it, everything left is refused. Only this script's shells hold that folder open: git and gh,
+#     which can leave a process behind, never get it.
+#   - Which volume that is, is known only as far as the system tells its id (a UUID, which a restart keeps). It is
+#     read once, for the device number of the open folder, with at most 10 seconds for each command. When known, it
+#     goes into new records, and a record with another id is refused. When it is not known, a record that holds one is
+#     accepted only with an unchanged device number, as before there were ids. Not seen, because nothing on the disk
+#     differs: a block for block copy of the whole volume that was in place before the run started, when it kept the
+#     id, or when the record holds none (every record older than this rule), or when the id is not known and the
+#     number is the recorded one.
+#   - A change time can move while the file stays as it was. Seen on macOS in Dec 2026, on files that had once been
+#     cloned (cp -c, a package manager, a test that copies a file) and whose clone was gone or rewritten: their change
+#     times moved, folder after folder, in the half hour after the Storage pane of System Settings was opened. An
+#     overwrite that puts the modification time back leaves the same trace, and nothing recorded tells them apart, so
+#     such a worktree is kept, with a reason that says what is seen (newer change times) and that other changes cannot
+#     be ruled out. To free one: look at it, then move it back with git worktree move; the next --remove-worktrees run
+#     judges it from scratch and makes a new record.
+#   - Processes: the commands that look up the id run in a tree of their own, which is ended with its children when
+#     the time is up or the run is stopped by a signal. Not ended: a child whose own parent was gone by then (it
+#     detached itself), one left by a command that ended in time, and anything after kill -9 of this script. Without a
+#     working ps the slow command itself is not found either. What git and gh leave running is theirs, not stopped.
 #   - A lock can stay behind: after kill -9; when its folder can no longer be reached safely; or when a lock that is
 #     not ours could not be put back because its name was taken again (it is kept under the private name). The
 #     last two are reported.
@@ -120,7 +152,8 @@
 # --purge-quarantine), find with -maxdepth and -mmin, test -ef, and stat -c or stat -f for device and inode
 # (dependency folders fall back to ls -di and df -P). --remove-worktrees and --purge-quarantine need a stat that
 # prints change times with fractions of a second (GNU stat -c %.9Z or BSD stat -f %Fc) and refuse to run without.
-# Optional: lsof or /proc, to see running processes; without them it relies on locks and --min-age.
+# Optional: lsof or /proc, to see running processes; without them it relies on locks and --min-age. ps, to stop a slow
+# lookup of a disk's id with its children.
 # Exit codes: 0 done, 1 stopped on an error before changing anything (or some changes refused), 64 bad usage.
 set -eu
 export LC_ALL=C
@@ -226,8 +259,14 @@ resolve_dir() { (cd -P -- "$1" 2>/dev/null && /bin/pwd -P); }
 pinned_at() { [ . -ef "$1" ] && [ "$(/bin/pwd -P 2>/dev/null)" = "$1" ]; }
 
 # For tests only: a command run at named points of a change, to simulate what happens in between.
-hook() { [ -z "${FACTORY_GC_TEST_HOOK:-}" ] || sh -c "$FACTORY_GC_TEST_HOOK" factory-gc-hook "$1" "$2" < /dev/null >&2 || true; }
+hook() { [ -z "${FACTORY_GC_TEST_HOOK:-}" ] || sh -c "$FACTORY_GC_TEST_HOOK" factory-gc-hook "$1" "$2" < /dev/null >&2 9<&- || true; }
 
+# git and gh can leave a process behind (a credential cache, a file system monitor, automatic maintenance), and it
+# would keep whatever it inherits open. So no call gets descriptor 9 (see bind_volume); a call that a function does
+# not reach (xargs) closes it itself.
+# "command git 9<&-" would not do: bash keeps a copy of the closed descriptor under another number, which git inherits.
+git() { (exec 9<&-; exec git "$@"); }
+gh() { (exec 9<&-; exec gh "$@"); }
 G() { git --git-dir="$COMMON" "$@"; } # git on the shared repository
 
 # devino <path>: "<device>:<inode>" of the path itself (a symlink is not followed), or failure.
@@ -261,22 +300,130 @@ case $_l_probe in
   ?*.?*) LIST_FMT=$STAT_KIND ;;
 esac
 
+# One volume for the whole run, for the runs that write or compare quarantine records. bind_volume opens the
+# repository's git directory on descriptor 9 and keeps it open to the end. VOL_ROOT is the dev:inode read from that
+# descriptor, never from a path. While it is open, its volume stays mounted and the system gives its device number to
+# no other volume; when the volume is forced away, reading the descriptor fails, also when another one gets the number.
+# on_volume says whether both still hold. Every walk (in_common), refusal, and check under a private name asks it.
+VOL_ROOT=; VOL_ID=
+bind_volume() {
+  (exec 9< "$COMMON") 2> /dev/null || die "the git directory cannot be opened"
+  exec 9< "$COMMON"
+  VOL_ROOT=$(fd_devino) || VOL_ROOT=
+  is_devino "$VOL_ROOT" && [ "$(devino "$COMMON")" = "$VOL_ROOT" ] || die "the disk of the git directory cannot be told, or changed just now"
+  # The id counts only when it was read for this very device number and the volume is still there afterwards.
+  if volume_id "$(dev_of "$VOL_ROOT")" && on_volume; then VOL_ID=$_v_id; fi
+}
+fd_devino() { # dev:inode of what descriptor 9 has open
+  case $STAT_KIND in
+    gnu) stat -c '%d:%i' - <&9 2> /dev/null ;;
+    bsd) stat -f '%d:%i' <&9 2> /dev/null ;;
+    *) return 1 ;;
+  esac
+}
+on_volume() { [ -z "$VOL_ROOT" ] || [ "$(fd_devino)" = "$VOL_ROOT" ]; }
+
+# volume_id <device number>: _v_id is the id (UUID) of the volume with that number, which a restart keeps. Fails when
+# the system does not tell in time, tells it for another number, fails, or prints something that is not a UUID.
+volume_id() {
+  case $(uname -s) in
+    Darwin)
+      _v_du=$(command -v diskutil 2> /dev/null) || _v_du=/usr/sbin/diskutil # a launchd job's PATH may lack /usr/sbin
+      bounded "$TMP/vol" df -P "$COMMON" || return 1
+      _v_node=$(awk 'NR == 2 { print $1 }' "$TMP/vol")
+      case $_v_node in /dev/*) ;; *) return 1 ;; esac
+      # The disk's node in /dev carries the device number of the volume mounted from it.
+      if [ "$STAT_KIND" = bsd ]; then _v_n=$(stat -f %r "$_v_node" 2> /dev/null); else _v_n=$(/usr/bin/stat -f %r "$_v_node" 2> /dev/null); fi
+      [ "$_v_n" = "$1" ] || return 1
+      bounded "$TMP/vol" "$_v_du" info "$_v_node" || return 1
+      _v_id=$(sed -n 's/^ *Volume UUID: *//p' "$TMP/vol") ;;
+    *)
+      bounded "$TMP/vol" findmnt -n -r -o MAJ:MIN,UUID -T "$COMMON" || return 1
+      _v_id=$(cat "$TMP/vol")
+      # Linux packs major and minor into the one number stat prints.
+      [ "${_v_id%% *}" = "$((($1 >> 8) & 4095)):$((($1 & 255) | (($1 >> 12) & 1048320)))" ] || return 1
+      _v_id=${_v_id#* } ;;
+  esac
+  is_volume_id "$_v_id"
+}
+is_volume_id() { # a UUID: 8-4-4-4-12 hex digits on one line, not all zeros
+  case $1 in
+    *[!0123456789abcdefABCDEF-]* | *-*-*-*-*-*) return 1 ;;
+    ????????-????-????-????-????????????) ;;
+    *) return 1 ;;
+  esac
+  case $1 in *[!0-]*) ;; *) return 1 ;; esac
+}
+# bounded <file> <command...>: runs the command for at most ID_SECONDS, its output in <file>. Fails when it fails or
+# takes longer. Called in the main shell, never in $( ), so that the EXIT trap finds HELPER and stops it on a signal.
+# HELPER is a shell around the command that notes its status. It and all below it ignore the signals that stop this
+# run, so they stay one tree until stop_helper ends them together. There is no timer process: this shell looks itself.
+ID_SECONDS=10
+if is_num "${FACTORY_GC_TEST_ID_SECONDS:-}"; then ID_SECONDS=$FACTORY_GC_TEST_ID_SECONDS; fi # for tests only
+HELPER=
+bounded() {
+  _o_f=$1; shift
+  rm -f "$_o_f.rc"
+  _o_t=$(date +%s); _o_i=0
+  (exec 9<&-; trap '' HUP INT TERM; cd / || exit 1
+    if "$@" > "$_o_f"; then echo 0; else echo "$?"; fi > "$_o_f.rc") < /dev/null 2> /dev/null &
+  HELPER=$!
+  until [ -s "$_o_f.rc" ]; do
+    # The second limit counts looks, for a clock that is set back meanwhile.
+    if [ $(($(date +%s) - _o_t)) -ge "$ID_SECONDS" ] || [ "$_o_i" -ge $((ID_SECONDS * 20)) ]; then stop_helper; return 1; fi
+    _o_i=$((_o_i + 1)); sleep 0.1 2> /dev/null || sleep 1
+  done
+  wait "$HELPER" || true
+  HELPER=
+  [ "$(cat "$_o_f.rc")" = 0 ]
+}
+# stop_helper: ends HELPER and every process below it, found by parentage from this shell's own child, never by name.
+# They are stopped first and looked up again until no new one shows, so none can start another meanwhile.
+stop_helper() {
+  [ -n "$HELPER" ] || return 0
+  _o_old=; _o_i=0
+  while _o_all=$(ps -A -o pid= -o ppid= 2> /dev/null | awk -v top="$HELPER" -v self="$$" '
+      { up[$1] = $2 }
+      END { if (NR == 0) { print top; exit } # no ps: only the shell around the command is known
+            if (up[top] != self) exit         # it ended by itself; its number may be another process by now
+            for (p in up) { q = p; for (n = 0; n < 1000 && q != top && (q in up); n++) q = up[q]
+                            if (q == top) print p } }' | sort -n | tr '\n' ' ')
+    [ "$_o_all" != "$_o_old" ] && [ "$_o_i" -lt 20 ]; do
+    # shellcheck disable=SC2086 # a list of process ids
+    kill -STOP $_o_all 2> /dev/null || true
+    _o_old=$_o_all; _o_i=$((_o_i + 1))
+  done
+  # shellcheck disable=SC2086 # a list of process ids
+  [ -z "$_o_all" ] || kill -KILL $_o_all 2> /dev/null || true
+  wait "$HELPER" 2> /dev/null || true
+  HELPER=
+}
+is_devino() { case $1 in *:*:*) return 1 ;; ?*:?*) is_num "${1%%:*}" && is_num "${1#*:}" ;; *) return 1 ;; esac; }
+
 # listing: a checksum over "<dev:inode> <size> <change time> <path>" of every entry below the current folder, ignored
 # files included. Two equal listings mean the same entries under the same names, none written to, truncated, renamed
 # or chmod-ed in between: any of those moves the change time, which tools cannot set back. Two entries differ on
 # purpose: the folder itself counts with its dev:inode only (moving it changes its own change time), and its .git
 # file is left out (git rewrites it when it moves a worktree; it is checked by its content instead). Fails when an
 # entry cannot be read or this stat cannot print change times with fractions.
+# The purge sets LIST_AS (a recorded device number) and LIST_NOW (today's) when they differ: each entry must be on
+# device LIST_NOW, or the listing fails, and is listed as on LIST_AS. Empty otherwise: the numbers are taken as they are.
+LIST_AS=; LIST_NOW=
 listing() {
   case $LIST_FMT in
     gnu) find . -exec stat -c '%d:%i %s %.9Z %n' {} + ;;
     bsd) find . -exec stat -f '%d:%i %z %Fc %N' {} + ;;
     *) false ;;
   esac > "$TMP/listing" 2> /dev/null || return 1
-  awk '{ name = $0; for (k = 0; k < 3; k++) name = substr(name, index(name, " ") + 1)
-         if (name == "./.git") next
-         if (name == ".") { print $1, "."; next }
-         print }' "$TMP/listing" | sort | cksum
+  awk -v as="$LIST_AS" -v now="$LIST_NOW" '
+    as != "" { if (index($0, now ":") != 1) { bad = 1; exit }
+               $0 = as substr($0, length(now) + 1) }
+    { name = $0; for (k = 0; k < 3; k++) name = substr(name, index(name, " ") + 1)
+      if (name == "./.git") next
+      if (name == ".") { print $1, "."; next }
+      print }
+    END { exit bad }' "$TMP/listing" > "$TMP/listing.as" || return 1
+  sort "$TMP/listing.as" | cksum
 }
 
 # walk_into <relative folder>: from the current folder, whose kernel path is $WALK_AT and whose device is $WALK_DEV,
@@ -316,11 +463,13 @@ walk_make() {
   done
 }
 
-# in_common: cd into the repository's git directory and start a walk there. Call it in a subshell.
+# in_common: cd into the repository's git directory and start a walk there; only while it is the folder, on the volume,
+# that this run started on (VOL_ROOT, when set). Call it in a subshell.
 in_common() {
   cd -P "$COMMON" 2> /dev/null && pinned_at "$COMMON" || return 1
   WALK_AT=$COMMON
   WALK_DEV=$(devino .) || return 1
+  [ -z "$VOL_ROOT" ] || { [ "$WALK_DEV" = "$VOL_ROOT" ] && on_volume; } || return 1 # not the volume of this run
   WALK_DEV=$(dev_of "$WALK_DEV")
 }
 
@@ -420,7 +569,7 @@ fetch_missing() {
   [ -s "$TMP/missing" ] || return 0
   awk 'NR == FNR { m[$1] = 1; next } ($3 in m) { print "refs/pull/" $1 "/head" }' "$TMP/missing" "$1" \
     > "$TMP/fetch-refs"
-  xargs -n 100 git --git-dir="$COMMON" fetch -q --no-tags "$REMOTE" < "$TMP/fetch-refs" 2>/dev/null
+  xargs -n 100 git --git-dir="$COMMON" fetch -q --no-tags "$REMOTE" < "$TMP/fetch-refs" 2>/dev/null 9<&-
 }
 # build_open_set: open-commits holds every open PR head (exact, even when already on the default branch) and every
 # commit of an open PR that is not on the default branch. Fails when an open head is missing, unless --no-fetch.
@@ -704,7 +853,10 @@ release_locks() {
 }
 
 # --- The change step -----------------------------------------------------------------------------------------------
-refuse() { printf '%s\n' "$*"; exit 1; }
+refuse() { # when the volume went away, that is why, whatever check met it first
+  if on_volume; then printf '%s\n' "$*"; else printf '%s\n' "$* (the disk this run started on is gone or was replaced)"; fi
+  exit 1
+}
 
 gd_ok() { # the git dir is still the dev:inode of the decisive check, reached by the checked walk, and not locked
   (in_common && walk_into worktrees && [ -d "./${gd##*/}" ] && [ ! -L "./${gd##*/}" ] \
@@ -780,6 +932,7 @@ quarantine() {
     printf '%s\n' "head $HEAD_OID"
     printf '%s\n' "ref $BRANCH_REF"
     printf '%s\n' "list $_q_list"
+    [ -z "$VOL_ID" ] || printf '%s\n' "vol $VOL_ID"
     printf '%s\n' "from $_q_from"
   } > "./$_q_n.info") 2> /dev/null || refuse "its record could not be written; $(move_back "$_q_n" "$_q_from")"
   printf '%s\n' "moved to $QDIR/$_q_n"
@@ -787,7 +940,9 @@ quarantine() {
 
 # change <path> <HEAD at scan>: the one step that may change a worktree. A subshell, so its cd and locks stay inside.
 change() (
-  trap 'release_locks' EXIT
+  # completed is set only where the script ends well: bash 3.2 (macOS sh) hands this trap a 0 when an unset variable stops
+  # the script, so a 0 without it becomes 1.
+  completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; release_locks; exit "$rc"' EXIT
   trap 'echo "stopped by a signal"; exit 1' HUP INT TERM
   hook act-start "$1"
   READ_FAILED=
@@ -807,10 +962,42 @@ change() (
   [ "$HEAD_OID" = "$2" ] || refuse "HEAD moved since the scan"
   hook before-change "$1"
   if [ "$REMOVE" = 1 ]; then quarantine "$1"; else free_deps; fi
+  rc=$?
+  [ "$rc" = 0 ] || exit "$rc"
+  completed=1; exit 0
 )
 
 # --- Purge: the second step --------------------------------------------------------------------------------------
 field() { sed -n "s/^$1 //p" "$2" | head -n 1; } # <key> <record file>
+
+# renumbered: the record names another device number than the quarantine folder has today. True when that can be the
+# same volume with a new number (see "Known limits"): then r_root and r_gd are rewritten to today's number and the
+# listing is told both numbers, so every later check compares as if the number had never changed. Otherwise false, and
+# WHY says why. Whether each folder and file is on that one device is checked where it is compared.
+renumbered() { # <today's device number>: the one this run is bound to, or it is refused
+  { [ -n "$VOL_ROOT" ] && [ "$1" = "$(dev_of "$VOL_ROOT")" ]; } || { WHY="its disk is not the one this run started on"; return 1; }
+  [ "$(dev_of "$r_root")" = "$(dev_of "$r_gd")" ] || { WHY="its record names two file systems"; return 1; }
+  if [ -n "$r_vol" ] && [ -z "$VOL_ID" ]; then
+    WHY="its disk has another device number than in its record, and the disk's own id cannot be read to compare"
+    return 1
+  fi
+  LIST_AS=$(dev_of "$r_root"); LIST_NOW=$1
+  r_root="$LIST_NOW:${r_root#*:}"; r_gd="$LIST_NOW:${r_gd#*:}"
+}
+
+# what_changed: in the pinned worktree, after its listing differed from the record: the reason to print. It is refused
+# whatever this says; it only tells the person what can be seen. The record holds one checksum, so what is gone, or was
+# renamed or removed at the top, cannot be named. When change times of files are all that is seen, it says that much.
+what_changed() {
+  _c_rec="$QDIR/$n.info"
+  _c_new=$(find . ! -path . ! -path ./.git \( -newermm "$_c_rec" -o -newercm "$_c_rec" ! -type f \) -print 2> /dev/null | head -n 1)
+  find . ! -path . ! -path ./.git -type f -newercm "$_c_rec" -print0 2> /dev/null > "$TMP/ctimes" || : > "$TMP/ctimes"
+  if [ -n "$_c_new" ] || [ ! -s "$TMP/ctimes" ]; then echo "its files changed since it was quarantined"; return; fi
+  _c_n=$(tr -cd '\0' < "$TMP/ctimes" | wc -c | tr -d ' ')
+  _c_ex=$(tr '\n\0' '\001\n' < "$TMP/ctimes" | head -n 1) # a newline in the name becomes a control character
+  case $_c_ex in *[[:cntrl:]]*) _c_ex="one with control characters in its name" ;; esac
+  printf '%s\n' "its files changed since it was quarantined. Seen: $_c_n of the files still there have a newer change time but no newer modification time (such as $_c_ex). The system can do that to an unchanged file, but so does an overwrite that puts the modification time back, and other changes, such as a deleted file, cannot be ruled out. To free it, look at it and move it back with git worktree move; the next clean-up judges it from scratch"
+}
 
 # check_quarantined: pins the quarantined worktree $QDIR/$n and compares it with its record (r_*). On failure WHY
 # says what differs. Needs a fresh process list, read from outside the worktree.
@@ -823,7 +1010,8 @@ check_quarantined() {
   read_head || { WHY="its HEAD cannot be read"; return 1; }
   { [ "$HEAD_OID" = "$r_head" ] && [ "$BRANCH_REF" = "$r_ref" ]; } || { WHY="its HEAD or branch changed"; return 1; }
   [ -z "$(g status --porcelain || echo error)" ] || { WHY="it has uncommitted or untracked work"; return 1; }
-  [ "$(listing)" = "$r_list" ] || { WHY="its files changed since it was quarantined"; return 1; }
+  _c_list=$(listing) || { WHY="its files could not be listed, or some are on another file system"; return 1; }
+  [ "$_c_list" = "$r_list" ] || { WHY=$(what_changed); return 1; }
 }
 
 # still_as_recorded <private name>: the last look at a quarantined worktree, after it was renamed to its private name
@@ -836,32 +1024,41 @@ still_as_recorded() {
   P="$WALK_AT/$1"
   ! has_process || return 1
   (cd -P "./$1" 2> /dev/null && [ "$(devino .)" = "$r_root" ] && [ "$(listing)" = "$r_list" ] \
-    && [ -z "$(g status --porcelain || echo error)" ])
+    && [ -z "$(g status --porcelain || echo error)" ]) && on_volume
 }
 # gd_locks_ours <private name>: the two locks inside the renamed git dir are still the ones we created.
 gd_locks_ours() {
   (cd -P "./$1" 2> /dev/null || exit 1
     lock_parts "$L_INDEX"; is_ours index.lock "$_l_id" || exit 1
-    lock_parts "$L_HEAD"; is_ours HEAD.lock "$_l_id")
+    lock_parts "$L_HEAD"; is_ours HEAD.lock "$_l_id") && on_volume
 }
 
 # purge_one <name>: prints the outcome. Exit 0: deleted (or, in a dry run, would be). 1: kept. 3: has not rested long
 # enough. 4: no longer in quarantine; its record was dropped. A subshell, so its cd and locks stay inside.
 purge_one() (
-  trap 'release_locks' EXIT
+  completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; release_locks; exit "$rc"' EXIT
   trap 'echo "stopped by a signal"; exit 1' HUP INT TERM
   n=$1
+  on_volume || refuse "not looked at"
   in_quarantine || refuse "cannot enter the quarantine folder"
   { [ -f "./$n.info" ] && [ ! -L "./$n.info" ]; } || refuse "it has no record"
   r_root=$(field root "./$n.info"); r_gd=$(field gd "./$n.info"); r_head=$(field head "./$n.info")
   r_ref=$(field ref "./$n.info"); r_list=$(field list "./$n.info"); r_from=$(field from "./$n.info")
-  { [ "$(sed -n 1p "./$n.info")" = "factory-gc quarantine record 2" ] && [ -n "$r_root" ] && [ -n "$r_gd" ] \
-    && [ -n "$r_head" ] && [ -n "$r_list" ]; } || refuse "its record cannot be read"
+  r_vol=$(field vol "./$n.info") # not in older records, nor where the system tells no id
+  { [ "$(sed -n 1p "./$n.info")" = "factory-gc quarantine record 2" ] && is_devino "$r_root" && is_devino "$r_gd" \
+    && [ -n "$r_head" ] && [ -n "$r_list" ] && { [ -z "$r_vol" ] || is_volume_id "$r_vol"; }; } \
+    || refuse "its record cannot be read"
   if [ ! -e "./$n" ] && [ ! -L "./$n" ]; then
     [ "$APPLY" = 0 ] || rm -f "./$n.info" # our own record, in our own folder
     echo "no longer in quarantine (moved back?); its record is dropped"
     exit 4
   fi
+  if [ -n "$r_vol" ] && [ -n "$VOL_ID" ] && [ "$r_vol" != "$VOL_ID" ]; then
+    refuse "it is on another disk than the one it was quarantined on"
+  fi
+  # WALK_DEV is the device of the quarantine folder, which in_quarantine above entered in this shell.
+  # shellcheck disable=SC2031
+  [ "$(dev_of "$r_root")" = "$WALK_DEV" ] || renumbered "$WALK_DEV" || refuse "$WHY"
   { [ -d "./$n" ] && [ ! -L "./$n" ] && [ "$(devino "./$n")" = "$r_root" ]; } \
     || refuse "it is not the folder that was quarantined"
   if [ "$MIN_AGE" -gt 0 ] && [ -n "$(find "./$n.info" -maxdepth 0 -mmin -"$MIN_AGE" 2> /dev/null)" ]; then
@@ -873,7 +1070,7 @@ purge_one() (
   check_quarantined || refuse "$WHY"
   if [ "$APPLY" = 0 ]; then
     printf '%s\n' "would delete (from $r_from)"
-    exit 0
+    completed=1; exit 0
   fi
   take_locks "${gd##*/}" "$BRANCH_REF" || refuse "git is busy in it, or its lock files cannot be reached safely"
   hook purge-locked "$QDIR/$n"
@@ -895,9 +1092,11 @@ purge_one() (
   if [ -n "$r_ref" ]; then
     release_locks
     # Deletes the branch only if it still points at the recorded commit (git compares and deletes atomically).
-    G update-ref -d "$r_ref" "$r_head" 2> /dev/null || refuse "deleted, but branch ${r_ref#refs/heads/} was kept (it moved)"
+    # From inside the walked git directory, so that it is the repository of this run and no other at its path.
+    (in_common && git --git-dir=. update-ref -d "$r_ref" "$r_head") 2> /dev/null || refuse "deleted, but branch ${r_ref#refs/heads/} was kept (it moved)"
   fi
   printf '%s\n' "deleted (from $r_from)"
+  completed=1; exit 0
 )
 
 shown() { case $1 in *[[:cntrl:]]*) printf '(name with control characters)' ;; *) printf '"%s"' "$1" ;; esac; }
@@ -907,9 +1106,11 @@ purge_main() {
   mode="dry run"
   [ "$APPLY" = 0 ] || mode=apply
   printf '%s\n' "$prog: $QDIR (purge, $mode; only what has rested $MIN_AGE min)"
+  (in_common) || die "the git directory cannot be entered, or its disk was replaced since the start"
   if ! (in_quarantine) 2> /dev/null; then
+    on_volume || die "the disk this run started on is gone or was replaced"
     echo "Nothing is in quarantine."
-    exit 0
+    completed=1; exit 0
   fi
   (in_quarantine && ls -A) > "$TMP/qlist" 2> /dev/null || die "the quarantine folder cannot be read"
   sed -n 's/\.info$//p' "$TMP/qlist" > "$TMP/qnames"
@@ -933,7 +1134,7 @@ purge_main() {
   done < "$TMP/qlist"
   if [ "$APPLY" = 0 ]; then
     printf '%s\n' "Dry run: $n_del quarantined worktrees would be deleted ($n_wait waiting, $n_kept kept). Run with --purge-quarantine --apply to delete them."
-    exit 0
+    completed=1; exit 0
   fi
   after=$(avail)
   printf '%s\n' "Deleted $n_del quarantined worktrees from $(shown "$QDIR") ($n_wait waiting, $n_kept kept). Free space: $((before / 1024)) MB -> $((after / 1024)) MB."
@@ -954,7 +1155,7 @@ if [ -n "$ROOT_IN" ]; then
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/factory-gc.XXXXXX") || die "mktemp failed"
-trap 'rm -rf "$TMP"' EXIT
+completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; stop_helper; rm -rf "$TMP"; exit "$rc"' EXIT
 trap 'exit 1' HUP INT TERM
 TAB=$(printf '\t')
 LOCK_TOKEN="factory-gc pid $$ run ${TMP##*/}"
@@ -977,6 +1178,7 @@ if [ "$APPLY" = 1 ]; then
 fi
 if [ "$PURGE" = 1 ] || { [ "$APPLY" = 1 ] && [ "$REMOVE" = 1 ]; }; then
   [ -n "$LIST_FMT" ] || die "--remove-worktrees and --purge-quarantine need a stat that prints change times with fractions of a second (GNU stat -c %.9Z or BSD stat -f %Fc)"
+  bind_volume
 fi
 
 list_worktrees || die "git worktree list failed"
@@ -990,7 +1192,7 @@ SEES_PROCS=$SEES_NOW
 
 if [ "$PURGE" = 1 ]; then
   purge_main
-  exit $?
+  completed=1; exit 0   # a purge_main that kept something ended the script already (set -e)
 fi
 
 # --- GitHub state and objects: any failure stops the run ------------------------------------------------------------
@@ -1085,7 +1287,7 @@ if [ "$APPLY" != 1 ]; then
     printf '%s\n' "Dry run: $total worktrees would be freed. Run with --apply to do it."
   fi
   [ "$NO_FETCH" = 0 ] || echo "Nothing was fetched (--no-fetch), so these counts may be stale."
-  exit 0
+  completed=1; exit 0
 fi
 
 before=$(avail)
@@ -1108,4 +1310,5 @@ else
   if [ "$done_n" -gt 0 ]; then where="deleted their ignored dependency folders ($DIRS), in the worktrees listed above"; else where="nothing was deleted"; fi
   printf '%s\n' "Freed $done_n worktrees ($refused refused): $where. Free space: $((before / 1024)) MB -> $((after / 1024)) MB."
 fi
-[ "$refused" -eq 0 ]
+[ "$refused" -eq 0 ] || exit 1
+completed=1; exit 0

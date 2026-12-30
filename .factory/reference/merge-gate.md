@@ -8,7 +8,8 @@ Contents:
 - [1. Up to date, and the default branch green](#1-up-to-date-and-the-default-branch-green), with
   [the install and plan pull requests](#the-install-and-plan-pull-requests)
 - [2. Required checks on the current head](#2-required-checks-on-the-current-head), with [the batch gate](#the-batch-gate)
-- [3. The latest review](#3-the-latest-review), with [outside findings after a clean review](#outside-findings-after-a-clean-review)
+- [3. The latest review](#3-the-latest-review), with [the designer review](#the-designer-review),
+  [rendered evidence](#rendered-evidence) and [outside findings after a clean review](#outside-findings-after-a-clean-review)
 - [4. The validator](#4-the-validator)
 - [5. Human gates and acceptance](#5-human-gates-and-acceptance)
 - [6. The records, then the merge](#6-the-records-then-the-merge)
@@ -18,7 +19,8 @@ Contents:
 **The tool does most of it.** `factory gate <P>` checks rules 1 to 5 on the head and prints pass, or each rule that
 fails or cannot be judged and why; `factory gate <P> --record` then writes the gate record of
 [step 6](#6-the-records-then-the-merge) (items 3 and 4), reads it back and sets the gate's commit status on the head
-(item 4). `factory verify <P> --why "<reason>"` runs the required
+(item 4). When the record cannot be posted or does not read back, it exits non-zero and says so after its `pass`: do not
+merge, rerun it; that is never a case for the hand gate. `factory verify <P> --why "<reason>"` runs the required
 checks on a clean tree of the head and posts the local evidence of [rule 2](#2-required-checks-on-the-current-head)
 (item 2). Updating the branch (rule 1), the batch gate and the merge itself (item 5) stay yours. A rule the tool finds
 failing (exit 2) blocks the merge. Check by hand, with the steps below, only where it cannot run or judge, and say
@@ -31,6 +33,11 @@ which case applies:
 - a [batch gate](#the-batch-gate): the tool accepts evidence only for the head it names;
 - the fix for a red nightly, or for a red `ci.external` job on the default branch
   ([rule 1](#1-up-to-date-and-the-default-branch-green)): the tool fails rule 1 for it too;
+- a PR that changes the check lists, so that the tool fails [rule 2](#2-required-checks-on-the-current-head) for it:
+  its head no longer has a `commands.checks` entry that rule 2 holds it to (one the default branch's `factory.yaml`
+  selects, "Which checks", or names in `covered_by`); it takes out a job `ci.external` lists, or its workflow (the
+  table of "CI state per check"); or it adds `covered_by`, or adds a job to an entry that has it, while GitHub refuses
+  that job ("`covered_by`: a refused job covered by factory checks");
 - the install pull request of `factory-init` and a plan pull request of `factory-plan`: one that closes no issue
   fails rules 4 and 5 in the tool for that alone, and the install pull request's tip on a new repository has no
   `factory.yaml` and no release checker, so the tool refuses it
@@ -468,11 +475,129 @@ start, or the same reviewer posting the whole review again as a new comment with
 the marker's text and also that the review comment's `updated_at` equals its `created_at`
 (`gh api --paginate repos/<repo>/issues/<P>/comments --jq '.[] | {id, created_at, updated_at, user: .user.login}'`).
 
-The marker's `head` may be older than the current head only when the review carries over to it, by the
-[deploy contract](deploy-contract.md)'s rule (rule 2, link 5): every commit since is a merge of the default branch,
-clean or with only its version raised (rule 1, item 3). Any other commit after the review (a fix, a lead
-commit, any other conflict resolution, an edit inside a merge, a rebase) needs a re-review first, or the release
-refuses the merge.
+The marker's `head` may be older than the current head only when the review carries over to it, as rule 1, item 3
+says (the [deploy contract](deploy-contract.md)'s rule 2, link 5): merges of the default branch, clean or with only
+the version raised, and one version-only commit directly on the reviewed head. Any other commit after the review (a
+fix, a lead commit, any other conflict resolution, an edit inside a merge, a rebase) needs a re-review first, or the
+release refuses the merge.
+
+### The designer review
+
+Only when the default branch's `factory.yaml` › `packs` lists `design`. On a pull request that changes a screen a
+person sees (the design pack's `build.md` › When it applies), a designer review renders the screens beside the code
+review and posts a record of its own kind: `factory:design`, with the code review's keys
+(`.factory/packs/design/review.md` › The designer review › Comment format). It is a second record, never the review in force: the
+code review rule above reads only `factory:review` records, exactly as on every other pull request, so a designer
+review never stands in for a code review, and a code re-review never hides a designer's findings.
+
+- **Which PRs.** A screen PR, as [Rendered evidence](#rendered-evidence) › Which PRs reads it: the `screens` globs,
+  or what the reviews and reports on the PR say. The lead (the solo session in solo mode) starts the designer review
+  on each one when the reviews start; the code reviewer's `design:` line under "Needs human" is a second opinion. A PR
+  with no such sign is one judged to change no screen, and nothing here applies.
+- **It passes** when the latest design record (by a person with write access, in a comment never edited, the marker on
+  the first line or the line after a first-line `#` heading) says `verdict=merge` with `p0=0 p1=0 p2=0 human=0
+  release_hold=0`, and is of the head or carries over to it by the code review's own rule above; and every design
+  marker later than it says the same (a clean merge review of the head or of the head it rendered). A fix after the
+  designer review needs a designer re-review of the new head, as a code fix needs a code re-review.
+- **A gate by hand** reads it the same way, with the same `updated_at` check as the code review.
+- **The release** does not read it: the gate record in force at the merge stands for it, as it does for the
+  validator's record. A release checker from before the design record existed reads a designer review comment as
+  nothing, so earlier releases are proved exactly as before.
+
+`factory gate` judges it under rule 3 as "rule 3 (the designer review)". Without the pack, or on a PR with no sign
+of a screen, it prints nothing about it: its output is what it was before the designer review existed.
+
+### Rendered evidence
+
+Only when the default branch's `factory.yaml` › `packs` lists `ui` or `design`. A screen PR merges only when someone
+has seen its changed screens rendered at the head, or when the owner waives that in words. A note under "Could not
+check", or a builder's "rendered evidence none", is not evidence.
+
+- **Which PRs.** A PR is a screen PR when any of these holds:
+  - a file it changes is selected by `factory.yaml` › `screens` (a glob list, ordered, last match wins). The default
+    branch's list and the head's each decide on their own, and either one selecting the file is enough, so a `!` glob
+    the head adds never takes back the default branch's match. This is the mechanical sign, which needs no agent to
+    post anything;
+  - a design marker or a screens marker is on it, or a waiver line;
+  - a screen line is on it: a line that starts with `ui unchecked:`, `design pass:` or `design: screen PR`, read by
+    the screen-line grammar below. Such a line is written only on a screen PR, so it is read in any comment or the
+    description, from anyone. A `ui-evidence waived:` line is read the same way.
+
+  **The screen-line grammar.** The gate reads screen lines by these three rules and by nothing else, one line at a
+  time, on the normalised text the release checker reads:
+
+  1. **The prefix.** The words count only right after a line prefix: an indent, then any run of `>` quote marks, list
+     marks and task boxes (`[ ]` or `[x]`) with spaces (`> - [ ]`, and `- 1.` for a list item inside a list item), then
+     optional emphasis, inline-code or inline-HTML markup around the words (`**ui unchecked:**`, `` `ui unchecked:` ``,
+     `<code>ui unchecked</code>:`). A list mark is a bullet (`-`, `*`, `+`, `•`, `–`, `—`, `☐`), a number with `.` or
+     `)`, `(n)`, a single letter with `.` or `)`, or a roman numeral of any length with `.` or `)` (the letters i, v, x,
+     l, c, d and m only), each followed by a space. `#` is never a list mark, so a heading is no screen line. The words
+     mentioned mid-line in prose are no screen line either (`No ui unchecked: lines.`, `e.g. ui unchecked: …`).
+  2. **A bare label's items.** A `ui unchecked:`, `design pass:` or `ui-evidence waived:` line with nothing but markup
+     after the words is a bare label. Its items are the lines after it, at its own quote level, that are indented deeper than the label
+     (quote marks are part of the prefix, not indent). Under a label that is not itself a list item, list items at the
+     label's own indent are its items too (`ui unchecked:` with `- <item>` lines below it). The first other line ends
+     the items: a heading, a quote at another level, another screen line, any line at the label's indent or less that
+     is no such item, or the end of the text. Blank lines end them only when the next line that is not blank is no
+     list item at the items' quote level and at the indent of the items already read, or deeper: a loose list, with
+     blank lines between its items, goes on (`ui unchecked:`, `- none`, a blank line, `- Home contrast` counts one).
+  3. **Nothing values.** A value or an item that says there is nothing counts for nothing: `none`, `n/a` or `not
+     applicable`, in any case, also in markup or with a full stop (`ui unchecked: none`, `- **design pass:** n/a`,
+     `ui unchecked: Not applicable.`). A bare label with no item counts once. A bare label with items counts each item
+     that does not say nothing once, and nothing when all its items say nothing. `design: screen PR` counts whatever
+     follows it, since it says there is a screen.
+
+  The review's "ui unchecked lines" below are counted by the same rules.
+
+  A project that leaves `screens` empty (the default) has only the second and third signs. Whether a change touches a
+  screen is otherwise the trigger of the design pack's `build.md` › When it applies, as the lead and the reviewers
+  judge it.
+- **What counts as evidence: the screens record.** Whoever took the standard capture set of the changed screens
+  (`.factory/packs/ui/browser.md` or `simulator.md` › The standard capture set) at a head posts it in a comment of its
+  own: the builder, a code reviewer, a validator or the designer review. The record is the comment's first line, or
+  the line right after a first-line `#` heading, with the head's full 40-character SHA:
+
+  ```markdown
+  ## Screens: rendered evidence
+  <!-- factory:screens head=<SHA> passed=<n> unchecked=<n> -->
+
+  - <screen>: `<capture>`, `<capture>`, … (one line per changed screen, each capture named as the ui pack says)
+  - not taken: <screen> `<capture>`, <reason> (one line per capture of the set that was not taken)
+  ```
+
+  `passed` counts the changed screens whose whole capture set was taken, `unchecked` the captures of the set that were
+  not. The comment holds no other record tag. A designer review posts its screens record as a second comment, after
+  its design record.
+- **It passes** when the latest screens record (by a person with write access, in a comment never edited) has
+  `unchecked=0` and `passed` of 1 or more, is of the head or carries over to it by the code review's own rule
+  ([above](#3-the-latest-review)), and every screens marker later than it says the same. When the latest code review's
+  **Needs human** section (from its `Needs human` heading to the next heading) has a `ui unchecked:` line, read as
+  above, the screens record must also be later than that review: those are the items the reviewer could not see, and
+  only captures taken after it cover them. A line the review quotes elsewhere (under Earlier findings, say) does not
+  count; a review with no `Needs human` heading has every such line in it counted. A later record that is not complete fails the
+  rule, even after a complete one: it says that something is still unseen. The gate takes the counts as the record
+  states them, as it takes a review's counts; the reviewers check the list.
+- **The owner's waiver** passes the rule without evidence: one comment of its own, by a person with write access,
+  never edited, with no record tag in it, whose very first line (no blank line or heading before it) is exactly
+  `ui-evidence waived: <screens>, <reason>` (the screens up to the first comma, then the reason), and with at least one
+  approval line below it: the owner's words in double quotes (`"…"` or `“…”`) or as a `>` quote, or a link to the
+  owner's comment on this repository (`https://github.com/<repo>/issues/<n>#issuecomment-<id>`, or `/pull/`). Only the
+  owner gives it, per PR and in words, recorded as a human gate's approval is
+  ([human-gates.md › The owner's waiver of rendered evidence](human-gates.md#the-owners-waiver-of-rendered-evidence)).
+  An agent never decides it. The owner and the agents post with one GitHub login, so the gate cannot tell who typed
+  the comment: it reads it as the owner's words and says so. It refuses the line anywhere an agent writes: in the
+  description, a formal review or an inline comment, a comment that carries a record tag (a review, a report), a line
+  that is not the comment's first, a comment with no approval line, an edited comment, and one by an account without
+  write access or not a User.
+- **A gate by hand** reads it the same way, with the same `updated_at` check as the code review.
+- **The release** does not read it: the gate record in force at the merge stands for it. A release checker from
+  before the screens record existed reads a screens comment as nothing, so earlier releases are proved exactly as
+  before.
+
+`factory gate` judges it under rule 3 as "rule 3 (rendered evidence)" and names the sign that made the PR a screen
+PR. A refusal names its reason: no record, a record that does not carry over, captures not taken, a later marker, a
+waiver in the wrong place. Without the ui and design packs, or on a PR with no sign of a screen, it reads nothing and
+prints nothing: its output and its result are what they were before.
 
 ### Outside findings after a clean review
 
@@ -600,8 +725,10 @@ behind `<B>`, it would read the records with another checker, or fail to load on
 a folder of its own and run with `python3 -I`. So a PR that changes the checker is judged by the old one; the new one
 judges the merges after it, and proves releases from the release after the one that ships it ([deploy contract](deploy-contract.md), rule 2, "Which checker proves it").
 
-1. **The review comes first.** The review that passed rule 3 is already on the PR, written before anything below.
-   Its marker names `<H>` in full, or an older head it carries over from (rule 3: only merges of `<default>` since,
+1. **The review comes first.** The review that passed rule 3 is already on the PR, written before anything below,
+   and so are the designer review's record and the screens record (or the owner's waiver) on a screen PR
+   ([rule 3](#the-designer-review), [rendered evidence](#rendered-evidence)).
+   The code review's marker names `<H>` in full, or an older head it carries over from (rule 3: only merges of `<default>` since,
    clean or with only the version raised, and one version-only commit directly on the reviewed head). For anything
    else since the review, a re-review of `<H>` posts its record first.
 2. **The evidence record** for `<H>`: the local evidence comment of [rule 2](#2-required-checks-on-the-current-head),
@@ -720,7 +847,8 @@ after it, then its status on the new head (item 4). Never reuse a gate record fo
 carry over only as rules 1 and 3 say.
 
 **Leave the records alone.** No later comment, formal review or edit of the PR description may carry a
-`factory:evidence`, `factory:gate` or `factory:review` marker that says something else (a quoted example, an old
+`factory:evidence`, `factory:gate`, `factory:review`, `factory:validation`, `factory:design` or `factory:screens` marker that says
+something else (a quoted example, an old
 marker pasted back): any marker later than a record contradicts it, and the release refuses. Reports describe the
 records in words ("the review record for head `abc1234` says merge, with no findings"), never by quoting a record.
 When a tag's name has to appear (a PR that changes how records are read, say), write it in prose: without the opening

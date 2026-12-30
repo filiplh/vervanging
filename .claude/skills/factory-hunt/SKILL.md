@@ -14,7 +14,8 @@ for the user and never fixed by an agent.
 This skill has two readers:
 
 - **The lead** (or, in solo mode, the person) reads sections 1–3 and 6: when to hunt, which areas, which model, triage.
-- **A hunter** reads sections 4, 5 and 7, plus section 8 when it is the process tester.
+- **A hunter** reads sections 4, 5 and 7 and [Emergency stop](#emergency-stop), plus section 8 when it is the process
+  tester.
 
 Everything specific to the project comes from its overlay; this skill names no area, path, tool or command of its own:
 
@@ -43,9 +44,9 @@ Hunt mode is a normal lead state, not an exception. The lead enters it when **al
 1. **Idle capacity.** No `status:ready` issue can start now: every ready issue is blocked, waits for a human, or its
    owned paths overlap work already in progress. A buildable ready issue always goes first: hunting never takes a
    slot that real work could use.
-2. **A free builder slot.** Each hunter takes one builder slot from the machine's shared pool
-   (`~/.factory/locks/builders/`, cap `limits.builders`) for as long as it runs, exactly like a builder, and gives it
-   back when it reports. When the pool is full, nobody hunts.
+2. **A free builder slot.** Each hunter takes one builder slot from the machine's shared pool (`factory-usage start
+   --slot --role hunter`, cap `limits.builders`) for as long as it runs, exactly like a builder, and gives it back
+   when it reports. When the pool is full, nobody hunts. `factory-usage slots` shows what is free.
 3. **Fixes come first.** The *actionable* open `bug-hunt` fixes number fewer than the free builder slots: P0–P2
    code bugs that nobody has started and that could take a builder slot now. Not counted: process findings
    (`type:process`, parked under H5 for the user), issues waiting on a human, issues with open blockers, and issues
@@ -108,7 +109,8 @@ Rules the lead keeps:
 
 ## 4. How a hunter works
 
-You are a hunter for one area. Your job is to break the app in that area and write down exactly how.
+You are a hunter for one area. Your job is to break the app in that area and write down exactly how. Run the
+[pause check](#emergency-stop) before each step below.
 
 1. **Set up.** Read `AGENTS.md`, your area in `.factory/hunters.md` (or your role file `.factory/roles/<role>.md`, or
    a pack area's `.factory/packs/<pack>/hunt-area.md`),
@@ -147,6 +149,8 @@ Hard limits:
   question issue (`status:needs-human`, `agent:human`) with your recommended answer, or list it in your report.
 
 ## 5. Filing: search first, one issue per bug
+
+Run the [pause check](#emergency-stop) right before **each** issue and each comment, not once for a batch.
 
 **Search before filing.** For every bug, before you write anything:
 
@@ -201,7 +205,8 @@ Triage happens as hunter issues arrive, not after the pass.
 
 ## 7. The hunter's report
 
-When the pass ends, post the report on the status issue as a comment, and make it your final message. Use the report
+When the pass ends, post the report on the status issue as a comment, after the [pause check](#emergency-stop), and make
+it your final message. Use the report
 format in [references/bug-report.md](references/bug-report.md#hunter-report): the area, depth and `main` SHA; the
 issues filed (number, priority, one line each); duplicates you found instead of filing; bugs seen once; pointers for
 other areas; what you covered and what you did not reach; tools you missed; and the model fit line from the model
@@ -232,6 +237,23 @@ What it does, and the finding format, are in [references/process-tester.md](refe
 - **Hands off.** The process tester observes. It never changes the board to test it (no label changes on others'
   issues, no claims, no merges) and never disturbs a running agent. It reads the board, the history, the rules, the
   core files and the reports.
+
+## Emergency stop
+
+For every hunter, the process tester included. The person can stop the whole factory with the `factory:paused` label on
+the status issue. Nobody may be able to reach you to say so (a headless run takes no message), so your own checks are
+what stops you.
+
+- **When:** before each numbered step of section 4, in step 3 also before each new thing you try, and right before each
+  issue, each comment, each label change on an issue you filed, and your report.
+- **How:** `.factory/bin/factory-pause status`, as
+  [board.md › How a pause check guards a step](../../../.factory/reference/board.md#how-a-pause-check-guards-a-step)
+  says: a command of its own, and what it guards is a later command, run only after exit 0. Exit 1 (could not tell)
+  gets one more try, then counts as paused.
+- **Paused:** file nothing more, not even a bug you have confirmed. Stop the app you started, post the
+  [paused report](references/bug-report.md#paused-report), make it your final message, and stop. That report is the one
+  write you still make; it lists the bugs you have not filed, so the finding is not lost.
+- A message from whoever started you that the factory is paused means the same. Resuming is not your call.
 
 ## Solo mode
 

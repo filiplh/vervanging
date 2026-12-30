@@ -32,8 +32,8 @@ new lead reads it from the latest status comment.
 
 1. **The wake.** If the lead is idle when the `night` window starts and night work is queued, the runtime's
    `night-wake` wakes it. A busy lead gets the same message and handles it at its next re-scan.
-2. **Start it** like any work: the emergency stop check, `factory-usage may-start`, a free slot within the machine
-   caps and the project's share, and the usual model and effort. Every item but a re-review runs `may-start` without
+2. **Start it** like any work: the emergency stop check, `factory-usage start --slot` ([slots.md](slots.md)) within the
+   project's share, and the usual model and effort. Every item but a re-review runs it without
    `--urgent`: it is not urgent, so the reserve holds it back and it stays queued. A re-review keeps the review rule
    of the usage reserve (a review never waits for the reserve) and runs with `--urgent`; the queue only chose when it
    starts. Heavy runs one at a time (`factory lock heavy -- <command>`; a heavy gate whose slot may be busy follows
@@ -79,7 +79,7 @@ never makes the other due or not due.
 start line, second line its start marker. The id (the marker's `review=` or `run=` value) is the lane's id prefix and
 the UTC start time to the second (`a20261122T013012Z`, `m20261122T013012Z`), made before the start and put in the
 brief, and never one an earlier start record of that lane already carries (a retry gets a new id); the task and
-thread ids are runtime: `start`'s, the usage id is the run id `factory-usage start` gives. It is not a record the gate
+thread ids are runtime: `start`'s, the usage id is the run id that `factory-usage start --slot` gave before the start. It is not a record the gate
 or the release reads.
 
 **Only a report that belongs to a recorded run counts,** and the runtime, not GitHub, says whether it does: a start
@@ -111,8 +111,10 @@ failed, cancelled), never counts.
 3. **Reconcile it, every time,** whether or not a report comment exists: read its task once through the runtime
    (runtime: `result` with its task id, in T3 one `task_status`; `read-child` with its thread id when the task is
    unknown). Still running: not due, it keeps its builder slot, and its completion wakes you; stop here.
-4. **Finished or gone:** `factory-usage end <usage id>`. Exit 0 is fine, and so is exit 1 whose message is exactly
-   "that run has already ended"; any other failure goes in the status note for the user. Give its builder slot back.
+4. **Ended,** by the runtime's own answer: `factory-usage end <usage id>`, which gives its builder slot back. Exit 0 is
+   fine, and so is exit 1 whose message is exactly "that run has already ended"; any other failure goes in the status
+   note for the user. When the runtime cannot show the child, nothing proves that it ended: the run stays open, and the
+   user gets the command ([slots.md](slots.md#after-a-restart-match-every-open-run-to-its-child)); go on with step 5.
 5. **Does it count?** By the rule above, from the runtime's answer in step 3.
 6. **Due:** when it counts, 7 days after that start record's creation time; when it does not, now. A lane's run
    starts only when it is due, so the run before an uncounted one is a week old or more.
@@ -122,17 +124,21 @@ runtime's answer, and steps 4 to 6 apply to it then. A paused, refused or failed
 due and goes in the night queue again. The newest issue with a lane's ticket key would not do as a clock: a week with
 no findings files none.
 
-**Known gap:** a lead that stops between runtime: `start` and posting the start record leaves a run with no record,
-and a later lead may start a second run of that lane. Post the record right after the start, before anything else.
+**A start with no record:** a lead that stops between runtime: `start` and posting the start record leaves a run with no
+record. So before you start a lane, look at `factory-usage slots`: an open run of your project with the lane's role
+(`architecture_review`, `maintenance`) is that run. Match it to its child ([slots.md](slots.md#after-a-restart-match-every-open-run-to-its-child))
+and post the missing record with the ids you find; while it is open, start no second run of the lane. Post the record
+right after the start, before anything else.
 
 **Starting a run.** Night work: in the night queue under the lane's night-queue item until the `night` window, then
 started as step 2 of [At night](#at-night) says, without `--urgent` (the reserve holds it back). It takes one builder
-slot, like a hunter, and a buildable ready issue still wins a freed slot. Start it through runtime: `start` with role
+slot, like a hunter, and a buildable ready issue still wins a freed slot: `factory-usage start --slot` with `--role
+architecture_review` or `--role maintenance`, once, before the start. Start it through runtime: `start` with role
 `research`, a worktree on the current tip of the default branch, the lane's title, and the lane's spec
 (`sh .factory/bin/factory-settings <spec>`; never an id from memory). The brief names the id and the default branch's
 SHA to read, says which agent or skill to follow (the table), carries the "GitHub access" block when the mode is on,
-and ends with the `send-report` block. Then `factory-usage start`, then the start record; the status's in-flight line
-names it too. One run per lane at a time; the two lanes may run in the same night, each in its own slot.
+and ends with the `send-report` block. Then the start record, with that run id as its usage id; the status's in-flight
+line names it too. One run per lane at a time; the two lanes may run in the same night, each in its own slot.
 
 **Their findings** are discoveries, not approved work: agent work is filed `status:backlog`, which you never pick up on
 your own; the owner promotes it, or you when the owner asks, as with the backlog of [Follow-ups](../SKILL.md#follow-ups)

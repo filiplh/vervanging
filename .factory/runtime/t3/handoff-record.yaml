@@ -1,0 +1,50 @@
+# The handoff record of the T3 adapter, read by `factory handoff plan` and `factory handoff check --runtime t3`.
+# What each field means: handoff.md, step 1. What each key here means: core/bin/factory.py, the section on handoff plan
+# and check. The core adds the heading, the title form and the Compound field itself.
+outgoing: Outgoing lead
+new: New lead
+state: State
+# The states of handoff.md › The transitions: a handoff that goes on, in order; the one that ends it; the one that was
+# given up.
+pending: [checking, probing, granted]
+done: handed over
+stopped: stopped
+# Came into the record together with State: a record that has it and no State is damaged, not old.
+with_state: ["New lead's home"]
+# A thread is a whole T3 id (mcp:launch:..., or a UUID), alone or at the end of a t3-thread:// link. A cut-off id, a
+# link without one, and a scheduled task's id that has mcp: inside it are none. A colon after an id ends it only before a
+# space, a * or the end: any other colon is part of a longer id. The group `id` is the id without its link.
+fields:
+  - name: Outgoing lead
+    hint: "your thread's link and id, and your title as it stands; at handed over, the title with its end date"
+    needs:
+      - say: "a whole thread link or id"
+        match: '(?:\bt3-thread://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/|(?<![A-Za-z0-9_%:/.-]))(?P<id>mcp(?::[A-Za-z0-9_%-]+){2,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![A-Za-z0-9_%/…-]|:(?![\s*]|\Z)|\.[A-Za-z0-9_.])'
+  - name: New lead
+    text: "planned title `{title}`, clientRequestId `{repo}-lead-{n}`"
+    hint: "keep the title first; after it any note, and at handed over the thread's link and id"
+    needs:
+      - say: "clientRequestId and the id between backticks"
+        match: '\bclientRequestId:? *`[A-Za-z0-9][A-Za-z0-9._-]*`(?!`)'
+      - say: "a whole thread link or id"
+        match: '(?:\bt3-thread://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/|(?<![A-Za-z0-9_%:/.-]))(?P<id>mcp(?::[A-Za-z0-9_%-]+){2,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![A-Za-z0-9_%/…-]|:(?![\s*]|\Z)|\.[A-Za-z0-9_.])'
+        from: handed over
+  - name: State
+    text: checking
+    hint: "the state's name first, then a comma and any note; from probing on, the deadline wake's scheduledTaskId and runAt"
+  - name: New lead's home
+    hint: "root, same worktree <path>, or new worktree <branch>"
+  - name: Merge queue
+    hint: "per PR, the next step"
+  - name: Running children
+    hint: "issue, role, task id, thread id, branch; in a back-off, its resume count and state"
+  - name: Held issues
+    hint: "with the reasons the labels do not show"
+  - name: Open questions
+    hint: "for the user, with your recommended answers"
+  - name: Temporary rules
+    hint: "in force after the compound run, each continuing or ending with your session; open back-off records linked"
+  - name: Follow-up tasks
+    hint: "scheduledTaskId, schedule, what it does, its end, continues or ends with your session"
+  - name: Scripts
+    hint: "each in its own comment, linked"

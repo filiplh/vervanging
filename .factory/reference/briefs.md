@@ -40,6 +40,19 @@ You are the <role> on <project.name> (GitHub repo <project.repo>). This checkout
 Continuing a branch that has commits but no PR: the same brief with step 3 as "Branch: <b> already exists with
 earlier work: check it out, read what is there, and finish issue #<N> on it."
 
+### Early start
+
+Only when [board.md › Early start](board.md#early-start) allows it. The same brief, with "a draft PR" in step 8 and
+step 3 as:
+
+```
+3. Branch: <type>/<N>-<slug> from <full head SHA>, the head of PR #<parent> (git fetch origin pull/<parent>/head).
+   This is an early start (.factory/reference/board.md › Early start): PR #<parent> is the one blocker that is not merged.
+   Name PR #<parent> and that SHA at the top of your PR's body. Your PR stays a draft until PR #<parent> has merged,
+   and the lead marks it ready. Don't rebase and don't merge <default>. When the lead says that PR #<parent> changed:
+   commit, push, report and stop.
+```
+
 ## Review
 
 Start: the review spec the model policy › Reviews gives (a model different from the one whose work is reviewed), role `review`, a worktree, title
@@ -51,7 +64,11 @@ Read AGENTS.md and follow the factory-reviewer agent exactly.
 Review PR #<P> (implements issue #<N>, tier:<tier>, roles <roles whose owns match the diff>).
 <Extra checks for this PR, worded as test cases (see "Wording review briefs"): tests that guard shared surfaces, screens to look at, or "none".>
 <Re-review: the previous review is <comment URL>; say for each earlier finding whether it is fixed.>
-Post one PR comment with your review, then reply with the same verdict. No edits, pushes, merges or label changes.
+<Early start: built on PR #<parent> at <full head SHA> before that PR merged; <default> was merged in afterwards, in
+<merge SHA>. Review the whole diff against <default>. Conflicts solved by hand: <files, or "none">.>
+Post one PR comment with your review, then reply with the same verdict. With the ui pack on, when you took the
+standard capture set of the changed screens, first post their screens record as a comment of its own, as the agent's
+step 4 says. No edits, pushes, merges or label changes.
 <send-report block>
 ```
 
@@ -133,11 +150,38 @@ thing: a file outside the worktree, deleted right after the extract.
 The lead's half (the pause check, posting the text verbatim under the child's model, the head check) is in the
 adapter's "Codex children". The `send-report` block still ends the brief; for this child "post it" is the lead's job.
 
+## Designer review
+
+Only on a screen PR in a project whose default branch's `factory.yaml` › `packs` lists `design` (the pack's
+`build.md` › When it applies). The lead and the solo session start it the same way. Start it together with the first
+code review, not after it: it takes 15 to 35 minutes, most of it rendering. Start: the spec
+[model-policy.md](model-policy.md) › Reviews gives the designer review (`models.reviews.design`): for a first designer
+review, the first entry whose model differs from the builder's; for a re-review, the first entry whose model differs
+from every fixer's in the round (yours when you fixed it). Role `design_review` (a reviewer slot; the same role
+names it in the usage ledger, `factory-usage start --slot --role design_review`), a worktree, title
+`Designer review PR #<P>`. Every new head after a fix round gets a new one, as a re-review.
+
+```
+You are the designer reviewer on <project.name> (GitHub repo <project.repo>). This checkout is your own git worktree.
+Read AGENTS.md, then read .factory/packs/design/review.md from the base branch
+(git show origin/<base>:.factory/packs/design/review.md, into a file outside the worktree) and follow its section
+"The designer review" exactly.
+Designer review of PR #<P> (implements issue #<N>, tier:<tier>) at head <SHA>.
+Screens: <the screens the diff adds or changes, and how to reach each one, or "find them from the diff">.
+<Re-review: the previous designer review is <comment URL>; say for each earlier finding whether it is fixed.>
+Simulator runs go under the heavy slot, in the foreground: sh .factory/bin/factory lock heavy -- <command>.
+Post one PR comment with your designer review, then the screens record of your captures as a second comment, as
+that section's step 7 says; reply with the same verdict and both comments' URLs. No edits, pushes, merges or label
+changes.
+<send-report block>
+```
+
 ## Validator
 
 Start: the issue's build spec ([model-policy.md](model-policy.md) › Where each agent's model comes from: the
-issue's tier, or the escalated spec the issue records), role `test`, a worktree, title `Validate PR #<P>`. The
-validation is for the PR's current head; a push after it is a new head and needs a new validation.
+issue's tier, or the escalated spec the issue records), role `test` (in the usage ledger `validator`), a worktree,
+title `Validate PR #<P>`. The validation is for the PR's current head; a push after it is a new head and needs a new
+validation.
 
 ```
 You are the validator on <project.name> (GitHub repo <project.repo>). This checkout is your own git worktree.
@@ -146,8 +190,12 @@ Validate PR #<P> (implements issue #<N>, tier:<tier>) at head <SHA>, black-box a
 <Re-validation: the previous validation is <comment URL>; read that one comment and nothing else from the PR.>
 <How to drive the app, when the rules file and the review checklist don't say: the browser tool, sample accounts made
 for testing (never real ones, never a secret in this brief), or "none".>
-Do not read the PR body, its diff, the review or the builder's report. Post one PR comment with your validation,
-then reply with the same verdict. No edits, pushes, merges or label changes.
+<Captures, only to cover a review's ui unchecked lines (ui pack on): the screens and the captures of the standard set
+to take; post their screens record as a second comment after your validation, as the factory-validator agent's
+Captures says. Or "none".>
+Do not read the PR body, its diff, the review or the builder's report. Post one PR comment with your validation
+(and the screens record, when this brief asks for captures), then reply with the same verdict. No edits, pushes,
+merges or label changes.
 <send-report block>
 ```
 
@@ -222,5 +270,5 @@ Push to the same branch with a normal push; never force-push and never open a ne
 ## Bug hunter
 
 The hunter's model, its brief (area, depth level, time box, the default branch SHA, the areas running beside it) and
-what it may do are in the `factory-hunt` skill, section 3. Start it with role `test`, a worktree, title
-`Hunt: <area>`, one builder slot, and end the brief with the `send-report` block.
+what it may do are in the `factory-hunt` skill, section 3. Start it with role `test` (in the usage ledger `hunter`), a
+worktree, title `Hunt: <area>`, one builder slot, and end the brief with the `send-report` block.

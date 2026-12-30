@@ -1,8 +1,9 @@
 # The design pack
 
 An optional pack for projects with screens. With it on, a builder plans a screen's layout, type, colour and copy before
-building it and critiques the rendered result afterwards, and the reviewer judges a changed screen the same way. It
-covers the web and native iOS apps. The guidance is a reviewed subset of the third-party Impeccable design references,
+building it and critiques the rendered result afterwards, and a designer review renders the changed screens and
+judges them beside the code review, with a record of its own that the merge gate needs. It covers the web and native
+iOS apps. The guidance is a reviewed subset of the third-party Impeccable design references,
 behind a skill the factory wrote, `impeccable-guidance`, and inside the factory's own rules: the project's design
 conventions first, nothing run or fetched, and what was not seen rendered reported as unchecked.
 
@@ -32,7 +33,16 @@ Without the pack, nothing here is installed or read, and the agents behave as th
 | Agent | Reads | When |
 | --- | --- | --- |
 | A builder (`factory-implement`, team and solo mode) | [build.md](build.md), then the `impeccable-guidance` skill and the references it routes to | its change adds or changes a screen |
-| The reviewer | [review.md](review.md), the skill and its references, all from the PR's base branch | the diff adds or changes a screen |
+| The designer review, started by the lead (team mode) or the solo session (solo mode) beside the code review | [review.md](review.md), all of it (its section The designer review), the skill and its references, and the ui pack's capture files, all from the PR's base branch | the diff adds or changes a screen |
+| The code reviewer | [review.md](review.md) › When it applies and The code reviewer's part, from the PR's base branch: one line that names a screen PR, no design findings. The one exception: when its brief says no designer review can run beside it (a runtime that starts only one reviewer child), the design check is its own, in its own review | the diff adds or changes a screen |
+
+**The designer review's record.** It is a review record of its own kind (the tag `factory:design`, with the code
+review's keys), so it never replaces the code review in force and a code re-review never hides it. The merge gate
+reads it only when the default branch's `factory.yaml` lists `design`, and only on a pull request that has one: there
+its latest record must say `merge` with no open P0 to P2 for the head, or for a head it carries over from by the code
+review's rule (the core's `reference/merge-gate.md` › 3, The designer review). A pull request with no designer review
+is one the lead (or the solo session) judged to change no screen. The release does not read it: the gate record stands for it. Its model is
+`models.reviews.design` (the core's model policy › Reviews).
 
 ## What it never does
 

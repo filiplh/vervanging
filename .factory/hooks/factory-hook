@@ -36,7 +36,7 @@ SubagentStop The same check, on the final report of a builder that runs as an in
 Every run has one deadline below its registration's timeout, and every subprocess gets at most what is left of it, so
 the hook answers before Claude Code would cancel it.
 
-Where the tools cannot decide (no factory.yaml, agent-token mode on, a tool missing, a timeout), the dangerous actions
+Where the tools cannot decide (no factory.yaml, a gate that cannot judge, a tool missing, a timeout), the dangerous actions
 are blocked and the message says why. An internal error blocks too. The tools it runs are the core's own, next to this
 folder: ../bin/factory (gate, verify) and ../bin/factory-pause. It never reads, asks for or prints a credential, and
 it calls GitHub only through those tools and `git ls-remote` (when the remote's default branch is not known locally).
@@ -613,9 +613,10 @@ WRAPPER_VALUE = {"time": {"-o", "-f", "--output", "--format"}, "exec": {"-a"}, "
                           "--close-from", "--host", "--prompt", "--role", "--type", "--command-timeout"},
                  "doas": {"-u", "-C"}, "timeout": {"-s", "-k", "--signal", "--kill-after"}, "nice": {"-n"},
                  "ionice": {"-c", "-n", "-p"}, "watch": {"-n", "--interval"}, "stdbuf": {"-i", "-o", "-e"}}
-STOP_OWN = ("stop only what you started: by the task id your shell tool gave the run (its own stop or cancel), or "
-            "with kill <PID>, the PID you recorded when you started it, written out. Other projects on this machine "
-            "run the same commands, so a stop by name or pattern can kill their runs")
+STOP_OWN = ("stop only what you started: with factory stop <run id>, the run id that factory verify or factory lock "
+            "heavy printed on its first line, or, for any other run, by the task id your shell tool gave it (its own "
+            "stop or cancel); these are the only ways. Never a PID read from a process list: other projects on this "
+            "machine run the same commands, so a stop by name or pattern can kill their runs")
 KNOWN = {"git", "gh", "factory-github", "factory", "factory-pause", "printenv", "env", "security", "secret-tool",
          "eval", "set", "export", "declare", "typeset", "cd", "pushd", "popd", "chdir"} | SHELLS | WRAPPERS | FEEDERS | \
     WRITERS | STOPPERS
@@ -2583,6 +2584,32 @@ def deny(reasons):
     return 2
 
 
+# merge-gate.md's hand-gate cases that factory gate's exit-1 output can show, each by the line that shows it.
+HAND_GATE = (
+    ("the checkout has no factory.yaml", re.compile(r"^factory gate: no factory\.yaml in ", re.M)),
+    ("agent-token mode is on and the broker is older than its commit verbs",
+     re.compile(r"^rule 1 \([^)]*\): cannot tell: .*\(factory-github exit 2: factory-github: refused: commit-pulls is "
+                r"not one of the operations agents may run", re.M)),
+)
+
+
+# A line of factory gate's output that says it cannot tell a rule, or step 6's records.
+CANNOT_TELL = re.compile(r"^(?:rule [1-5]|step 6) \([^)]*\): cannot tell: ")
+
+
+def cannot_judge(out):
+    for case, shown_by in HAND_GATE:
+        if shown_by.search(out):
+            why = ("the gate cannot judge it, and its output shows a case merge-gate.md gates by hand (%s): gate it by "
+                   "hand and let a person merge" % case)
+            if any(CANNOT_TELL.match(ln) and not shown_by.search(ln) for ln in out.splitlines()):
+                why += ("; its output also names another cause, which is not that case: fix the cause and run factory "
+                        "gate again first (a failed read is fixed and run again, not gated by hand)")
+            return why
+    return ("the gate cannot judge it: fix the cause its output names and run factory gate again (merge-gate.md); a "
+            "failed read is fixed and run again")
+
+
 def pre_tool(data):
     name = data.get("tool_name")
     inp = data.get("tool_input") or {}
@@ -2633,8 +2660,7 @@ def pre_tool(data):
                          "merges ungated" % n])
         rc, out = run(["sh", p, "gate", str(n)], where, GATE_TIMEOUT)
         if rc != 0:
-            why = {1: "the gate cannot judge it (a failed read, no factory.yaml, or agent-token mode on, where the "
-                      "gate cannot pass); gate it by hand (merge-gate.md) and let a person merge",
+            why = {1: cannot_judge(out),
                    2: "a rule of the merge gate fails",
                    3: "the gate refused it",
                    124: "factory gate took longer than the hook allows"}.get(rc, "factory gate exited %d" % rc)

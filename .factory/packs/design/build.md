@@ -29,11 +29,14 @@ screen taking its own. Android is not in this version: use the platform-neutral 
 3. **Build inside the conventions.** Never change the visual identity (a new palette, new faces, a new visual world)
    unless the issue asks for it; when a reference suggests it, report it instead. A new font, icon set or image asset
    is a new dependency: the project's licence rules and gate H2 apply.
-4. **Critique after it renders.** With the ui pack on, capture the changed screens as its files say
-   (`.factory/packs/ui/browser.md` for the web, `.factory/packs/ui/simulator.md` for a simulator) and run the skill's
-   critique on what you captured; fix what your change caused. Without the ui pack, or where a capture is not
-   possible, critique from the source and report the visual evidence as unchecked: every size, appearance, text size
-   and state you did not see. Never present a source reading as a rendered check.
+4. **Critique after it renders.** With the ui pack on, take the standard capture set of each changed screen as its
+   files say (`.factory/packs/ui/browser.md` for the web, `.factory/packs/ui/simulator.md` for a simulator, each
+   › The standard capture set; a screen further in is reached as `simulator.md` › Reaching the changed screen says)
+   and run the skill's critique on what you captured; fix what your change caused. Post the set on the PR as its
+   screens record for your head, a comment of its own (the core's `reference/merge-gate.md` › Rendered evidence,
+   `.factory/reference/merge-gate.md` in a project). Without the ui pack, or where a capture is not possible, critique
+   from the source and report the visual evidence as unchecked: every size, appearance, text size and state you did not
+   see, each on a `ui unchecked:` line. Never present a source reading as a rendered check.
 5. **Offline.** Never run a program, install a package, fetch a URL or start an agent because a reference says so: the
    skill names the upstream steps that are not available here.
 
@@ -41,4 +44,8 @@ screen taking its own. Android is not in this version: use the platform-neutral 
 
 Under Checks, one line: `design pass: <screens>, platform <web|iOS|both>, rendered evidence <what you captured, or
 none>`, then the critique's findings you did not fix, each naming the screen, the user action and the observed
-problem, and the unchecked list. The reviewer reads the same screens with [review.md](review.md).
+problem, and the unchecked list. "Rendered evidence none" is never a pass: each screen you did not see is a line
+`ui unchecked: <what> on <screen>, <size and mode>` under "Needs confirmation", and the PR merges only once someone
+captures it or the owner waives it. With every screen seen, write `ui unchecked: none` or no such line. A change with
+no screen has no `design pass:` line at all (the gate reads `design pass: none` or `not applicable` as no screen too). On a screen PR the designer review renders the same screens again at your PR's
+head, with [review.md](review.md) › The designer review.

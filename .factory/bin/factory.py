@@ -10,7 +10,8 @@ which checks, local evidence, running the checks yourself) and reference/deploy-
 evidence record); this file implements them and does not restate them.
 
 Exit codes: 0 done; 1 could not finish (GitHub, factory.yaml, the machine settings, git, the agent-token mode; a rule
-gate cannot judge); 2 a command verify ran failed, or a rule gate checks failed (nothing posted); 3 refused (paused, or
+gate cannot judge); 2 a command verify ran failed, a rule gate checks failed (nothing posted), or handoff check found
+something to repair in a handoff record; 3 refused (paused, or
 the emergency stop cannot be read; a claim the rules refuse; an issue that changed under a write; a pull request that
 is not open, or that moved or changed before gate's post; a deploy this tool does not run, such as an approval);
 64 bad usage; 70 internal error. `deploy` exits 1 when a run it started did not end in success, or cannot be told.
@@ -31,6 +32,7 @@ How the pieces fit, for the parts that add subcommands (verify, lock, gate, stat
     gh with agent-token mode off, the broker's fixed verbs (factory-github) with it on. A step with no broker verb
     has no method. A new part adds the methods it needs there, in both columns, and calls nothing else.
   - require_not_paused(project, github) is the emergency stop: every subcommand that changes anything calls it first.
+    One exception, the owner's: status posts while paused too, and asks is_paused(), which refuses when it cannot tell.
   - Board(github) judges blockers (the "Blocked by" line, the native dependencies, and whether each blocker is done:
     its merged pull request on the default branch, or a closing comment that says done), with one read per blocker.
   - guarded_move(github, n, seen, remove, add, require_line) is the guarded label move: it re-reads the issue and its
@@ -79,6 +81,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -91,6 +94,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True   # importing factory-doctor.py must not leave a bytecode cache next to it
 
 GH_TIMEOUT = 300
+ADVICE_TIMEOUT = 5   # for a read that only adds a line of advice: a slow answer costs the line, never the wait
 LIST_LIMIT = 1000       # open issues read at once; a board this size or larger is refused, never read in part
 DEPS_PAGE = 100         # native dependencies read at once (mode off); a full page is refused, never read in part
 PR_LIMIT = 100          # pull requests one list reads; a full answer is refused, never read in part (a merged
@@ -189,10 +193,15 @@ def note(text):
     sys.stderr.write(redact(_clean(text)) + "\n")   # out: messages
 
 
-def started(command, what):
-    """The one line a long run prints on stderr when it starts, before any setup: the PID to signal and what the run is.
-    A child that starts a run in the background records this PID, and stops the run by it (never by name or pattern)."""
-    note("factory %s: started, pid %d, %s" % (command, os.getpid(), what))
+def started(command, what, run=None):
+    """The one line a long run prints on stderr when it starts, before any setup: the PID to signal, the run id that
+    factory stop takes (a RunRecord, for the runs that keep one) and what the run is. A run is stopped by its run id or
+    by the shell tool's own stop, never by a PID read from a process list, by name or by pattern."""
+    rid = "" if run is None else "run id %s, " % (run.id or "none")
+    note("factory %s: started, pid %d, %s%s" % (command, os.getpid(), rid, what))
+    if run is not None and run.id is None:
+        note("factory %s: this run has no run id (%s), so factory stop cannot stop it; stop it with your shell tool's "
+             "stop" % (command, run.why))
     sys.stderr.flush()      # a redirected stderr may be fully buffered (Python 3.8): the line must be out before setup
 
 
@@ -389,16 +398,18 @@ class GitHub:
 
     # The one place a command runs: `off` is the full mode-off command (gh or git), `on` the broker verb and its
     # arguments. Neither's output is printed except through short() in a message, which say()/note() redact.
-    def _run(self, off, on, what):
+    # `timeout` is for a read that must not wait GH_TIMEOUT; that one is read at the call, so a test can shorten it.
+    def _run(self, off, on, what, timeout=None):
+        timeout = GH_TIMEOUT if timeout is None else timeout
         argv = off if self.mode == "off" else [self.broker] + on
         tool = argv[0] if self.mode == "off" else "factory-github"
         try:
             p = subprocess.run(argv, cwd=self.project.root, env=self.env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=GH_TIMEOUT)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         except FileNotFoundError:
             raise GitHubError("%s: %s is not installed" % (what, tool))
         except subprocess.TimeoutExpired:
-            raise NoAnswer("%s: no answer within %d seconds" % (what, GH_TIMEOUT))
+            raise NoAnswer("%s: no answer within %d seconds" % (what, timeout))
         except (OSError, subprocess.SubprocessError):
             raise GitHubError("%s: the command did not finish" % what)
         if p.returncode != 0:
@@ -714,8 +725,8 @@ def _private_temp():
 
 # --- the emergency stop ---------------------------------------------------------------------------------------------
 
-def require_not_paused(project, github, env=None):
-    """factory-pause status, next to this file: exit 0 goes on; 3 (paused) refuses. Anything else (cannot tell) is
+def is_paused(project, github, env=None):
+    """factory-pause status, next to this file: False on exit 0, True on 3 (paused). Anything else (cannot tell) is
     tried once more, as the hook does, and refuses when the second read cannot tell either.
     `env`: the environment it runs in (None: this process's)."""
     tool = os.path.join(HERE, "factory-pause")
@@ -732,11 +743,16 @@ def require_not_paused(project, github, env=None):
             rc = 1
         if rc in (0, 3):
             break
-    if rc == 3:
-        raise Stop("the factory is paused (factory:paused on the status issue); nothing changed", 3)
-    if rc != 0:
+    if rc not in (0, 3):
         raise Stop("cannot tell whether the factory is paused (run factory pause status for the reason), so it counts "
                    "as paused; nothing changed", 3)
+    return rc == 3
+
+
+def require_not_paused(project, github, env=None):
+    """The emergency stop: refuses while the factory is paused, or when is_paused() cannot tell."""
+    if is_paused(project, github, env):
+        raise Stop("the factory is paused (factory:paused on the status issue); nothing changed", 3)
 
 
 # --- the board: labels, "Blocked by", done, owned paths, order --------------------------------------------------------
@@ -1219,14 +1235,22 @@ def _parse_flags(args, allowed, usage):
 #     kind or verdict is never guessed.
 #   - An issue whose line needs a detailed read is placed by that read (re-selected), never by the list: one that was
 #     claimed, moved or closed in between lands where it is now, or is left out (closed) and named on stderr.
-#   - Write path: the emergency stop is checked first, and again as its own subprocess right before the post; the post
+#   - Write path: while the factory is paused, the update is still posted, with the **Paused** line first; when the pause
+#     cannot be read, nothing is posted. It is read first, and again as its own subprocess right before the post, which
+#     decides whether the line is there. Every other subcommand that writes refuses while paused. The post
 #     is a new comment (broker: issue-comment). The status issue's body is never touched (decision 30), and the previous
 #     status comment is not collapsed (that step is optional and has no broker verb). --dry-run prints and posts nothing.
+#   - A body that was edited anyway gives one advisory line on stderr, here and in handoff-due (edited_body()). It
+#     is never in the update and changes no exit code. It must be able to go away, or it is soon ignored: there is none
+#     while the body is the fixed note, whoever wrote it back, and none for an edit from before the current lead's start.
+#     The edit's time is read only when the body is not the note, with gh (mode off): no broker verb gives it, so in
+#     mode on there is no line, as after a read that failed.
 
 STATUS_LABEL, PAUSED_LABEL, BACKLOG_LABEL = "factory:status", "factory:paused", "status:backlog"
 MERGED_DAYS = 7          # "Merged recently": pull requests merged on this many UTC days, today included
 NOTE_SECTIONS = {"waiting": "waiting", "in-flight": "flight", "ready": "ready", "blocked": "blocked", "rules": "rules"}
 NOTE_MAX = 500
+PAUSED_LINE = "**Paused**: `factory:paused` is on this issue; nothing starts or merges until it is removed."
 FIX_ROUND = re.compile(r"^### Fix round [1-9][0-9]* \(.+\)[ \t]*$", re.MULTILINE)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
@@ -1240,6 +1264,9 @@ HANDOFF_HEAD = re.compile(r"[#*\s]*(?:🤖 Lead:[*\s]*)?Lead handoff\b(.*)")
 STATUS_HEAD = re.compile(r"#+ Status ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}) UTC")
 HEAD_TIME = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2})")
 HANDOFF_DAYS = 2
+# The status issue's body as factory-install writes it (the page's "fixed body"), in one line for comparing.
+STATUS_NOTE = ('This issue is the factory\'s status board. **The latest status is the newest comment headed "Status" by '
+               'the lead**; older ones are collapsed. Comment here to reach the lead.')
 MERGED_LINE = re.compile(r"- #[0-9]+ via PR #[0-9]+ \([^,()]+, [0-9]+ fix rounds?\)")
 BACKLOG_LINE = re.compile(r"(- )?Backlog \(status:backlog\): [0-9]+ issues?")
 MODEL_FIT_LIKE = re.compile(r"[\s>*_`-]*model[ _-]*fit\W*:", re.IGNORECASE)
@@ -1264,15 +1291,34 @@ class StatusGitHub(GitHub):
         return [_issue(i) for i in data]
 
     def issue_raw_comments(self, n):
-        """One issue with its comments, the comments as {body, url}: (issue, comments)."""
+        """One issue with its comments, oldest first, the comments as {body, url, created}: (issue, comments). `created`
+        is GitHub's createdAt as given, never the time of an edit; None when the answer has none."""
         data = self._json(self._gh("issue", "view", str(n), "-R", self.repo or "", "--json",
                                    "number,title,body,state,labels,milestone,url,comments"),
                           ["issue-view", str(n), "--comments"], "reading issue #%d" % n)
         issue = _issue(data, need_body=True)
         if issue["number"] != n or issue["comments"] is None:
             raise GitHubError("reading issue #%d: the answer is not that issue with its comments" % n)
-        return issue, [{"body": c["body"], "url": c.get("url") if isinstance(c.get("url"), str) else None}
+        return issue, [{"body": c["body"], "url": c.get("url") if isinstance(c.get("url"), str) else None,
+                        "created": c.get("createdAt") if isinstance(c.get("createdAt"), str) else None}
                        for c in data["comments"]]
+
+    def body_edited(self, n):
+        """When issue n's body was last edited, as GitHub gives it, or None: never edited, or in mode on, where no
+        broker verb gives it."""
+        if self.mode != "off":
+            return None
+        what, (owner, name) = "reading when the body of #%d was edited" % n, self.repo.split("/", 1)
+        text = self._run(self._gh("api", "graphql", "-f", "query=query($owner: String!, $name: String!, $n: Int!) { "
+                                  "repository(owner: $owner, name: $name) { issue(number: $n) { lastEditedAt } } }",
+                                  "-f", "owner=" + owner, "-f", "name=" + name, "-F", "n=%d" % n),
+                         [], what, ADVICE_TIMEOUT)
+        data = json_total(text)         # not JSON: a ValueError, as a time that cannot be read
+        for key in ("data", "repository", "issue"):
+            data = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            raise GitHubError("%s: the answer is not that issue" % what)
+        return data.get("lastEditedAt")
 
     def merged_since(self, day):
         """The pull requests merged from UTC day `day` (YYYY-MM-DD) to now, as prs() gives them, read whole however
@@ -1454,12 +1500,18 @@ def _closing_here(pr, repo):
     return out
 
 
-def report_text(body):
+def first_line(body):
+    """A comment's first line with text in it: where a handoff record, a status update and a back-off record say what
+    they are."""
+    return next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+
+
+def report_text(body, opens=FENCE):
     """A comment without its HTML comments and fenced code blocks. A fix-round heading there is an example, not a report.
-    An unclosed comment or fence runs to the end of the comment, as Markdown shows it."""
+    An unclosed comment or fence runs to the end of the comment, as Markdown shows it. `opens` is what starts a fence."""
     out, fence = [], None
     for line in HTML_COMMENT.sub("", body).splitlines():
-        m = FENCE.match(line)
+        m = opens.match(line)
         if fence is None:
             if m:
                 fence = m.group(1)
@@ -1525,7 +1577,7 @@ def lead_start(comments):
     handoff-due, so the two never disagree."""
     handoff = first_status = None
     for c in comments:
-        first = next((ln.strip() for ln in c["body"].splitlines() if ln.strip()), "")
+        first = first_line(c["body"])
         m = HANDOFF_HEAD.match(first)
         if m:
             handoff = m.group(1)
@@ -1563,8 +1615,28 @@ def lead_line(comments, now):
     return line
 
 
+def edited_body(github, issue, comments):
+    """The advisory line for a status issue whose body was edited since the current lead started (or at any time, when
+    that start is not known) and is not the fixed note now, else None. Advice: a failed read is None too."""
+    if " ".join(issue["body"].split()) == STATUS_NOTE:
+        return None
+    try:
+        at = github.body_edited(issue["number"])
+        if not isinstance(at, str) or not POST_TIME.fullmatch(at):
+            return None
+        edited = datetime.datetime.strptime(at[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+    except (GitHubError, ValueError):
+        return None
+    start = lead_start(comments)[0]
+    if start is not None and edited < start:
+        return None
+    return ("status issue body edited at %s UTC: no agent rewrites it (decisions 29, 30); post status as a comment"
+            % edited.strftime("%Y-%m-%d %H:%M"))
+
+
 def build_status(github, notes):
-    """(update text, status issue number, numbers left out because they closed meanwhile). Every read must succeed."""
+    """(update text, status issue number, numbers left out because they closed meanwhile, the advisory line of
+    edited_body() or None). Every read but that line's own must succeed."""
     repo = github.project.repo()
     status = github.labelled(STATUS_LABEL, limit=10)
     if not status:
@@ -1608,7 +1680,7 @@ def build_status(github, notes):
     now = datetime.datetime.now(datetime.timezone.utc)
     out = ["## Status %s" % now.strftime("%Y-%m-%d %H:%M UTC"), ""]
     if PAUSED_LABEL in labels_of(status_issue):
-        out += ["**Paused**: `factory:paused` is on this issue; nothing starts or merges until it is removed.", ""]
+        out += [PAUSED_LINE, ""]
     out += [lead_line(status_comments, now), ""]
 
     def section(heading, lines, empty="nothing"):
@@ -1711,13 +1783,13 @@ def build_status(github, notes):
 
     rules = []
     for c in status_comments:
-        first = next((ln.strip() for ln in c["body"].splitlines() if ln.strip()), "")
+        first = first_line(c["body"])
         m = BACKOFF.fullmatch(first)
         if m and not BACKOFF_ENDED.search(c["body"]):
             rules.append("- back-off on %s (%s)" % (m.group(1), c["url"] or "its record on this issue"))
     section("Temporary rules", rules + ["- " + t for t in notes["rules"]], empty="none")
 
-    return redact("\n".join(out).rstrip("\n") + "\n"), s, closed
+    return redact("\n".join(out).rstrip("\n") + "\n"), s, closed, edited_body(github, status_issue, status_comments)
 
 
 def validate_status(text, open_numbers, backlog_numbers, exempt=()):
@@ -1749,14 +1821,24 @@ def validate_status(text, open_numbers, backlog_numbers, exempt=()):
     return (2, checks) if checks else (0, [])
 
 
+def with_paused_line(text, paused):
+    """The update with the Paused line right under its heading when `paused`, and without it when not."""
+    head, _, rest = text.partition("\n\n")
+    if rest.startswith(PAUSED_LINE + "\n\n"):
+        rest = rest[len(PAUSED_LINE) + 2:]
+    return head + "\n\n" + (PAUSED_LINE + "\n\n" if paused else "") + rest
+
+
 def cmd_status(args):
     usage = COMMANDS["status"][1]
     dry, notes = parse_status_args(args, usage)
     project = Project()
     github = StatusGitHub(project)
     if not dry:
-        require_not_paused(project, github)
-    text, s, closed = build_status(github, notes)
+        is_paused(project, github)        # paused or not, it goes on; it refuses only when it cannot tell
+    text, s, closed, edited = build_status(github, notes)
+    if edited:
+        note("factory status: " + edited)
     for n in closed:
         note("factory status: #%d closed between the list and its read; left out" % n)
     # The validator's own queries, fresh, as the page's snippet runs them.
@@ -1774,7 +1856,7 @@ def cmd_status(args):
     if dry:
         note("factory status: the validator passes; --dry-run, so nothing was posted (status issue #%d)" % s)
         return 0
-    require_not_paused(project, github)   # its own subprocess, right before the post
+    text = with_paused_line(text, is_paused(project, github))   # its own subprocess, right before the post
     PROGRESS.step("posting the update on the Factory status issue")
     try:
         answer = github.comment(s, text)
@@ -1786,10 +1868,21 @@ def cmd_status(args):
 
 # --- handoff-due -----------------------------------------------------------------------------------------------------
 # factory handoff-due: the time trigger of factory-lead › Handoff and resuming, as a check the lead runs at every wake
-# scan and right after each summary. Two reads (the status issue, then its comments), no post and no pause check (it
-# changes nothing). The time comes from lead_start(), as the status update's "Lead since" line counts it. One line:
+# scan and right after each summary. Two reads (the status issue, then its comments; a third for edited_body()'s line on
+# stderr, only when the body is not the fixed note), no post and no pause check (it changes nothing). The time comes from
+# lead_start(), as the status update's "Lead since" line counts it. One line:
 # exit 3 "handoff due: ...", exit 0 "handoff not due: ...", exit 1 "cannot tell (...)" on stderr. A checkout without
 # factory.yaml (the factory repo itself, #872) names its repository from a github.com origin (use_remote_repo).
+
+def status_board(github):
+    """(the one status issue, its comments, oldest first): the one read behind handoff-due and handoff plan
+    and check. Two reads; a failed one, no status issue or several is never guessed from."""
+    status = github.labelled(STATUS_LABEL, limit=10)
+    if len(status) != 1:
+        raise Stop("cannot tell (%s open issues are labelled %s; factory status says what to do)"
+                   % ("no" if not status else "several", STATUS_LABEL))
+    return github.issue_raw_comments(status[0]["number"])
+
 
 def cmd_handoff_due(args):
     _parse_flags(args, set(), COMMANDS["handoff-due"][1])
@@ -1797,24 +1890,565 @@ def cmd_handoff_due(args):
     use_remote_repo(project, any_checkout=True)
     github = StatusGitHub(project)
     try:
-        status = github.labelled(STATUS_LABEL, limit=10)
-        if len(status) != 1:
-            raise Stop("cannot tell (%s open issues are labelled %s; factory status says what to do)"
-                       % ("no" if not status else "several", STATUS_LABEL))
-        _, comments = github.issue_raw_comments(status[0]["number"])
+        issue, comments = status_board(github)
     except GitHubError as e:
         raise Stop("cannot tell (%s)" % one_line(str(e)))
+    edited = edited_body(github, issue, comments)
+    if edited:
+        note("factory handoff-due: " + edited)
     start, stamp, source = lead_start(comments)
     if start is None:
         raise Stop("cannot tell (%s)" % source)
     now = datetime.datetime.now(datetime.timezone.utc)
     if handoff_due(start, now):
-        say("handoff due: lead since %s UTC (%s), over %d days; hand off at the next quiet point"
+        say("handoff due: lead since %s UTC (%s), over %d days; hand off at the next quiet point, starting with "
+            "factory handoff plan"
             % (stamp, source, HANDOFF_DAYS))
         return 3
     say("handoff not due: lead since %s UTC (%s); due after %s UTC"
         % (stamp, source, (start + datetime.timedelta(days=HANDOFF_DAYS)).strftime("%Y-%m-%d %H:%M")))
     return 0
+
+
+# --- handoff plan, handoff check -------------------------------------------------------------------------------------
+# factory handoff plan and check: the handoff record of factory-lead › Handing off and Taking over, as a command. Both
+# only read: the status issue and its comments (status_board(), as handoff-due), the clock, the repository's name and the
+# runtime adapter's declaration of the record. They post nothing, change no state and give nobody the lead: `plan`
+# cannot stop two outgoing leads that run it at the same moment, and `check` is advice.
+#
+# The split. Core, here: the heading, the title form "Lead Agent #<n> (<date>)", the number's arithmetic, the Compound
+# field, and "every field is filled in". The adapter, in runtime/<name>/handoff-record.yaml: its fields, their first
+# text and hints, what a field must contain, and the names of the states. The core names no runtime: it takes the one
+# adapter that declares a record, or the one --runtime names when several do; it never picks one of several.
+#
+# handoff-record.yaml, every key (an unknown or missing one refuses the file, so a typo never drops a rule):
+#   outgoing, new, state   the names of the fields that name the outgoing lead, the new lead, and the state
+#   pending                the states of a handoff that still goes on, in order; the first one is the State field's text
+#   done, stopped          the state that ends a handoff, and the one of a handoff that was given up
+#   with_state             fields that arrived together with the state: a record that has one of them but no state is
+#                          damaged; a record with none of them is from before there was a state. [] when every record
+#                          of this adapter has had a state
+#   fields                 in order, each: name; text (filled in by plan; {title}, {n} and {repo} are replaced, {repo}
+#                          is <owner>-<name>); hint (an HTML comment, so it never counts as an answer); needs: a list of
+#                          {say, match, from}: the regex `match` must be found in the field, from the state `from` on
+#                          (always, without it); it takes in the whole value, up to what ends it, so that a cut-off or
+#                          longer value does not pass. The `new` field has its title as `{title}` in backticks, and has
+#                          a need from `done`: what shows that the new lead's thread is in the record. A group named
+#                          `id` in that regex is the thread's id: one that the outgoing field has too does not count
+#
+# Reading a record (handoff_fields()): HTML comments and fenced blocks are left out first. A field starts at column 0 as
+# `- **<Name>:** text` (or `**<Name>**:`), or as a heading `### <Name>`, with an optional `:` or `(note)`; letter case
+# does not count. Every declared field and Compound is a boundary, and so is another labelled bullet (for a bullet) or a
+# heading of the same or a higher level. A field with no letter or digit is empty; one that appears twice has no value.
+#
+# One value per field, in one place, read whole; everything else in the field is a note for people and decides nothing:
+#   state            the name the field starts with, up to one of `, ; : . ( [`, a dash, a line break or the end
+#   planned title    the first text between backticks in the new lead's field
+#   end date         in the outgoing lead's field, its title from `Lead Agent #` to the closing bracket, however marked;
+#                    of several, the one with the highest number, leaving out the planned title's number
+#   what a need asks the match of its regex, wherever the field has it
+# A note may name any state or title. That is safe because no single word ends a handoff: the done state also needs the
+# new lead's thread in the record, and the stopped state needs the stopped heading (handoff_outcome()).
+
+HANDOFF_ADAPTER = "handoff-record.yaml"
+COMPOUND_FIELD = "Compound"
+COMPOUND_HINT = "what the factory-compound run decided, with links; or none, and why"
+HANDOFF_DRIFT = 30       # minutes a heading's time may be from the post: writing the record takes some, a slip more
+STOPPED_HEAD = re.compile(r"[#*\s]*(?:🤖 Lead:[*\s]*)?Stopped lead handoff\b(.*)")
+HANDOFF_FORM = re.compile(r"[#*\s]*(?:🤖 Lead:[*\s]*)?(?:Lead|Stopped lead) handoff "
+                          r"([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}) UTC[*\s]*")
+HANDOFF_LIKE = re.compile(r"\bhand-?\s?off\b", re.IGNORECASE)
+RECORD_FENCE = re.compile(r"^[ \t>]*(?:[-*+][ \t]+)?(`{3,}(?!.*`)|~{3,})")
+# (?<![^\W_]): a title or number starts a word, and an underscore before it is Markdown's mark, not a letter of it.
+LEAD_TITLE = re.compile(r"(?<![^\W_])Lead Agent #([1-9][0-9]{0,5}) \(([0-9]{4}-[0-9]{2}-[0-9]{2})\)")
+LEAD_TITLE_ENDED = re.compile(r"Lead Agent #[0-9]+ \(([0-9]{4}-[0-9]{2}-[0-9]{2}) → ([0-9]{4}-[0-9]{2}-[0-9]{2})\)")
+LEAD_TITLE_START = re.compile(r"(?<![^\W_])Lead Agent #([0-9]{1,6})(?![0-9])(?: \([^()\n]*\))?")
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+LEAD_NUMBER = re.compile(r"(?<![^\W_])lead(?:[ \t]+agent)?[ \t]+#?([1-9][0-9]{0,5})(?![0-9-]|\.[0-9])", re.IGNORECASE)
+LABELLED = re.compile(r"[-*+][ \t]+\*\*[^*]+(?::\*\*|\*\*[ \t]*:)")
+RECORD_HEADING = re.compile(r"(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
+FIELD_NAME = re.compile(r"[^\W\d_][\w '/-]{0,59}")
+RUNTIME_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+RECORD_SLOT = re.compile(r"\{(?:title|n|repo)\}")
+POST_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z")
+
+
+def same_name(name):
+    """A field's or state's name for comparing: no letter case, one space between words."""
+    return " ".join(name.split()).casefold()
+
+
+def real_day(day):
+    try:
+        datetime.datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
+def handoff_adapter(name):
+    """The handoff record as the runtime adapter declares it, checked whole before anything uses it: the adapter `name`,
+    or the only one that declares a record. Stop (exit 1) when there is none, when several do and none is named, and
+    when the file is not exactly what the section's comment says."""
+    top = os.path.dirname(HERE)                     # core/ in the factory repo, .factory/ in a project
+    root = os.path.join(os.path.dirname(top) if os.path.basename(top) == "core" else top, "runtime")
+    try:
+        found = sorted(d for d in os.listdir(root) if os.path.isfile(os.path.join(root, d, HANDOFF_ADAPTER)))
+    except OSError:
+        found = []
+    if name is None and len(found) > 1:
+        raise Stop("cannot tell (several runtime adapters declare a handoff record: %s; name yours with --runtime)"
+                   % ", ".join(found))
+    if not found or name not in [None] + found:
+        raise Stop("cannot tell (%s declares a handoff record, runtime/<adapter>/%s%s)" % (
+            "no runtime adapter" if name is None else "no runtime adapter %s" % name, HANDOFF_ADAPTER,
+            "; these do: " + ", ".join(found) if found else ""))
+    name = name or found[0]
+
+    def bad(why):
+        raise Stop("cannot tell (runtime/%s/%s cannot be used: %s)" % (name, HANDOFF_ADAPTER, why))
+
+    def text(value, what, optional=False):
+        if value is None and optional:
+            return ""
+        if not isinstance(value, str) or not value.strip() or CONTROL.search(value) or "<!--" in value or "-->" in value:
+            bad("%s is not one line of text" % what)
+        return value.strip()
+
+    def names(value, what):
+        if not isinstance(value, list) or not value:
+            bad("%s is not a list of names" % what)
+        out = [text(v, "an entry of %s" % what) for v in value]
+        if len(set(map(same_name, out))) != len(out):
+            bad("%s holds a name twice" % what)
+        return out
+
+    def keys(value, what, required, optional=()):
+        if not isinstance(value, dict):
+            bad("%s is not a mapping" % what)
+        for k in required:
+            if k not in value:
+                bad("%s has no %s" % (what, k))
+        for k in value:
+            if k not in required and k not in optional:
+                bad("%s has a key that is not known (not shown)" % what)
+
+    try:
+        doc = load_yaml(os.path.join(root, name, HANDOFF_ADAPTER))
+    except Refused as e:
+        bad(one_line(str(e)))
+    except (OSError, ValueError, RecursionError):
+        bad("it cannot be read")
+    keys(doc, "the file", ("outgoing", "new", "state", "pending", "done", "stopped", "with_state", "fields"))
+    pending, done, stopped = names(doc["pending"], "pending"), text(doc["done"], "done"), text(doc["stopped"], "stopped")
+    states = pending + [done, stopped]
+    if len(set(map(same_name, states))) != len(states) or not all(FIELD_NAME.fullmatch(s) for s in states):
+        bad("the states are not different names")
+    if not isinstance(doc["fields"], list) or not doc["fields"]:
+        bad("fields is not a list")
+    fields = []
+    for k, f in enumerate(doc["fields"], 1):
+        what = "field %d" % k
+        keys(f, what, ("name",), ("text", "hint", "needs"))
+        field = {"name": text(f["name"], "the name of " + what), "text": text(f.get("text"), "the text of " + what, True),
+                 "hint": text(f.get("hint"), "the hint of " + what, True), "needs": []}
+        if not FIELD_NAME.fullmatch(field["name"]):
+            bad("%s has a name that is not plain words" % what)
+        if not field["text"] and not field["hint"]:
+            bad("%s has neither a text nor a hint" % what)
+        if re.search(r"[{}]", RECORD_SLOT.sub("", field["text"])):
+            bad("%s uses a placeholder that is not {title}, {n} or {repo}" % what)
+        needs = f.get("needs", [])
+        if not isinstance(needs, list) or ("needs" in f and not needs):
+            bad("the needs of %s are not a list" % what)
+        for need in needs:
+            keys(need, "a need of " + what, ("say", "match"), ("from",))
+            say_, match = text(need["say"], "say of " + what), text(need["match"], "match of " + what)
+            start = need.get("from")
+            if "from" in need and start not in pending + [done]:
+                bad("%s has a from that is not a state of a handoff that goes on" % what)
+            try:
+                rx = re.compile(match)
+                if rx.search(""):
+                    bad("%s has a match that any text meets" % what)
+            except (re.error, OverflowError, RecursionError):
+                bad("%s has a match that is not a regular expression" % what)
+            if start is not None and rx.search(field["text"]):
+                bad("%s has a match that its own text already meets" % what)
+            field["needs"].append({"say": say_, "rx": rx, "from": start})
+        fields.append(field)
+    known = [same_name(f["name"]) for f in fields]
+    if len(set(known)) != len(known):
+        bad("two fields have the same name")
+    if same_name(COMPOUND_FIELD) in known:
+        bad("the field %s is the core's own" % COMPOUND_FIELD)
+    roles = {}
+    for role in ("outgoing", "new", "state"):
+        wanted = same_name(text(doc[role], role))
+        if wanted not in known or wanted in roles.values():
+            bad("%s does not name a field of its own" % role)
+        roles[role] = wanted
+    by_name = dict(zip(known, fields))
+    with_state = [same_name(n) for n in names(doc["with_state"], "with_state")] if doc["with_state"] != [] else []
+    if any(n not in known or n in roles.values() for n in with_state):
+        bad("with_state names something that is not a field, or the outgoing, new or state field")
+    adapter = {"fields": fields, "names": known + [same_name(COMPOUND_FIELD)], "pending": pending, "done": done,
+               "stopped": stopped, "states": states, "with_state": with_state, "new_field": by_name[roles["new"]],
+               "state_name": by_name[roles["state"]]["name"]}
+    adapter.update(roles)
+    if handoff_state(by_name[roles["state"]]["text"], adapter) != pending[0]:
+        bad("the text of the state field is not the first pending state")
+    if "`{title}`" not in adapter["new_field"]["text"]:
+        bad("the text of the new lead's field has no {title} between backticks")
+    if not any(need["from"] == done for need in adapter["new_field"]["needs"]):
+        bad("the new lead's field has no need from the state %s" % done)
+    return adapter
+
+
+def handoff_state(value, adapter):
+    """The state a State field holds, as the adapter spells it, or None: the name the field starts with, up to a
+    delimiter or the end. What follows the delimiter is a note, never read, whatever states it names. `probingXYZ`,
+    `handed overish`, `probing or granted` and `not probing` start with no state."""
+    names = sorted(adapter["states"], key=len, reverse=True)
+    m = re.match(r"""\s*(?:[-+][ \t]+)?[\s*_`"“”]*(%s)(?![^\W_]|-)[*_`"“”]*[ \t]*(?:[,;:.(\[–—\n]|-[ \t]|\Z)"""
+                 % "|".join(r"\s+".join(map(re.escape, s.split())) for s in names), value, re.IGNORECASE)
+    return {same_name(s): s for s in names}[same_name(m.group(1))] if m else None
+
+
+def handoff_fields(body, names):
+    """The record's fields: {name: [each occurrence's text]} for the canonical `names` (the adapter's and Compound), as
+    the section's comment says."""
+    label = "|".join(r"[ \t]+".join(map(re.escape, n.split())) for n in sorted(names, key=len, reverse=True))
+    bullet = re.compile(r"[-*+][ \t]+\*\*[ \t]*(%s)[ \t]*(?::[ \t]*\*\*|\*\*[ \t]*:)(.*)" % label, re.IGNORECASE)
+    title = re.compile(r"\**(%s)[ \t]*(?:\*\*)?:?(?:\*\*)?(?:[ \t]*\(.*\))?\**:?" % label, re.IGNORECASE)
+    found, lines, level, blank = {n: [] for n in names}, None, 0, False      # level 0: inside a bullet's field
+
+    def start(name):
+        found[same_name(name)].append([])
+        return found[same_name(name)][-1]
+    for line in report_text(body, RECORD_FENCE).splitlines():
+        m = bullet.fullmatch(line)
+        if m:
+            lines, level, blank = start(m.group(1)), 0, False
+            lines.append(m.group(2))
+            continue
+        h = RECORD_HEADING.fullmatch(line)
+        if h:
+            m = title.fullmatch(h.group(2))
+            if m:
+                lines, level = start(m.group(1)), len(h.group(1))
+            elif len(h.group(1)) <= level or not level:
+                lines = None
+            continue                    # a heading's own words are never a field's text
+        if lines is None:
+            continue
+        if not level and not line.strip():
+            blank = True
+        elif not level:
+            if line[0] not in " \t" and (LABELLED.match(line) or (blank and not re.match(r"[-*+][ \t]|[0-9]+[.)][ \t]",
+                                                                                         line))):
+                lines = None            # the next item, or a paragraph after the list: not this field's text
+                continue
+            blank = False
+        lines.append(line)
+    return {n: ["\n".join(v) for v in values] for n, values in found.items()}
+
+
+def filled(value):
+    return re.search(r"[^\W_]", value) is not None
+
+
+def handoff_record(comment, adapter):
+    """One comment of the status issue, read as a handoff record: its link, times, heading (`kind`: "lead", "stopped" or
+    None), fields, state, and whether it is an attempt at a handoff: headed as one, or a comment whose first line speaks
+    of a handoff and that has both leads' fields (a record in the wrong words must not hide behind an older one)."""
+    first = first_line(comment["body"])
+    r = {"url": comment["url"] or "a comment without a link", "created": None, "first": first,
+         "kind": "stopped" if STOPPED_HEAD.match(first) else "lead" if HANDOFF_HEAD.match(first) else None,
+         "fields": handoff_fields(comment["body"], adapter["names"])}
+    if comment["created"] and POST_TIME.fullmatch(comment["created"]):
+        try:
+            r["created"] = datetime.datetime.strptime(comment["created"][:19], "%Y-%m-%dT%H:%M:%S").replace(
+                tzinfo=datetime.timezone.utc)
+        except ValueError:
+            pass
+    state = the_field(r, adapter["state"])
+    r["state"] = handoff_state(state, adapter) if state else None
+    r["attempt"] = bool(r["kind"] or (HANDOFF_LIKE.search(first) and r["fields"][adapter["outgoing"]]
+                                      and r["fields"][adapter["new"]]))
+    return r
+
+
+def the_field(r, name):
+    """A field's text when it is there once and filled in, else None."""
+    values = r["fields"][name]
+    return values[0] if len(values) == 1 and filled(values[0]) else None
+
+
+def outgoing_id(need, value, r, adapter):
+    """The id a need of the new lead's field finds in `value`, when the outgoing lead's field has every id it finds
+    there: then the new lead's own is not in the record. Else None, as for a need whose regex has no group `id`."""
+    if need["from"] != adapter["done"] or "id" not in need["rx"].groupindex:
+        return None
+    ids = [m.group("id") for m in need["rx"].finditer(value)]
+    old = {m.group("id") for v in r["fields"][adapter["outgoing"]] for m in need["rx"].finditer(v)}
+    return ids[0] if ids and old.issuperset(ids) else None
+
+
+def new_lead_named(r, adapter):
+    """Whether the record holds what the new lead's field needs once the handoff is done: its own thread."""
+    value = the_field(r, adapter["new"])
+    return value is not None and all(need["rx"].search(value) and outgoing_id(need, value, r, adapter) is None
+                                     for need in adapter["new_field"]["needs"] if need["from"] == adapter["done"])
+
+
+def found(text, limit=100):
+    """What a record holds, for a repair line: one line, in quotes, cut short."""
+    text = one_line(text)
+    return '"%s"' % (text if len(text) <= limit else text[:limit] + "...") if filled(text) else "nothing"
+
+
+def handoff_outcome(r, adapter):
+    """How an attempt stands: ("ended" | "pending" | "unclear", why). A new attempt may follow only an ended one, and
+    ended is always shown by the record, never taken from what it does not say: the done state with the new lead's
+    thread, the stopped state under a stopped heading, or, in a record from before there was a state, that thread."""
+    state, stopped = r["state"], r["kind"] == "stopped"
+    if r["fields"][adapter["state"]]:
+        if state is None:
+            values = r["fields"][adapter["state"]]
+            return "unclear", ("it has %d %s fields" % (len(values), adapter["state_name"]) if len(values) > 1 else
+                               "its %s field does not start with a state: found %s"
+                               % (adapter["state_name"], found(first_line(values[0]))))
+        if stopped != (state == adapter["stopped"]):
+            return "unclear", "its heading and its state (%s) disagree" % state
+        if state in adapter["pending"]:
+            return "pending", "state %s" % state
+        if state == adapter["done"] and not new_lead_named(r, adapter):
+            return "unclear", "its state is %s, but it does not name the new lead's thread" % state
+        return "ended", "state %s" % state
+    if (r["kind"] == "lead" and adapter["with_state"] and new_lead_named(r, adapter)
+            and not any(r["fields"][n] for n in adapter["with_state"])):
+        return "ended", "a record from before there was a state, which names the new lead's thread"
+    return "unclear", "it has no %s field" % adapter["state_name"]
+
+
+def planned_title(r, adapter):
+    """The planned title: ((title, number), None), or (None, what was expected and found). It is the first text between
+    backticks in the new lead's field, where plan writes it, and all of it; a title later in the field is a note."""
+    span = CODE_SPAN.search(the_field(r, adapter["new"]) or "")
+    m = LEAD_TITLE.fullmatch(span.group(2)) if span else None
+    if m and real_day(m.group(2)):
+        return (m.group(0), int(m.group(1))), None
+    return None, ('expected the planned title "Lead Agent #<n> (<YYYY-MM-DD>)" between the first backticks, found %s'
+                  % found(span.group(2) if span else ""))
+
+
+def lead_number(r, adapter):
+    """The number of the newest lead the record names, or None: the planned title's. Without a readable one, the highest
+    that the new lead's field could mean (in a title of today, or in any older form on its first line), else that the
+    outgoing lead's field could: a number too many is skipped, a number used twice makes two leads of one name."""
+    planned = planned_title(r, adapter)[0]
+    if planned:
+        return planned[1]
+    for name in (adapter["new"], adapter["outgoing"]):
+        numbers = [int(n) for v in r["fields"][name] for n in LEAD_NUMBER.findall(first_line(v))
+                   + [m.group(1) for m in LEAD_TITLE.finditer(v)]]
+        if numbers:
+            return max(numbers)
+    return None
+
+
+def handoff_args(args, usage, flags):
+    """({flag: value}, [the other arguments]) of a handoff verb; every flag takes a value, once."""
+    values, rest, i = {}, [], 0
+    while i < len(args):
+        flag, eq, value = args[i].partition("=")
+        if flag in flags:
+            if not eq:
+                i += 1
+                value = args[i] if i < len(args) else ""
+            if flag in values or not value.strip():
+                raise Stop("%s takes one value, once; usage: %s" % (flag, usage), 64)
+            values[flag] = value.strip()
+        elif args[i].startswith("-"):
+            raise Stop("unknown argument (not shown); usage: %s" % usage, 64)
+        else:
+            rest.append(args[i])
+        i += 1
+    if "--runtime" in values and not RUNTIME_NAME.fullmatch(values["--runtime"]):
+        raise Stop("--runtime is the name of a folder under runtime/; usage: %s" % usage, 64)
+    return values, rest
+
+
+def handoff_board(runtime):
+    """(project, adapter, the status issue's number, every comment of it read as a record, oldest first)."""
+    project = Project()
+    adapter = handoff_adapter(runtime)
+    use_remote_repo(project, any_checkout=True)
+    issue, comments = status_board(StatusGitHub(project))
+    return project, adapter, issue["number"], [handoff_record(c, adapter) for c in comments]
+
+
+def handoff_plan(args, usage):
+    values, rest = handoff_args(args, usage, ("--highest", "--runtime"))
+    highest = values.get("--highest", "")
+    if rest or not re.fullmatch(r"none|[1-9][0-9]{0,5}", highest):
+        raise Stop("give the highest number among the lead thread titles (--highest <k>), or --highest none when the "
+                   "whole list was read and none has a number; the runtime adapter's handoff says how to find it; "
+                   "usage: %s" % usage, 64)
+    project, adapter, _, records = handoff_board(values.get("--runtime"))
+    last = next((r for r in reversed(records) if r["attempt"]), None)
+    if last:
+        how, why = handoff_outcome(last, adapter)
+        planned, why_not = planned_title(last, adapter)
+        planned = 'planned title "%s"' % planned[0] if planned else "no readable planned title: " + why_not
+        if how == "pending":
+            raise Stop("a handoff is pending (%s, %s, %s): resume that attempt from its state, with its saved title and "
+                       "launch id, as the runtime adapter's handoff says; nothing new was planned. A state is written "
+                       "only when the adapter's steps have reached it, never to make plan succeed"
+                       % (last["url"], why, planned), 3)
+        if how == "unclear":
+            raise Stop("the latest handoff record does not say how its handoff ended (%s: %s; %s): nothing new was "
+                       "planned, since that attempt may have started a lead. Look for its thread with the runtime "
+                       "adapter's search before a retry, then write into that record the state its steps have really "
+                       "reached, and go on from there" % (last["url"], why, planned), 3)
+    recorded = lead_number(last, adapter) if last else None
+    seen = None if highest == "none" else int(highest)
+    n = max(recorded or 0, seen or 0) + 1
+    now = datetime.datetime.now(datetime.timezone.utc)
+    day = now.astimezone().strftime("%Y-%m-%d")     # the machine's local date; the heading's time is UTC
+    title = "Lead Agent #%d (%s)" % (n, day)
+    fill = {"{title}": title, "{n}": str(n), "{repo}": project.repo().replace("/", "-")}
+    out = ["## Lead handoff %s UTC" % now.strftime("%Y-%m-%d %H:%M"), ""]
+    for f in adapter["fields"] + [{"name": COMPOUND_FIELD, "text": "", "hint": COMPOUND_HINT}]:
+        out.append(" ".join(["- **%s:**" % f["name"]]
+                            + ([RECORD_SLOT.sub(lambda m: fill[m.group(0)], f["text"])] if f["text"] else [])
+                            + (["<!-- %s -->" % f["hint"]] if f["hint"] else [])))
+    for ln in out:
+        say(ln)
+    note('factory handoff plan: lead #%d (highest in the record: %s, in the titles: %s), local date %s, title "%s"; '
+         "nothing was posted" % (n, recorded or "none", seen or "none", day, title))
+    return 0
+
+
+def handoff_problems(r, before, adapter, title):
+    """What to repair in a record, one line each: its heading, each field, the new lead's title and number."""
+    out, state = [], r["state"]
+    planned, why_not = planned_title(r, adapter)
+    word = "Stopped lead handoff" if state == adapter["stopped"] else "Lead handoff"
+    m = HANDOFF_FORM.fullmatch(r["first"])
+    if not m or (r["kind"] == "stopped") != (state == adapter["stopped"]):
+        out.append('heading: expected "%s <YYYY-MM-DD HH:MM> UTC"%s, found %s'
+                   % (word, " (the state is %s)" % state if m and state else "", found(r["first"])))
+    if m:
+        try:
+            at = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            out.append("heading: %s UTC is not a real time" % m.group(1))
+        else:
+            if r["created"] is None:
+                note("factory handoff check: GitHub gave no time for the comment, so the heading's time was not compared")
+            else:
+                away = int(abs((at - r["created"]).total_seconds()) // 60)
+                if away > HANDOFF_DRIFT:
+                    out.append("heading: its time is %d minutes from when the record was posted (%s UTC)"
+                               % (away, r["created"].strftime("%Y-%m-%d %H:%M")))
+    order = adapter["pending"] + [adapter["done"]]
+    for f in adapter["fields"] + [{"name": COMPOUND_FIELD, "needs": []}]:
+        name = same_name(f["name"])
+        values = r["fields"][name]
+        if len(values) > 1:
+            out.append("twice: %s is there %d times; keep one" % (f["name"], len(values)))
+        elif not values:
+            out.append('missing: %s (a line "- **%s:** ...")' % (f["name"], f["name"]))
+        elif not filled(values[0]):
+            out.append('empty: %s (write "none" when there is nothing)' % f["name"])
+        else:
+            for need in f["needs"]:
+                due = need["from"] is None or (state in order and order.index(state) >= order.index(need["from"]))
+                if due and not need["rx"].search(values[0]):
+                    out.append("%s: expected %s, found %s" % (f["name"], need["say"], found(values[0])))
+                elif due and name == adapter["new"] and outgoing_id(need, values[0], r, adapter):
+                    out.append("%s: expected %s that the outgoing lead's field does not have, found only %s"
+                               % (f["name"], need["say"], found(outgoing_id(need, values[0], r, adapter))))
+            if name == adapter["state"] and state is None:
+                out.append("%s: expected the field to start with one of %s, then a comma, semicolon, colon, full stop, "
+                           "bracket, dash or line break before any note, found %s"
+                           % (f["name"], ", ".join(adapter["states"]), found(first_line(values[0]))))
+            if name == adapter["outgoing"] and state == adapter["done"]:
+                # Its own title has the highest number there but the new lead's: a note may name both that and older ones.
+                titles = [(int(m.group(1)), m.group(0)) for m in LEAD_TITLE_START.finditer(values[0])
+                          if not planned or int(m.group(1)) != planned[1]]
+                own = [t for n, t in titles if n == max(titles)[0]]
+                ends = [e for e in map(LEAD_TITLE_ENDED.fullmatch, own) if e]
+                if own and not any(real_day(e.group(1)) and real_day(e.group(2)) for e in ends):
+                    out.append('%s: expected its title with the end date, "Lead Agent #<n> (<start> → <end>)", found %s'
+                               % (f["name"], found(own[-1])))
+            if name == adapter["new"] and not planned:
+                out.append("%s: %s" % (f["name"], why_not))
+    earlier = lead_number(before, adapter) if before else None
+    if planned and earlier and planned[1] <= earlier:
+        out.append("%s: #%d is not above #%d, the number in the record before it"
+                   % (adapter["new_field"]["name"], planned[1], earlier))
+    if title is not None and planned and one_line(title) != planned[0]:
+        out.append('title: this thread is "%s", the record plans "%s"; rename no other thread'
+                   % (one_line(title)[:200], planned[0]))
+    return out
+
+
+def handoff_check(args, usage):
+    values, rest = handoff_args(args, usage, ("--title", "--runtime"))
+    if len(rest) > 1 or (rest and not POSTED_COMMENT.fullmatch(rest[0])):
+        raise Stop("give one comment id or link, or none for the latest record; usage: %s" % usage, 64)
+    _, adapter, number, records = handoff_board(values.get("--runtime"))
+    # A handoff given up in good order is no lead's record: the latest one is the latest attempt but those.
+    live = [r for r in records if r["attempt"]
+            and not (r["kind"] == "stopped" and r["state"] == adapter["stopped"])]
+    if rest:
+        cid = POSTED_COMMENT.fullmatch(rest[0]).group(1)
+        r = next((x for x in records if x["url"].endswith("#issuecomment-" + cid)), None)
+        if r is None:
+            say("record: this comment is not on the status issue #%d" % number)
+            return 2
+    elif not live:
+        say("record: there is no Lead handoff record on the status issue #%d" % number)
+        return 2
+    else:
+        r = live[-1]
+    if r["kind"] == "stopped" and r["state"] == adapter["stopped"]:
+        say("record: this handoff was stopped; no lead resumes from it (%s)" % r["url"])
+        return 2
+    at = records.index(r)
+    before = next((x for x in reversed(records[:at]) if x["attempt"]), None)
+    problems = handoff_problems(r, before, adapter, values.get("--title"))
+    if live and records.index(live[-1]) > at:
+        problems.append("record: a newer Lead handoff record exists: %s" % live[-1]["url"])
+    for line in problems:
+        say(line)
+    if problems:
+        note("factory handoff check: %d to repair in %s; advice only, it changes nobody's role"
+             % (len(problems), r["url"]))
+        return 2
+    say("handoff record complete: %s (state %s)" % (r["url"], r["state"]))
+    return 0
+
+
+def cmd_handoff(args):
+    usage = COMMANDS["handoff"][1]
+    if any(a in ("-h", "--help") for a in args):
+        say(usage)
+        return 0
+    verb = args[0] if args else ""
+    if verb not in ("plan", "check"):
+        raise Stop("say plan or check; usage: %s" % usage, 64)
+    try:
+        return (handoff_plan if verb == "plan" else handoff_check)(args[1:], usage)
+    except (Stop, GitHubError) as e:     # one message, and exit 1 always says "cannot tell"
+        why, code = one_line(str(e)), getattr(e, "code", 1)
+        if code == 1 and not why.startswith("cannot tell"):
+            why = "cannot tell (%s)" % why
+        note("factory handoff %s: %s" % (verb, why))
+        return code
 
 
 # --- ready -----------------------------------------------------------------------------------------------------------
@@ -2652,6 +3286,293 @@ def _child_start(group, mask):
     return start
 
 
+# --- stop: the runs a caller can stop (#933) ---------------------------------------------------------------------------
+# factory verify and factory lock heavy -- <command> each make a run id, give it to their commands as FACTORY_RUN_ID,
+# print it on their start line next to the pid, and keep a record of it in ~/.factory/runs/<id>.json (the folders
+# 0700, the file 0600, on this machine only): the id, the command, the pid, the worktree the run started in
+# (queue_folder(): the nearest folder at or above the working folder that holds a .git, resolved) and the process's
+# start time as ps gives it. The run holds a POSIX write lock (fcntl) on the record from before it appears under its
+# name until it ends, and removes it on every way out, a stop signal before its own handlers included (run_cleanup).
+# A POSIX lock belongs to the process that holds it and is never inherited, and the system names that process
+# (F_GETLK); while it holds the lock its pid cannot be reused. So factory stop signals only the lock's holder, and only
+# when the holder is the pid the record names, that pid has the recorded start time, and the record's worktree is the
+# caller's: a crafted record held by another process, or a reused pid, is never signalled. A record with no lock on it
+# is a dead run's, never trusted: refused and removed. Every worktree's run has the same command line, so a PID read
+# from a process list can be another worktree's run. SIGINT first, SIGTERM after the grace period, never SIGKILL; the
+# run passes each on to its command's process group and ends only once that whole group is gone.
+RUNS_DIR = "runs"
+RUN_ID = re.compile(r"[0-9a-f]{16}")
+RUN_MAX = 4096          # bytes of a run record read at most; a longer one cannot be read
+RUN_KEYS = {"run", "command", "pid", "worktree", "start"}
+STOP_GRACE = 30         # seconds factory stop waits after SIGINT, and again after SIGTERM (FACTORY_STOP_GRACE)
+# struct flock as F_GETLK fills it, per system, with the C struct's full size (Linux: 4 bytes of tail padding, which
+# struct does not add by itself); another system cannot tell a lock's holder, so factory stop refuses.
+FLOCK_LAYOUT = {"darwin": ("@qqihh", ("start", "len", "pid", "type", "whence")),
+                "linux": ("@hhqqi4x", ("type", "whence", "start", "len", "pid"))}
+
+
+def proc_start(pid):
+    """The start time of process `pid` as ps gives it (ps -o lstart=, to the second), or None when ps cannot tell
+    (no such process, no ps)."""
+    try:
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C"), timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = " ".join(p.stdout.decode("utf-8", "replace").split())
+    return text if p.returncode == 0 and 0 < len(text) <= 64 else None
+
+
+def lock_holder(fd):
+    """The pid holding a POSIX lock on the open file `fd`, 0 when nobody does; Stop when this system cannot tell."""
+    layout = FLOCK_LAYOUT.get(sys.platform if sys.platform != "linux2" else "linux")
+    if layout is None:
+        raise Stop("this system's lock records (struct flock) are not known here, so the run's process cannot be told; "
+                   "nothing was stopped", 3)
+    fmt, names = layout
+    query = dict(type=fcntl.F_WRLCK, whence=os.SEEK_SET, start=0, len=0, pid=0)
+    try:
+        got = fcntl.fcntl(fd, fcntl.F_GETLK, struct.pack(fmt, *(query[k] for k in names)))
+    except OSError as e:
+        raise Stop("the lock on the run's record cannot be read (%s); nothing was stopped" % e.__class__.__name__, 3)
+    lock = dict(zip(names, struct.unpack(fmt, got)))
+    return 0 if lock["type"] == fcntl.F_UNLCK else lock["pid"]
+
+
+def _runs_folder(paths, create):
+    """~/.factory/runs/ as a folder descriptor, every folder from ~/.factory down opened and checked by
+    factory-safe-paths.py's rule (created 0700 when missing and `create`); None when missing otherwise."""
+    fds = [paths.open_home("the run records (~/.factory/%s/)" % RUNS_DIR)]
+    try:
+        for name, where in ((".factory", "~/.factory"), (RUNS_DIR, "~/.factory/" + RUNS_DIR)):
+            fd = paths.open_at(fds[-1], name, where, True, create)
+            if fd is None:
+                return None
+            fds.append(fd)
+        return fds.pop()
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+class RunRecord:
+    """This run's id and record (the comment above). begin() makes both, or leaves `id` None with `why` saying why (the
+    run then goes on without them); remove() takes the record away, under its final or its temporary name. Both are
+    safe to call when the other failed, and remove() more than once."""
+
+    def __init__(self):
+        self.id = self.why = self.fd = self.folder = None
+        self.names = []
+
+    def begin(self, command):
+        try:
+            self._write(command)
+        except Exception as e:  # Unsafe, OSError, Stop, a broken helper: the run goes on, only factory stop is lost
+            self.why = getattr(e, "message", None) or str(e) or e.__class__.__name__
+            self.remove()
+            self.id = None
+            os.environ.pop("FACTORY_RUN_ID", None)      # never a caller's id for this run's commands
+        return self
+
+    def _write(self, command):
+        paths = _load_paths()
+        worktree = queue_folder()
+        if worktree is None:
+            raise Stop("its working folder cannot be told")
+        start = proc_start(os.getpid())
+        if start is None:
+            raise Stop("ps does not give this process's start time")
+        self.id = run = secrets.token_hex(8)
+        self.folder = _runs_folder(paths, True)
+        where = "~/.factory/%s/" % RUNS_DIR
+        new, name = ".new-%s" % run, "%s.json" % run
+        self.names = [new]                           # from the moment it may exist, remove() takes it away
+        self.fd = paths.open_at(self.folder, new, where + new, False, True, write=True, exclusive=True)
+        fcntl.lockf(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # held until remove() closes it, or the process ends
+        data = json.dumps({"run": run, "command": command, "pid": os.getpid(), "worktree": worktree,
+                           "start": start}).encode() + b"\n"
+        while data:
+            data = data[os.write(self.fd, data):]
+        self.names = [new, name]
+        os.rename(new, name, src_dir_fd=self.folder, dst_dir_fd=self.folder)
+        os.environ["FACTORY_RUN_ID"] = run
+
+    def remove(self):
+        try:
+            for name in self.names:
+                if self.fd is not None and _same_file(name, self.fd, self.folder):
+                    try:
+                        os.unlink(name, dir_fd=self.folder)
+                    except OSError:
+                        pass
+        finally:
+            fds, self.fd, self.folder, self.names = (self.fd, self.folder), None, None, []
+            for fd in fds:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+
+@contextlib.contextmanager
+def run_cleanup(command):
+    """This run's record (RunRecord), for a `with`. A stop signal (SIGINT, SIGTERM, SIGHUP) that comes before the
+    run's own handlers, or after them, removes the record and then ends the process by that signal, as it would have
+    ended without the record; the run's own handlers (on_signals) take over in between and give these back after."""
+    run = RunRecord()
+
+    def stopped(signum, frame):
+        run.remove()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        os._exit(128 + signum)          # not reached: the signal's default action ends the process
+
+    old = on_signals(stopped)
+    try:
+        yield run.begin(command)
+    finally:
+        run.remove()
+        restore_signals(old)
+
+
+def _run_fields(fd, run):
+    """A run record's fields, decoded totally, or None when any field has the wrong type, size or value (text that is
+    not a path this system can use included), a field is missing or extra, or the id is not the record's name."""
+    try:
+        raw = os.pread(fd, RUN_MAX + 1, 0)
+        doc = json_total(raw) if len(raw) <= RUN_MAX else None
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or set(doc) != RUN_KEYS or doc["run"] != run or \
+            doc["command"] not in ("verify", "lock") or not _pid(doc["pid"]) or doc["pid"] >= 2 ** 31:
+        return None
+    wt, start = doc["worktree"], doc["start"]
+    if not isinstance(wt, str) or not isinstance(start, str) or not 0 < len(start) <= 64 or not start.isprintable():
+        return None
+    try:
+        if not os.path.isabs(wt) or "\0" in wt or len(os.fsencode(wt)) > MAX_FOLDER:
+            return None
+        doc["real"] = os.path.realpath(wt)
+    except (ValueError, OSError):           # UnicodeEncodeError is a ValueError: a lone surrogate the system refuses
+        return None
+    return doc
+
+
+def _stop_grace():
+    v = os.environ.get("FACTORY_STOP_GRACE")
+    if v is None:
+        return STOP_GRACE
+    if re.fullmatch(r"[1-9][0-9]{0,2}", v) and int(v) <= 600:
+        return int(v)
+    note("factory stop: FACTORY_STOP_GRACE is not a whole number of seconds from 1 to 600; it waits %d seconds"
+         % STOP_GRACE)
+    return STOP_GRACE
+
+
+def _run_ended(fd, seconds):
+    """True once nobody holds the record's lock (its run has ended) within `seconds`."""
+    deadline = time.monotonic() + seconds
+    while True:
+        if not lock_holder(fd):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def group_gone(pgid):
+    """True when no process is left in process group `pgid` (one this user may not signal counts as gone)."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return True
+    return False
+
+
+def wait_group(pgid):
+    """Wait until process group `pgid` is gone; the caller's handlers pass on any stop signal meanwhile."""
+    while not group_gone(pgid):
+        time.sleep(0.1)
+
+
+def cmd_stop(args):
+    usage = COMMANDS["stop"][1]
+    if args[:1] in (["-h"], ["--help"]):
+        say(usage)
+        say(COMMANDS["stop"][2])
+        return 0
+    if len(args) != 1 or not RUN_ID.fullmatch(args[0]):
+        raise Stop("give one run id, as the run's start line prints it (16 characters, 0-9 and a-f); usage: %s"
+                   % usage, 64)
+    run = args[0]
+    grace = _stop_grace()
+    here = queue_folder()
+    if here is None:
+        raise Stop("this working folder cannot be told, so no run can be matched to it; nothing was stopped", 3)
+    paths = _load_paths()
+    where = "~/.factory/%s/%s.json" % (RUNS_DIR, run)
+    folder = fd = None
+    try:
+        try:
+            folder = _runs_folder(paths, False)
+            fd = None if folder is None else paths.open_at(folder, "%s.json" % run, where, False, False)
+        except paths.Unsafe as e:
+            raise Stop("%s; nothing was stopped" % e, 3)
+        if fd is None:
+            raise Stop("no run %s is recorded on this machine: it has ended, or the id is wrong; nothing was stopped"
+                       % run, 3)
+        if not lock_holder(fd):
+            if _same_file("%s.json" % run, fd, folder):
+                try:
+                    os.unlink("%s.json" % run, dir_fd=folder)
+                except OSError:
+                    pass
+            raise Stop("run %s has ended: its record has no lock on it, so it is not trusted, and it was removed; "
+                       "nothing was stopped" % run, 3)
+        rec = _run_fields(fd, run)
+        if rec is None:
+            raise Stop("the record of run %s cannot be read as written; nothing was stopped" % run, 3)
+        if rec["real"] != here:
+            raise Stop("run %s started in another worktree (%s), not in this one (%s): a run is stopped only from its "
+                       "own worktree; nothing was stopped" % (run, ascii(rec["worktree"])[1:-1], here), 3)
+        pid = rec["pid"]
+        for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM")):
+            nothing = "nothing %s stopped" % ("was" if sig == signal.SIGINT else "more was")
+            if proc_start(pid) != rec["start"]:
+                if not lock_holder(fd):
+                    say("factory stop: run %s has ended" % run)
+                    return 0
+                raise Stop("pid %d of run %s does not have the start time its record holds, so it may be another "
+                           "process now and is not signalled; %s" % (pid, run, nothing), 3)
+            # The target is the lock's holder, read last: while it holds the lock its pid is not reused.
+            holder = lock_holder(fd)
+            if not holder:
+                say("factory stop: run %s has ended" % run)
+                return 0
+            if holder != pid:
+                raise Stop("the record of run %s names pid %d, but pid %d holds its lock, so neither is signalled; %s"
+                           % (run, pid, holder, nothing), 3)
+            try:
+                os.kill(holder, sig)
+            except ProcessLookupError:
+                pass
+            say("factory stop: run %s (%s, pid %d): %s sent; waiting up to %d seconds for it to end"
+                % (run, "factory " + rec["command"], pid, name, grace))
+            sys.stdout.flush()
+            if _run_ended(fd, grace):
+                say("factory stop: run %s has ended" % run)
+                return 0
+        raise Stop("run %s still runs %d seconds after SIGTERM; nothing more is sent (never SIGKILL): look at what it "
+                   "waits for" % (run, grace), 1)
+    finally:
+        for d in (fd, folder):
+            if d is not None:
+                os.close(d)
+
+
 # --- lock --------------------------------------------------------------------------------------------------------------
 
 def cmd_lock(args):
@@ -2676,9 +3597,14 @@ def cmd_lock(args):
         return lock_give_back()
     if len(args) < 3 or args[0] != "heavy" or args[1] != "--":
         raise Stop("give the pool and the command after --; usage: %s" % usage, 64)
-    argv = args[2:]
-    started("lock", "the wrapper of the command, before it waits for the heavy slot; SIGINT, SIGTERM and SIGHUP sent to "
-                    "this pid are passed on to the command's process group")
+    with run_cleanup("lock") as run:
+        started("lock", "the wrapper of the command, before it waits for the heavy slot; SIGINT, SIGTERM and SIGHUP sent "
+                        "to this pid are passed on to the command's process group", run)
+        return _lock_run(args[2:])
+
+
+def _lock_run(argv):
+    """factory lock heavy -- <command>: take a heavy slot, then run the command in a process group of its own."""
     slot = Slot("heavy", _limit_reader("heavy"))
     old = on_signals(_raise_on)
     try:
@@ -2697,7 +3623,10 @@ def cmd_lock(args):
             except (OSError, subprocess.SubprocessError):
                 raise Stop("the command could not start (not shown)", 126)
 
+            forwarded = []
+
             def forward(signum, frame):
+                forwarded.append(signum)
                 try:
                     os.killpg(child.pid, signum)
                 except OSError:
@@ -2706,6 +3635,10 @@ def cmd_lock(args):
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         rc = child.wait()
+        # Stopped: the run ends only once its whole process group is gone (a child may outlive the command that started
+        # it, ignoring the signal), passing on every later stop signal meanwhile; nothing is escalated here.
+        if forwarded:
+            wait_group(child.pid)
         return rc if rc >= 0 else 128 - rc
     except Signalled as e:
         raise Stop("stopped by signal %d before the command ran" % e.signum, 128 + e.signum)
@@ -3159,6 +4092,24 @@ def _kill_group(p):
             continue
 
 
+def _stop_group(p, signum):
+    """A stop signal came while a step ran: pass it, and every stop signal after it, on to the step's process group,
+    and wait until that whole group is gone. Nothing is escalated here and nothing sends SIGKILL: the stopper sends
+    SIGTERM after its own grace period (factory stop)."""
+    def forward(s, frame):
+        try:
+            os.killpg(p.pid, s)
+        except OSError:
+            pass
+    old = on_signals(forward)
+    try:
+        forward(signum, None)
+        p.wait()
+        wait_group(p.pid)
+    finally:
+        restore_signals(old)
+
+
 def run_step(step, cwd, env, log, slot):
     """Run one command with `sh -c` (a ci.external step: with its own `argv`, ext_argv) in the clean tree, its output
     (stdout and stderr) into `log`. `slot` is the heavy slot the run holds (taken by cmd_verify, or None): every
@@ -3178,8 +4129,11 @@ def run_step(step, cwd, env, log, slot):
             try:
                 signal.pthread_sigmask(signal.SIG_SETMASK, mask)
                 return p.wait()
+            except Signalled as e:
+                _stop_group(p, e.signum)
+                raise
             except BaseException:
-                _kill_group(p)
+                _kill_group(p)      # an error of this tool, not a stop: the step must not run on without it
                 raise
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
@@ -3644,7 +4598,13 @@ def cmd_verify(args):
                    "annotation on run <run>\", --why \"not in ci.pr\" or --why \"skip_paths only\"; nothing ran, nothing "
                    "was posted (without a pull request number, factory verify runs as a diagnostic and posts nothing)"
                    % n, 64)
-    started("verify", "verifying pull request #%d" % n if n is not None else "verifying the HEAD of this checkout")
+    with run_cleanup("verify") as run:
+        started("verify", "verifying pull request #%d" % n if n is not None else "verifying the HEAD of this checkout",
+                run)
+        return _verify(n, why, no_heavy)
+
+
+def _verify(n, why, no_heavy):
     project = Project()
     root = project.root
     github = GateGitHub(project)     # GitHub, with the gate's reads of a pull request's checks (ci.external)
@@ -4046,16 +5006,18 @@ def cmd_verify(args):
 #     history: its own check_problems, cut to that context (GateStatusReads), must find nothing before the first write,
 #     after the pending (set two seconds past the record's time, since GitHub's times are whole seconds) and after the
 #     success, each read back from GitHub first; mode on sets them through the broker's gate-status, and the checker
-#     judges the history it left. A failed read-back, write or judgement exits 1 and says the record is there and the
+#     judges the history it left. A failed status write or judgement exits 1 and says the record is there and the
 #     status does not back it, and what to do (factory gate <P> --status, or a new head when the history can no longer
-#     back any record of this head).
+#     back any record of this head). When GitHub fails before or at the post, or the record does not read back, the run
+#     exits 1 with "pass, but the gate record was NOT posted": do not merge, rerun (GateRun.not_posted). Only a record
+#     that read back is reported as posted.
 #   - --status: the status alone, for the latest trusted gate record when it passes for <H> on <B> as read now and no
 #     gate marker stands after it (exit 2 otherwise), set and judged as above (exit 2 when the history cannot back the
 #     record before any write); rules 1-5 are not judged again. Safe to run again.
 # Exit codes: 0 pass (and the record posted and the status set, with --record; the status set, with --status); 2 a rule
-# fails (with --status: no gate record that holds); 1 a rule cannot be judged (a failed read), the post failed, or the
-# record is posted but its status is not; 3 refused (paused, the pull request is not open, something moved or changed
-# before the post); 64 bad usage.
+# fails (with --status: no gate record that holds); 1 a rule cannot be judged (a failed read), the post failed, the
+# record does not read back, or the record is posted but its status is not; 3 refused (paused, the pull request is not
+# open, something moved or changed before the post); 64 bad usage.
 
 GATE_RECORD = "<!-- factory:gate head=%s base=%s result=pass checks=%s evidence=%s -->"
 # The commit status a branch rule on the default branch can require (merge-gate.md step 6; factory-init proposes the
@@ -4837,7 +5799,8 @@ def gate_config(root, commit):
     """factory.yaml as it is at `commit`, with its deploy targets' recipe manifests (gate_manifests) and its listed
     packs' folders (gate_packs) from the same commit, after factory-doctor's check of the whole file (verify_config's rule: a file it fails is never
     used): verify, each check's run, when, gate and heavy (with the core's entry defaults), ci.nightly
-    and ci.skip_paths, and ci.external as the file has it (the empty list when it has none)."""
+    and ci.skip_paths, ci.external as the file has it (the empty list when it has none), the packs it lists and its
+    screens globs."""
     p = subprocess.run(["git", "cat-file", "blob", "%s:factory.yaml" % commit], cwd=root, stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
     if p.returncode != 0:
@@ -4867,7 +5830,9 @@ def gate_config(root, commit):
                         "heavy": full.get("heavy") is True}
     ci = doc.get("ci") if isinstance(doc.get("ci"), dict) else {}
     return {"verify": commands["verify"], "checks": checks, "nightly": list(ci.get("nightly") or []),
-            "skip_paths": list(ci.get("skip_paths") or []), "external": ci.get("external", [])}
+            "skip_paths": list(ci.get("skip_paths") or []), "external": ci.get("external", []),
+            "packs": [x for x in (doc.get("packs") or []) if isinstance(x, str)],
+            "screens": [x for x in (doc.get("screens") or []) if isinstance(x, str)]}
 
 
 def gate_ancestor(root, older, newer):
@@ -5586,6 +6551,193 @@ def review_clean(marker, heads):
             and all(marker.get(k) == "0" for k in ("p0", "p1", "p2", "human")))
 
 
+def screens_clean(marker, heads):
+    """Whether a screens marker agrees with the screens record in force (rule 3, Rendered evidence): every screen of the
+    standard capture set taken, for one of `heads` (the pull request's head, or the head the record captured)."""
+    passed = marker.get("passed") or ""
+    return (marker.get("head") in heads and marker.get("unchecked") == "0" and re.fullmatch(r"[0-9]+", passed)
+            is not None and int(passed) > 0)
+
+
+# Rule 3, Rendered evidence (merge-gate.md › 3): what makes a pull request a screen PR besides the `screens` globs, and
+# the owner's waiver. Each is read on the release checker's loose() view of a text, one line at a time, by the grammar
+# merge-gate.md › Rendered evidence › The screen-line grammar states, and only by it:
+# 1. A line's prefix (screen_prefix): an indent, then any run of `>` quote marks, list marks (LIST_MARK: a bullet `-`
+#    `*` `+` `•` `–` `—` `☐`, a number with `.` or `)`, `(n)`, one letter with `.` or `)`, or a roman numeral of any
+#    length in i v x l c d m with `.` or `)`; each followed by a space, and `#` never is one) and task boxes, with
+#    spaces, then optional emphasis, inline-code or inline-HTML markup around the words. The words
+#    `ui unchecked:`, `design pass:`, `design: screen PR` and `ui-evidence waived:` (SCREEN_WORDS) count only right
+#    after such a prefix, so a mention in prose does not.
+# 2. A bare label (nothing but markup after the words) has as its items the lines after it, at its quote level, that are
+#    indented deeper than the label (quote marks are part of the prefix, not indent); under a label that is no list
+#    item, list items at its own indent are its items too. The first other line ends them: a heading, a quote at
+#    another level, another screen line, any line at the label's indent or less that is no such item, or the end of
+#    the text. Blank lines end them only when the next line that is not blank is no list item at the items' quote
+#    level and at the indent of the items already read or deeper (a loose list goes on) (screen_items).
+# 3. A value or item that says there is nothing (screen_nothing: none, n/a, not applicable, in markup, with a full
+#    stop) counts for nothing. A bare label with no item counts once; with items, each other item counts once, and
+#    items that all say nothing count nothing. `design: screen PR` counts whatever follows it.
+# Such lines are written only on a screen PR (the ui checklist, the design pack's build.md and review.md), so they are
+# read from anyone, anywhere on the pull request: they can only make the gate stricter. The waiver itself is read only
+# strictly (ui_waiver). Every pattern below is a single match with no nested repetition, so a line is read in linear time.
+_GAP = r"(?:[\s*_`~\\-]|<[^<>\n]{0,40}>|&#?[0-9a-z]{1,8};)*"          # spaces and markup between two words
+_COLON = r"(?::|&#0*58;|&colon;)"
+SCREEN_WORDS = {
+    "ui unchecked": r"ui" + _GAP + r"unchecked" + _GAP + _COLON,
+    "design pass": r"design" + _GAP + r"pass" + _GAP + _COLON,
+    "design: screen PR": r"design" + _GAP + _COLON + _GAP + r"screen" + _GAP + r"pr(?![0-9a-z])",
+    "ui-evidence waived": r"ui" + _GAP + r"evidence" + _GAP + r"waived?" + _GAP + _COLON,
+}
+SCREEN_WORD = re.compile(r"(?:%s)(?P<value>.*)$" % "|".join(
+    "(?P<w%d>%s)" % (i, w) for i, w in enumerate(SCREEN_WORDS.values())), re.IGNORECASE)
+LIST_MARK = re.compile(r"(?:[-*+•–—☐]|[0-9]{1,9}[.)]|\([0-9]{1,9}\)|[a-z][.)]|[ivxlcdm]+[.)])"
+                       r"(?: +|$)", re.IGNORECASE)
+TASK_BOX = re.compile(r"\[[ x]\](?: +|$)", re.IGNORECASE)
+WORD_MARKUP = re.compile(r"(?:[*_~`]|<[^<>\n]{0,40}>)*")
+HEADING = re.compile(r"#{1,6}(?: |$)")
+SCREEN_MARKUP = re.compile(r"[\s*_`~>\\.]|<[^<>\n]{0,40}>|&#?[0-9a-z]{1,8};", re.IGNORECASE)
+SCREEN_NOTHING = ("none", "n/a", "notapplicable")
+ATX_LINE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+
+
+def screen_prefix(line):
+    """Rule 1's prefix of one line, as a dict: quotes (the number of `>` marks before the first other mark, the line's
+    quote level), indent (the spaces before the first quote mark, or inside the last one: one space after a `>`
+    belongs to the mark), listed (a list mark was read),
+    blank (nothing after the quote marks), heading (an ATX heading follows), words (where the words may start, after a
+    task box and markup) and text (the line, tabs as four spaces)."""
+    s = line.expandtabs(4)
+    n, i = len(s), 0
+    while i < n and s[i] == " ":
+        i += 1
+    outer, quotes = i, 0
+    while True:
+        j = i
+        while j < n and s[j] == " ":
+            j += 1
+        if j < n and s[j] == ">":
+            quotes, i = quotes + 1, j + 1
+            if i < n and s[i] == " ":
+                i += 1
+            continue
+        break
+    j = i
+    while j < n and s[j] == " ":
+        j += 1
+    out = {"quotes": quotes, "indent": outer if not quotes else j - i, "blank": j == n,
+           "heading": HEADING.match(s, j) is not None, "text": s, "listed": False}
+    while True:                 # quote marks, list marks and task boxes, in any order (`- 1.`, `- > - [ ]`)
+        if j < n and s[j] == ">":
+            j += 1
+        elif LIST_MARK.match(s, j):
+            j, out["listed"] = LIST_MARK.match(s, j).end(), True
+        elif TASK_BOX.match(s, j):
+            j = TASK_BOX.match(s, j).end()
+        else:
+            break
+        while j < n and s[j] == " ":
+            j += 1
+    out["words"] = WORD_MARKUP.match(s, j).end()
+    return out
+
+
+def screen_nothing(value):
+    """Rule 3: whether a value or an item says there is nothing: none, n/a or not applicable, once spaces, emphasis,
+    inline code, quote marks, inline HTML, entities and full stops are taken out. An empty value is no such word."""
+    return SCREEN_MARKUP.sub("", value).lower() in SCREEN_NOTHING
+
+
+def screen_bare(value):
+    """Whether the rest of a screen line holds nothing but markup: a bare label, whose items are on the lines below."""
+    return SCREEN_MARKUP.sub("", value) == ""
+
+
+def screen_word(p):
+    """The SCREEN_WORD match right after the prefix `p` (screen_prefix), or None."""
+    return SCREEN_WORD.match(p["text"], p["words"])
+
+
+def screen_items(lines, i, label):
+    """Rule 2: (the item lines that do not say nothing, whether any item said nothing, the index after the items) of
+    the bare label on lines[i], whose prefix is `label`."""
+    items, nothing, j, least = [], False, i + 1, None      # least: the smallest indent of the items read
+    while j < len(lines):
+        p = screen_prefix(lines[j])
+        if p["blank"]:
+            k = j + 1                   # a blank run: the list goes on only with a list item at the items' indent
+            while k < len(lines) and screen_prefix(lines[k])["blank"]:
+                k += 1
+            q = screen_prefix(lines[k]) if k < len(lines) else None
+            if least is None or q is None or not q["listed"] or q["quotes"] != label["quotes"] or q["indent"] < least:
+                break
+            j, p = k, q
+        if p["heading"] or p["quotes"] != label["quotes"] or screen_word(p):
+            break
+        if not (p["indent"] > label["indent"] or (p["indent"] == label["indent"] and p["listed"]
+                                                  and not label["listed"])):
+            break
+        least = p["indent"] if least is None else min(least, p["indent"])
+        value = p["text"][p["words"]:]
+        if screen_nothing(value):
+            nothing = True
+        else:
+            items.append(lines[j])
+        j += 1
+    return items, nothing, j
+
+
+def screen_lines(text, words=None):
+    """[(the words, the line)] for each screen line of loose() `text` (rule 1), only for the words named in `words`
+    when given: none for a value that says there is nothing (rule 3; that test is not made for `design: screen PR`,
+    which says there is a screen whatever follows it), and for a bare label one per item below it (rule 2), none when
+    its items all say nothing, and one for the label when it has no item."""
+    names, found = list(SCREEN_WORDS), []
+    lines, i = (text or "").split("\n"), 0
+    while i < len(lines):
+        line, i = lines[i], i + 1
+        p = screen_prefix(line)
+        m = screen_word(p)
+        if not m:
+            continue
+        name = next(names[k] for k in range(len(names)) if m.group("w%d" % k) is not None)
+        rows = [line]
+        if name != "design: screen PR":         # `design: screen PR` says there is one, whatever follows
+            if screen_nothing(m.group("value")):
+                continue
+            if screen_bare(m.group("value")):
+                items, nothing, after = screen_items(lines, i - 1, p)
+                if items or nothing:
+                    rows, i = [line.strip() + " " + item.strip() for item in items], after
+        if words is None or name in words:
+            found.extend((name, " ".join(r.split())) for r in rows)
+    return found
+
+
+def needs_human(text):
+    """The text of loose() `text`'s Needs human section: from an ATX heading whose words are "Needs human" (any level,
+    any case, emphasis or a trailing colon around them) to the next ATX heading. None when it has no such heading, so
+    the caller reads the whole text then, which is the stricter side."""
+    out, inside, seen = [], False, False
+    for line in (text or "").split("\n"):
+        m = ATX_LINE.match(line)
+        if m:
+            words = SCREEN_MARKUP.sub("", (m.group(2) or "")).lower().rstrip(":")
+            inside = words == "needshuman"
+            seen = seen or inside
+            continue
+        if inside:
+            out.append(line)
+    return "\n".join(out) if seen else None
+
+
+# The waiver itself: exactly this, as the comment's very first line: the screens up to the first comma, then the
+# reason. Below it, at least one approval line: the owner's words in double quotes (straight or curly) or as a `>`
+# quote, or a link to a comment on this repository (WAIVER_LINK, with the repository filled in).
+WAIVER_LINE = re.compile(r"ui-evidence waived: ([^,\s][^,]*?) *, +(\S.*)")
+WAIVER_QUOTE = re.compile(r'"[^"]*[^"\s][^"]*"|\u201c[^\u201d]*[^\u201d\s][^\u201d]*\u201d|^ {0,3}>[ \t]*\S')
+WAIVER_LINK = r"https://github\.com/%s/(?:issues|pull)/[1-9][0-9]*#issuecomment-[1-9][0-9]*"
+
+
 def evidence_agrees(marker, head, tree):
     """Whether an evidence marker agrees with the evidence record for `head` (rule 2): result=pass, for that head or
     for its tree."""
@@ -5597,7 +6749,8 @@ class GateRun:
     the results, report() prints them, write_record() is step 6."""
 
     TITLES = {"1": "rule 1 (up to date, default branch green)", "2": "rule 2 (checks on the head)",
-              "3": "rule 3 (the latest review)", "4": "rule 4 (the validator)",
+              "3": "rule 3 (the latest review)", "3d": "rule 3 (the designer review)",
+              "3s": "rule 3 (rendered evidence)", "4": "rule 4 (the validator)",
               "5": "rule 5 (human gates and acceptance)", "6": "step 6 (records)"}
 
     def __init__(self, project, github, pr):
@@ -5605,6 +6758,7 @@ class GateRun:
         self.root, self.n, self.head = project.root, pr["number"], pr["head"]
         self.results, self.notes = [], []
         self.kind = self.evidence_id = self.review = self.rc = None
+        self.files = self.screen = None
 
     def git(self, *args, **kw):
         return git(self.root, *args, **kw)
@@ -5902,6 +7056,7 @@ class GateRun:
         if listed["head"] != self.head:
             raise GateUnknown("pull request #%d moved while it was judged (its head is now %s); run factory gate again"
                               % (self.n, listed["head"]))
+        self.files = listed["files"]
         required = ["verify"] + gate_required(cfg, base, listed["files"])
         fails, passed, local, idle = [], set(), [], []
         checks = self.github.pr_checks(self.n)
@@ -6179,6 +7334,232 @@ class GateRun:
                          "if it is not a review result")
         return ("fail" if fails else "ok"), (fails or info)
 
+    # --- rule 3, the designer review (the design pack) ---
+
+    def rule3_design(self):
+        """merge-gate.md › 3, The designer review. Only when the default branch's factory.yaml lists the design pack: a
+        screen PR (screen_pr: a changed file the screens globs select, any design or screens marker, the owner's waiver,
+        or a ui unchecked, design pass or design: screen PR line) needs its latest trusted design record to be a clean
+        merge review of this head, or of a head it carries over from by the code review's rule, with no later design
+        marker saying otherwise. Without the pack nothing is read; on a pull request that is no screen PR nothing is
+        printed; the code review's rule 3 is the same either way."""
+        rc = self.rc
+        try:
+            packs = gate_config(self.root, self.base)["packs"]
+        except GateUnknown:
+            packs = []          # rule 1 reads the same file and cannot tell then, so the gate never passes on this
+        if "design" not in packs:
+            return "not applicable", []         # nothing printed: without the pack the gate says what it said before
+        if "design" not in (getattr(rc, "RECORD_KEYS", None) or {}):
+            return "cannot tell", ["the release checker of %s does not read design records (a core older than the "
+                                   "designer review): update the core with factory update" % self.default]
+        records = self.trust.records(self.comments, "design")
+        markers = self.trust.markers(self.everywhere, "design")
+        screen = self.screen_pr()
+        if not records and not markers and not screen:
+            # No sign of a screen: nothing printed, as before the pack.
+            return "not applicable", []
+        if not records:
+            return "fail", ["%s, but no design record by a person with write access, in a comment never edited: the "
+                            "head needs a designer review" % (
+                                "a design marker is on the pull request" if markers else
+                                "it is a screen PR (%s)" % "; ".join(screen))]
+        d = records[-1]
+        reviewed, fails, info = d.get("head"), [], []
+        if reviewed == self.head:
+            info.append("the latest designer review (comment %s) is of this head" % d.id)
+        elif not rc.FULL_SHA.fullmatch(reviewed or ""):
+            fails.append("the latest designer review names no full head SHA")
+        else:
+            why = rc.carried_review(reviewed, self.head, self.base)
+            if why:
+                fails.append("the latest designer review is of %s and does not carry over to this head: %s %s; a "
+                             "designer re-review of the head comes first" % (reviewed, reviewed[:7], why))
+            else:
+                info.append("the latest designer review (comment %s) is of %s and carries over to this head, as the "
+                            "code review does" % (d.id, reviewed))
+        if d.get("verdict") != "merge":
+            fails.append("the latest designer review's verdict is %s, not merge" % rc.escape(d.get("verdict")))
+        open_ = ["%s=%s" % (k, rc.escape(d.get(k))) for k in ("p0", "p1", "p2", "human") if d.get(k) != "0"]
+        if open_:
+            fails.append("the latest designer review has open findings or human gates (%s)" % ", ".join(open_))
+        if d.get("release_hold") != "0":
+            fails.append("the latest designer review records release_hold=%s: a designer review never records a hold "
+                         "(the code review does)" % rc.escape(d.get("release_hold")))
+
+        def clean(m):
+            return review_clean(m, (self.head, reviewed))
+        if rc.contradicted(markers, d, clean):
+            fails.append("a design marker later than the latest designer review record is not a clean merge review of "
+                         "this head or the reviewed one: re-review, or clear it if it is not a review result")
+        return ("fail" if fails else "ok"), (fails or info)
+
+    # --- rule 3, rendered evidence on a screen pull request (the ui and design packs) ---
+
+    def screen_pr(self):
+        """Why this pull request changes a screen a person sees, for the gate ([] when nothing says so): a changed file
+        the screens globs select (the default branch's factory.yaml, and the head's: a pull request that adds a glob is
+        held to it too; each list decides on its own), a design or screens marker anywhere, a waiver line anywhere, or
+        a screen line (screen_lines) in any text of
+        the pull request. Read once per run."""
+        if self.screen is not None:
+            return self.screen
+        rc, why = self.rc, []
+        # Each file's list is judged on its own, in its own order (last match wins within it), and either selecting a
+        # path makes it a screen: joined into one list, a `!` glob the head adds would cancel the default branch's match.
+        lists = [gate_config(self.root, self.base)["screens"]]
+        try:
+            lists.append(gate_config(self.root, self.head)["screens"])
+        except GateUnknown:
+            pass                # rule 2 reads the head's file and says why it cannot be used
+        lists = [g for g in lists if g]
+        if lists:
+            files = self.files
+            if files is None:
+                listed = self.github.pr(self.n)
+                if listed["head"] != self.head:
+                    raise GateUnknown("pull request #%d moved while it was judged (its head is now %s); run factory "
+                                      "gate again" % (self.n, listed["head"]))
+                files = self.files = listed["files"]
+            hit = [f for f in files if any(path_selected(f, g) for g in lists)]
+            if hit:
+                why.append("%s changes %s, which the screens globs select" % (
+                    "it" if len(hit) == 1 else "%d files: it" % len(hit), rc.escape(_quote(hit[0], 80))))
+        for kind, what in (("design", "a design marker"), ("screens", "a screens marker")):
+            if kind in rc.RECORD_KEYS and self.trust.markers(self.everywhere, kind):
+                why.append("%s is on the pull request" % what)
+        texts = [rc.loose(c.get("body")) for c in self.everywhere]
+        lines = [x for t in texts for x in screen_lines(t)]
+        if any(name == "ui-evidence waived" for name, _ in lines):
+            why.append("a ui-evidence waiver line is on the pull request")
+        signs = [line for name, line in lines if name != "ui-evidence waived"]
+        if signs:
+            why.append("a line on the pull request starts %s" % _quote(rc.escape(signs[0]), 40))
+        self.screen = why
+        return why
+
+    def ui_waiver(self):
+        """(the owner's waiver, as a comment and its (screens, reason), or None; [why each other waiver line does not
+        count]). A waiver counts only as a conversation comment of its own: by a person with write access, never edited,
+        its very first line exactly `ui-evidence waived: <screens>, <reason>` (no blank line or heading before it), at
+        least one approval line below it (WAIVER_QUOTE or WAIVER_LINK), and no record tag anywhere in it. Agents and the owner post with one GitHub login, so the gate cannot tell who
+        typed it: it reads such a comment as the owner's words, and refuses every other place, where an agent writes
+        (a description, a review, a report, a comment that carries a record)."""
+        rc, found, refused = self.rc, None, []
+        for c in self.everywhere:
+            text = rc.loose(c.get("body"))
+            if not screen_lines(text, ("ui-evidence waived",)):
+                continue
+            where = c.get("where") or "comment %s" % _where_id(c)
+            if any(c is o for o in self.others):
+                refused.append("the ui-evidence waiver line in %s does not count: only a comment of its own, with the "
+                               "owner's words, waives" % where)
+                continue
+            if rc.LOOSE_MARKER.search(text):
+                refused.append("the ui-evidence waiver line in %s does not count: that comment carries a record tag, "
+                               "so it is an agent's review or report, and an agent never waives" % where)
+                continue
+            lines = rc.LINE_BREAK.split(c.get("body") or "")
+            m = WAIVER_LINE.fullmatch(lines[0].rstrip(" \t"))
+            if not m:
+                refused.append("the ui-evidence waiver line in %s does not count: the comment's first line is not "
+                               "exactly: ui-evidence waived: <screens>, <reason>" % where)
+                continue
+            link = re.compile(WAIVER_LINK % re.escape(self.project.repo()), re.IGNORECASE)
+            if not any(WAIVER_QUOTE.search(ln) or link.search(ln) for ln in lines[1:]):
+                refused.append("the ui-evidence waiver in %s does not count: no line below it holds the owner's words "
+                               "(in double quotes, or as a > quote) or a link to the owner's comment on this repository"
+                               % where)
+                continue
+            if not self.trust.counts(c):
+                refused.append("the ui-evidence waiver in %s does not count: an edited comment, or one not by a person "
+                               "with write access" % where)
+                continue
+            found = (c, m.group(1), m.group(2))
+        return found, refused
+
+    def screens_evidence(self):
+        """([], info) when the latest trusted screens record shows every changed screen captured for this head (or a
+        head it carries over from by the code review's rule), later than a latest review that lists ui unchecked lines,
+        with no later screens marker saying otherwise; else (fails, [])."""
+        rc = self.rc
+        records = self.trust.records(self.comments, "screens")
+        if not records:
+            return ["no screens record by a person with write access, in a comment never edited: take the standard "
+                    "capture set of each changed screen and post the screens record for the head"], []
+        s = records[-1]
+        seen, fails, info = s.get("head"), [], []
+        if seen == self.head:
+            info.append("the latest screens record (comment %s) is of this head" % s.id)
+        elif not rc.FULL_SHA.fullmatch(seen or ""):
+            fails.append("the latest screens record (comment %s) names no full head SHA" % s.id)
+        else:
+            why = rc.carried_review(seen, self.head, self.base)
+            if why:
+                fails.append("the latest screens record (comment %s) is of %s and does not carry over to this head: "
+                             "%s %s; capture the head's screens again" % (s.id, seen, seen[:7], why))
+            else:
+                info.append("the latest screens record (comment %s) is of %s and carries over to this head, as the "
+                            "code review does" % (s.id, seen))
+        passed, unchecked = s.get("passed"), s.get("unchecked")
+        if not rc.COUNT.fullmatch(passed or "") or not int(passed):
+            fails.append("the latest screens record names no screen captured in full (passed=%s)" % rc.escape(passed))
+        if not rc.COUNT.fullmatch(unchecked or "") or int(unchecked):
+            fails.append("the latest screens record has captures of the standard set not taken (unchecked=%s): take "
+                         "them, or the owner waives them" % rc.escape(unchecked))
+        if not fails:
+            info.append("%s screen%s captured with the standard capture set, none left out" % (
+                passed, "" if passed == "1" else "s"))
+        r = self.review
+        body = rc.loose(r.comment.get("body")) if r is not None else ""
+        section = needs_human(body)             # only its open items; without the heading, the whole comment
+        left = len(screen_lines(body if section is None else section, ("ui unchecked",)))
+        if left and not s.after(r):
+            fails.append("the latest review (comment %s) has %d ui unchecked line%s, and no screens record is later "
+                         "than it: cover them with captures (a validator's, or a narrow re-review's, screens record), "
+                         "or the owner waives them" % (r.id, left, "" if left == 1 else "s"))
+
+        def clean(m):
+            return screens_clean(m, (self.head, seen))
+        if rc.contradicted(self.trust.markers(self.everywhere, "screens"), s, clean):
+            fails.append("a screens marker later than the latest screens record does not say that every screen was "
+                         "captured for this head or the captured one: capture again, or clear it if it is no result")
+        return fails, ([] if fails else info)
+
+    def rule3_screens(self):
+        """merge-gate.md › 3, Rendered evidence. Only when the default branch's factory.yaml lists the ui or the design
+        pack, and only on a screen PR (screen_pr): the latest screens record must show every changed screen captured
+        for the head the review covered (screens_evidence), or the owner's waiver must be on the pull request
+        (ui_waiver). Without either pack nothing is read; on a pull request that is no screen PR nothing is printed."""
+        rc = self.rc
+        try:
+            packs = gate_config(self.root, self.base)["packs"]
+        except GateUnknown:
+            packs = []          # rule 1 reads the same file and cannot tell then, so the gate never passes on this
+        if "ui" not in packs and "design" not in packs:
+            return "not applicable", []         # nothing printed: without the packs the gate says what it said before
+        if "screens" not in (getattr(rc, "RECORD_KEYS", None) or {}):
+            return "cannot tell", ["the release checker of %s does not read screens records (a core older than the "
+                                   "rendered-evidence rule): update the core with factory update" % self.default]
+        screen = self.screen_pr()
+        if not screen:
+            return "not applicable", []         # no sign of a screen: nothing printed
+        head_line = "a screen PR: %s" % "; ".join(screen)
+        fails, info = self.screens_evidence()
+        if not fails:
+            return "ok", [head_line] + info
+        waiver, refused = self.ui_waiver()
+        if waiver:
+            c, screens, reason = waiver
+            return "ok", [head_line, "the owner waived the rendered evidence in comment %s: %s, %s (read as the "
+                          "owner's words: agents never write this line, and the gate cannot tell who typed it, since "
+                          "they post with one login)" % (c.get("id"), rc.escape(_quote(screens, 120)),
+                                                         rc.escape(_quote(reason, 200))),
+                          "without the waiver: %s" % "; ".join(fails)]
+        return "fail", [head_line] + fails + refused + [
+            "a screen PR merges only with rendered evidence for its head, or the owner's waiver in words (merge-gate.md "
+            "› 3, Rendered evidence)"]
+
     # --- rule 4 ---
 
     def rule4(self):
@@ -6368,10 +7749,12 @@ class GateRun:
     def evaluate(self):
         """Every rule, in order (each is judged, not only up to the first that fails): 0 pass, 2 a rule fails, 1 a
         rule cannot tell."""
-        self.results, self.review = [], None
+        self.results, self.review, self.files, self.screen = [], None, None, None
         self.judge("1", self.rule1)
         self.judge("2", self.rule2)
         self.judge("3", self.rule3)
+        self.judge("3d", self.rule3_design)
+        self.judge("3s", self.rule3_screens)
         self.judge("4", self.rule4)
         self.judge("5", self.rule5)
         self.judge("6", self.records)
@@ -6382,7 +7765,7 @@ class GateRun:
         """The rules that did not pass, failed ones first, by their short names."""
         failed = [rule for rule, status, _ in self.results if status == "fail"]
         unknown = [rule for rule, status, _ in self.results if status == "cannot tell"]
-        return [self.TITLES[r].split(" (")[0] for r in failed + unknown]
+        return list(dict.fromkeys(self.TITLES[r].split(" (")[0] for r in failed + unknown))   # rule 3 once
 
     def report(self, code):
         for rule, status, lines in self.results:
@@ -6430,7 +7813,7 @@ class GateRun:
         if holds_marker(why):
             why = "a reason that reads as a record marker was withheld"
         if code == 1:
-            raise Stop("judged again right before the post, a rule cannot tell (%s); nothing was posted" % why)
+            raise self.not_posted("judged again right before the post, a rule cannot tell: %s" % why)
         if code or why:
             raise Stop("refused: #%d changed since it was judged (%s); nothing was posted: run factory gate again" %
                        (n, why), 3)
@@ -6446,11 +7829,14 @@ class GateRun:
             raise Stop("the comment looks like it holds a credential; nothing was posted")
         require_not_paused(self.project, gh)
         PROGRESS.step("posting the gate record on #%d" % n)
-        answer = gh.pr_comment(n, text)
-        url = re.search(r"https://\S+#issuecomment-([0-9]+)", answer)
-        say("posted the gate record on #%d%s" % (n, ": %s (gate record comment id %s)" % (url.group(0), url.group(1))
-                                                  if url else ": %s" % issue_link(self.project, n, pull=True)))
-        self.set_status(answer, kind, evidence_id)
+        self.set_status(gh.pr_comment(n, text), kind, evidence_id)
+
+    def not_posted(self, why, sent=False):
+        """The rules passed, but no gate record is known to be on the pull request: a gate error (exit 1), never a
+        pass. `sent` when GitHub took the post, but the record does not read back. A rerun is safe either way: the
+        latest record counts."""
+        return Stop("pass, but the gate record was NOT posted%s on #%d (%s): do not merge; rerun factory gate %d "
+                    "--record" % (" and read back" if sent else "", self.n, why, self.n))
 
     def no_status(self, why, new_head=False):
         """The gate record is on the pull request but no status that backs it is: a gate error (exit 1), never a pass."""
@@ -6463,21 +7849,21 @@ class GateRun:
     def set_status(self, answer, kind, evidence_id):
         """After the record: its address from the post's answer (this repository, this pull request), the record read
         back with the release checker's strict reading (the latest trusted gate record, with exactly the fields just
-        written), then the status on <H>, linking it (status_flow)."""
+        written; not_posted() otherwise), then the status on <H>, linking it (status_flow)."""
         m = GATE_COMMENT_URL.search(answer or "")
         if not m or m.group(1).lower() != self.project.repo().lower() or int(m.group(2)) != self.n:
-            raise self.no_status("the answer to the post gave no address of a comment on #%d" % self.n)
+            raise self.not_posted("the answer to the post gave no address of a comment on #%d" % self.n, True)
         url, cid = m.group(0), int(m.group(3))
         PROGRESS.step("reading the gate record on #%d back" % self.n)
         try:
             comments, _ = self.github.conversation(self.n, None)
             records = self.trust.records(comments, "gate")
         except self.unknown as e:
-            raise self.no_status("the record could not be read back (%s)" % (str(e) or e.__class__.__name__))
+            raise self.not_posted("%s could not be read back: %s" % (url, str(e) or e.__class__.__name__), True)
         want = {"head": self.head, "base": self.base, "result": "pass", "checks": kind, "evidence": evidence_id}
         if not records or records[-1].id != cid or records[-1].fields != want:
-            raise self.no_status("comment %d does not read back as the latest gate record for this head and base"
-                                 % cid)
+            raise self.not_posted("%s does not read back as the latest gate record for this head and base" % url, True)
+        say("posted the gate record on #%d: %s (gate record comment id %d)" % (self.n, url, cid))
         try:
             self.status_flow(url, records[-1])
         except GateStatusProblem as e:
@@ -6659,7 +8045,10 @@ def cmd_gate(args):
             note("factory gate: the gate did not pass; nothing was posted")
         return code
     gate_running(project, n, True, overrides)
-    run.write_record()
+    try:
+        run.write_record()
+    except GitHubError as e:           # a read before the post, or the post itself: set_status() handles the rest
+        raise run.not_posted(str(e))
     return 0
 
 
@@ -6691,7 +8080,9 @@ def marker_findings(rc, trust, head, comments, others):
             c.get("html_url"), str) and re.fullmatch(r"https://\S+", c["html_url"]) else ""))
         if (where, why) not in found:
             found.append((where, why))
-    for kind in ("review", "evidence", "validation", "gate"):
+    kinds = ("review", "evidence", "validation") + tuple(k for k in ("design", "screens") if k in rc.RECORD_KEYS) + (
+        "gate",)
+    for kind in kinds:
         a = "an" if kind == "evidence" else "a"
         markers = trust.markers(everywhere, kind)
         records = trust.records(comments, kind)
@@ -6718,11 +8109,14 @@ def marker_findings(rc, trust, head, comments, others):
 
 def marker_agrees(kind, marker, record, head):
     """Whether a marker later than `record`, the latest record of its kind, says what it says, as the gate judges it:
-    rule 3 for a review (a clean merge review of the head or of the reviewed head), rule 2 for evidence (result=pass,
-    for the head or for the record's tree), rule 4 for a validation (a passing validation of the head); a later gate
-    marker never agrees (the release checker's step 1)."""
-    if kind == "review":
+    rule 3 for a review or a designer review (a clean merge review of the head or of the reviewed head), rule 2 for
+    evidence (result=pass, for the head or for the record's tree), rule 4 for a validation (a passing validation of the
+    head), rule 3 for a screens record (every screen captured, for the head or the captured head); a later gate marker
+    never agrees (the release checker's step 1)."""
+    if kind in ("review", "design"):
         return review_clean(marker, (head, record.get("head")))
+    if kind == "screens":
+        return screens_clean(marker, (head, record.get("head")))
     if kind == "evidence":
         return evidence_agrees(marker, head, record.get("tree"))
     if kind == "validation":
@@ -6741,6 +8135,9 @@ REVIEW_VERDICTS = ("merge", "merge-after-fixes", "needs-rework")
 REVIEW_COUNT_KEYS = ("p0", "p1", "p2", "p3", "human", "release_hold")
 REVIEW_HYPHEN = re.compile(r"factory[\s_-]+review(?![a-z])", re.IGNORECASE)    # the tag with a hyphen, a space, an underscore
 REVIEW_PROBE = ("<!-- factory:review head=%s verdict=merge p0=0 p1=0 p2=0 p3=0 human=0 release_hold=0 -->" % ("a" * 40))
+# --design: the designer review's record (the design pack), which has the review's keys under its own tag.
+DESIGN_HYPHEN = re.compile(r"factory[\s_-]+design(?![a-z])", re.IGNORECASE)
+MARKER_NAMES = {"review": "review", "design": "designer review"}
 MARKER_CHECK_NAMES = ("header_record", "RECORD", "RECORD_KEYS", "COUNT", "FULL_SHA", "LINE_BREAK", "LOOSE_MARKER", "Trust",
                       "loose", "escape", "parse_time")
 POSTED_COMMENT = re.compile(r"(?:https://\S*#issuecomment-)?([1-9][0-9]{0,15})")
@@ -6878,9 +8275,10 @@ def odd_characters(text):
     return ", ".join(names) + (" and more" if len(seen) > 5 else "")
 
 
-def review_line_problems(rc, line, explained=False):
-    """[why] for one line that mentions the review tag but is not a record the checker reads: which part is wrong.
-    `line` is the normalized reading; `explained` is set when the caller already named the characters that differ."""
+def review_line_problems(rc, line, explained=False, kind="review"):
+    """[why] for one line that mentions the review tag (or `kind`'s) but is not a record the checker reads: which part
+    is wrong. `line` is the normalized reading; `explained` is set when the caller already named the characters that
+    differ."""
     text = rc.loose(line).strip()
     found = []
     if not text.startswith("<!--") or not text.endswith("-->"):
@@ -6888,16 +8286,16 @@ def review_line_problems(rc, line, explained=False):
                      "closing mark, with nothing else on the line")
     body = re.sub(r"^<!--|-->$", "", text).strip()
     words = body.split()
-    if not words or words[0] != "factory:review":
-        found.append("the tag must be spelled exactly as a lower-case factory, a colon, review (the first word "
-                     "after the opening mark)")
+    if not words or words[0] != "factory:" + kind:
+        found.append("the tag must be spelled exactly as a lower-case factory, a colon, %s (the first word "
+                     "after the opening mark)" % kind)
     words = words[1:]
     pairs = [w.split("=", 1) for w in words if "=" in w]
     stray = [w for w in words if "=" not in w]
     if stray:
         found.append("the marker holds a word that is not a key=value pair (%s)" % rc.escape(" ".join(stray)))
     keys = [k for k, _ in pairs]
-    need = next(iter(rc.RECORD_KEYS["review"]))
+    need = next(iter(rc.RECORD_KEYS[kind]))
     if len(keys) != len(set(keys)):
         found.append("a key is given twice")
     if need - set(keys):
@@ -6913,13 +8311,15 @@ def review_line_problems(rc, line, explained=False):
     return found
 
 
-def review_draft_problems(rc, body):
-    """[why] a review comment `body` would not be read as a review record by the gate and the release checker, in the
-    order a reviewer would fix them; empty when it would be."""
-    found = []
+def review_draft_problems(rc, body, kind="review"):
+    """[why] a review comment `body` would not be read as a review record (or, with `kind` "design", a designer
+    review's record) by the gate and the release checker, in the order a reviewer would fix them; empty when it would
+    be."""
+    found, name = [], MARKER_NAMES[kind]
+    hyphen_tag = REVIEW_HYPHEN if kind == "review" else DESIGN_HYPHEN
     record = rc.header_record(body)
-    if record is not None and record[0] != "review":
-        found.append("the comment's marker line is a %s record, not a review record" % rc.escape(record[0]))
+    if record is not None and record[0] != kind:
+        found.append("the comment's marker line is a %s record, not a %s record" % (rc.escape(record[0]), name))
     elif record is not None:
         found += review_field_problems(rc, record[1])
     else:
@@ -6929,19 +8329,20 @@ def review_draft_problems(rc, body):
         lines = rc.loose(body).split("\n")
         raw_lines = rc.LINE_BREAK.split(body or "")
         same = len(raw_lines) == len(lines)
-        at = [i for i, line in enumerate(lines) if any(m.group(1).lower() == "review" for m in rc.LOOSE_MARKER.finditer(line))]
-        hyphen = [i for i, line in enumerate(lines) if REVIEW_HYPHEN.search(line) and "<!--" in line]
+        at = [i for i, line in enumerate(lines) if any(m.group(1).lower() == kind for m in rc.LOOSE_MARKER.finditer(line))]
+        hyphen = [i for i, line in enumerate(lines) if hyphen_tag.search(line) and "<!--" in line]
         if not at and hyphen:
             found.append("line %d spells the tag with a hyphen, a space or an underscore (the tag is factory, a colon, "
-                         "review): the gate reads no record there" % (hyphen[0] + 1))
+                         "%s): the gate reads no record there" % (hyphen[0] + 1, kind))
         elif not at:
-            found.append("no review marker: the comment has no line with the review tag; the gate and the release "
+            found.append("no %s marker: the comment has no line with the %s tag; the gate and the release "
                          "read only the first line (or the line after a first-line # heading), so a review without it "
-                         "never counts")
+                         "never counts" % (name, kind))
         else:
             line, raw = lines[at[0]], raw_lines[at[0]] if same else None
             shown = raw_lines if same else lines
-            probe = "\n".join(shown[:at[0]] + [REVIEW_PROBE] + shown[at[0] + 1:])
+            probe = "\n".join(shown[:at[0]] + [REVIEW_PROBE.replace("factory:review", "factory:" + kind)] +
+                              shown[at[0] + 1:])
             if rc.header_record(probe) is None:
                 found.append("the marker is on line %d: the release checker reads only the first line, or the line "
                              "right after a first-line # heading, so move it there" % (at[0] + 1))
@@ -6951,25 +8352,28 @@ def review_draft_problems(rc, body):
                              "like or as nothing (%s): the strict reader finds no record there, so retype the line in "
                              "plain ASCII" % (at[0] + 1, odd))
             if rc.header_record(raw if raw is not None else line) is None:
-                found += review_line_problems(rc, line, bool(odd))
+                found += review_line_problems(rc, line, bool(odd), kind)
         if not found:
-            found.append("the release checker's strict reader finds no review record in the comment's first line (or "
-                         "the line after a first-line # heading): write the marker exactly as the comment format shows")
-    counted = {kind: len(rc.Trust.markers([{"body": body}], kind)) for kind in ("review", "gate", "evidence", "validation")}
-    if counted["review"] > 1:
-        found.append("the comment holds %d review markers: write the others in prose, the gate reads each one" %
-                     counted["review"])
-    for kind in ("gate", "evidence", "validation"):
-        if counted[kind]:
+            found.append("the release checker's strict reader finds no %s record in the comment's first line (or "
+                         "the line after a first-line # heading): write the marker exactly as the comment format shows"
+                         % name)
+    kinds = ("review", "gate", "evidence", "validation") + tuple(k for k in ("design", "screens")
+                                                                  if k in rc.RECORD_KEYS)
+    counted = {k: len(rc.Trust.markers([{"body": body}], k)) for k in kinds}
+    if counted[kind] > 1:
+        found.append("the comment holds %d %s markers: write the others in prose, the gate reads each one" %
+                     (counted[kind], name))
+    for other in kinds:
+        if other != kind and counted[other]:
             found.append("the comment holds a %s marker: it would read as a later record that contradicts the %s "
-                         "record in force; describe it in words" % (kind, kind))
+                         "record in force; describe it in words" % (other, other))
     return found
 
 
-def review_posted_problems(rc, comment, writer):
+def review_posted_problems(rc, comment, writer, kind="review"):
     """[why] the posted comment (as GitHub gives it) would not count: the draft check on its text, then never edited
     (the time it was last updated is the time it was created), written by a User account that may write."""
-    found = review_draft_problems(rc, comment.get("body"))
+    found = review_draft_problems(rc, comment.get("body"), kind)
     created, updated = rc.parse_time(comment.get("created_at")), comment.get("updated_at")
     if created is None:
         found.append("the comment has no readable creation time, so it never counts as a record")
@@ -6985,49 +8389,70 @@ def review_posted_problems(rc, comment, writer):
     return found
 
 
+def marker_kind(args):
+    """(kind, the rest): --design right after --draft or --posted checks a designer review's record, else a review's."""
+    if args[1:2] == ["--design"]:
+        return "design", args[:1] + args[2:]
+    return "review", args
+
+
+def design_checker(rc, kind):
+    """`rc`, after it is shown to know `kind`'s record (an older checker knows no design record)."""
+    if kind not in rc.RECORD_KEYS:
+        raise Stop("factory-release-check next to factory does not know the %s record; restore the core files with "
+                   "factory update" % kind)
+    return rc
+
+
 def draft_marker_check(args, usage):
-    """factory markers --draft <file>: 0 when the file would be read as a review record, 2 with each reason when not."""
+    """factory markers --draft [--design] <file>: 0 when the file would be read as a review record (a designer
+    review's with --design), 2 with each reason when not."""
+    kind, args = marker_kind(args)
     if len(args) != 2:
         raise Stop("unknown argument (not shown); usage: %s" % usage, 64)
     project = Project()
-    rc = marker_checker(offline_checker(project.root, "nothing was checked"))   # nothing of it ran before this
+    # nothing of it ran before this
+    rc = design_checker(marker_checker(offline_checker(project.root, "nothing was checked")), kind)
     try:
         with open(args[1], "rb") as f:
             body = f.read().decode("utf-8", "replace")
     except OSError:
         raise Stop("the draft file cannot be read (%s)" % short(args[1], 100))
-    found = review_draft_problems(rc, body)
+    found = review_draft_problems(rc, body, kind)
     for why in found:
         gate_say("draft: %s" % why)
     gate_say("draft: fix it, then check it again before posting" if found else
-             "draft: ok: the review marker is where and what the gate and the release read")
+             "draft: ok: the %s marker is where and what the gate and the release read" % MARKER_NAMES[kind])
     return 2 if found else 0
 
 
 def posted_marker_check(args, usage):
-    """factory markers --posted <P> <comment>: the draft check on the comment read back from pull request P, and that it
-    was never edited. 0 when it counts, 2 with each reason when not, 1 when it could not be read."""
+    """factory markers --posted [--design] <P> <comment>: the draft check on the comment read back from pull request P,
+    and that it was never edited. 0 when it counts, 2 with each reason when not, 1 when it could not be read."""
+    kind, args = marker_kind(args)
     if len(args) != 3 or not re.fullmatch(r"#?[1-9][0-9]{0,9}", args[1]) or not POSTED_COMMENT.fullmatch(args[2]):
         raise Stop("unknown argument (not shown); usage: %s" % usage, 64)
     n, cid = int(args[1].lstrip("#")), int(POSTED_COMMENT.fullmatch(args[2]).group(1))
     project = Project()
     use_remote_repo(project)
     github = GateGitHub(project)
-    rc = marker_checker(trusted_checker(project, github, "nothing was read")[0])   # nothing of it ran before this
+    # nothing of it ran before this
+    rc = design_checker(marker_checker(trusted_checker(project, github, "nothing was read")[0]), kind)
     try:
         comments, _ = github.conversation(n, None)
         found = [c for c in comments if c.get("id") == cid]
         if not found:
             raise GitHubError("comment %d is not among the conversation comments of #%d (a formal review or an inline "
                               "comment never holds a record)" % (cid, n))
-        problems = review_posted_problems(rc, found[0], github.writer)
+        problems = review_posted_problems(rc, found[0], github.writer, kind)
     except GitHubError as e:
         gate_say("cannot tell: %s" % (str(e) or e.__class__.__name__))
         return 1
     for why in problems:
         gate_say("#%d comment %d: %s" % (n, cid, why))
     gate_say("posted: post one new comment with the whole review and a correct marker; never edit this one" if problems else
-             "posted: ok: comment %d on #%d is a review record as the gate and the release read it" % (cid, n))
+             "posted: ok: comment %d on #%d is a %s record as the gate and the release read it"
+             % (cid, n, MARKER_NAMES[kind]))
     return 2 if problems else 0
 
 
@@ -9604,11 +11029,15 @@ def run_checker(rc, history, argv):
 
 
 def deploy_check(github, history, need, repo, branch, target, what):
-    """Step 5's checker runs for plan's first answer `need`: (findings, notes, versions) for its facts."""
-    for key in ("source", "from", "to", "changelog"):
+    """Step 5's checker runs for plan's first answer `need`: (findings, notes, versions) for its facts. `from` starts
+    the proof, "" for the released commit alone; the release notes start at `notes_from`, which is `from` unless that
+    is "": then it may name the live commit, which starts no proof without a version tag (deploy contract, rules 2 and
+    5). Like every key, a missing or odd one refuses: plan is this core's own copy, so it always gives them all."""
+    for key in ("source", "from", "notes_from", "to", "changelog"):
         if not isinstance(need.get(key), str):
             raise Stop("%s: the plan asks for a checker run this command does not make; nothing was run" % what, 1)
-    if any(x and not SHA.fullmatch(x) for x in (need["source"], need["from"])) or not SHA.fullmatch(need["to"]) or \
+    if any(x and not SHA.fullmatch(x) for x in (need["source"], need["from"], need["notes_from"])) or \
+            need["from"] and need["notes_from"] != need["from"] or not SHA.fullmatch(need["to"]) or \
             not isinstance(need.get("migrations"), list) or not isinstance(need.get("versions"), list) or \
             not all(isinstance(v, str) and SHA.fullmatch(v) for v in need["versions"]) or \
             any(not isinstance(need.get(k), bool) for k in ("prove", "holds", "target")):
@@ -9628,8 +11057,9 @@ def deploy_check(github, history, need, repo, branch, target, what):
     if code == 0 and need["target"]:
         versions = [VERSION_ONLY.match(ln) for ln in lines if ln.startswith("version: ")]
         if len(versions) == 1 and versions[0]:
-            _, notes = run_checker(rc, history, ["notes", "--from", need["from"], "--to", need["to"], "--changelog",
-                                                 need["changelog"], "--version", versions[0].group(1)])
+            _, notes = run_checker(rc, history, ["notes", "--from", need["notes_from"], "--to", need["to"],
+                                                 "--changelog", need["changelog"], "--version",
+                                                 versions[0].group(1)])
     recorded = {}
     for sha in need["versions"]:
         c, found = run_checker(rc, history, ["version", "--target", target, "--at", sha])
@@ -10058,6 +11488,11 @@ COMMANDS = {
              "slot) its own claim is dead: use the older ticket's claim if you still have it, else give that ticket "
              "back with its claim, or run --wait-only again, which gives it back first; --give-back, with the claim "
              "set, gives the ticket back now"),
+    "stop": (cmd_stop, "factory stop <run id>",
+             "stop one run of factory verify or factory lock heavy -- <command> by the run id its start line printed: "
+             "SIGINT to that run's own process, which ends its command's process group, then SIGTERM after "
+             "FACTORY_STOP_GRACE seconds (default 30), never SIGKILL; refused for an unknown or ended run, a run "
+             "started in another worktree, and a pid that is no longer that run's (exit 3)"),
     "gate": (cmd_gate, "factory gate <P> [--record] [--override-running <P2>]...  or  factory gate <P> --status",
              "check merge-gate rules 1-5 on PR P's head: print pass, or each rule that fails and why; --record then "
              "writes the gate record after checking that nothing moved or is running (refuses while paused), reads it "
@@ -10065,19 +11500,30 @@ COMMANDS = {
              "whose factory verify runs on this machine, since merging P voids that run; --record refuses while one "
              "runs, unless --override-running names it. --status sets factory/gate again for the latest gate record, "
              "when it names P's head and the default branch's tip (after a failed status, or a hand gate)"),
-    "markers": (cmd_markers, "factory markers [<P>...]  or  factory markers --draft <file>  or  factory markers "
-                "--posted <P> <comment>",
+    "markers": (cmd_markers, "factory markers [<P>...]  or  factory markers --draft [--design] <file>  or  factory "
+                "markers --posted [--design] <P> <comment>",
                 "read every open PR's description and comments (or PR P's) with the default branch's release checker, "
                 "as the gate reads markers, and name each place to edit; posts nothing (run it after a merge that "
                 "changes the release checker). --draft checks a review comment's file before it is posted: where its "
                 "marker sits, its tag, every key and each count; --posted checks the same on the posted comment (an "
-                "id or its link) read back from PR P, and that it was never edited"),
+                "id or its link) read back from PR P, and that it was never edited; --design checks a designer "
+                "review's record instead"),
     "status": (cmd_status, "factory status [--dry-run] [--note \"<section>: <text>\"]...",
-               "build the status update from the board, validate it and post it on the status issue"),
+               "build the status update from the board, validate it and post it on the status issue; while the "
+               "factory is paused too, with the **Paused** line first; it posts nothing when the pause cannot be read"),
     "handoff-due": (cmd_handoff_due, "factory handoff-due",
                     "whether the lead's handoff is due by time (over 2 days since its Lead handoff record, else the "
                     "first status comment, as factory status counts them): exit 3 due, 0 not due, 1 cannot tell, "
-                    "one line; two reads, posts nothing"),
+                    "one line; two reads, posts nothing. A status issue body that was edited gives one more line, on "
+                    "stderr (factory status too): advice, no exit code changes"),
+    "handoff": (cmd_handoff, "factory handoff plan --highest <k>|none [--runtime <adapter>]  or  factory handoff check "
+                "[<comment id or link>] [--title \"<this thread's title>\"] [--runtime <adapter>]",
+                "the lead's handoff record on the status issue; both only read and post nothing. plan prints a new "
+                "record to fill in, with the next lead's number (one above the highest in the latest record and in the "
+                "lead thread titles, which --highest gives), title and launch id; exit 3 when the latest handoff is "
+                "still pending or does not say how it ended. check names each part of a posted record (default: the "
+                "latest) to repair, exit 2, and compares the planned title with --title; it is advice and never changes "
+                "who leads. It proves the form only: not that the compound run happened, nor that a thread was renamed"),
     "deploy": (cmd_deploy, "factory deploy <target> <env> [--rollback [<version>] | --status]",
                "a ci recipe: start its workflow on the default branch and follow the run GitHub names for the "
                "start to its end (--rollback likewise; --status lists the latest runs). A machine recipe: --status, "

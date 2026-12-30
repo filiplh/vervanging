@@ -8,32 +8,36 @@
 # 1. Picks the commit: the one a green nightly tested, or the default branch's commit for a merge or manual release.
 # 2. Asks Cloudflare what is live. The live commit counts only when the version's own message names it in full and
 #    its tag agrees (split traffic: unknown). Nothing to do when this commit, or a newer one, is already live.
-# 3. Proves the gate for every commit from the live one to this one (the core's release checker, with --prove), in
+# 3. Proves the gate for every commit since the live one, up to this one (the core's release checker, with --prove), in
 #    time order: each is the exact merge commit of a pull request whose gate record in force at the merge is for its
 #    final head and passed, with the same content and base, checks that backed it when it was written (local
-#    evidence never overrides a job that ran and failed) and a merge review of that exact head already in force
-#    then. Nothing since may contradict them. When that chain cannot be shown, the run refuses (red) and changes
-#    nothing, with one exception: an earlier commit of the range (never the released one) whose chain can never be
+#    evidence never overrides a job that ran and failed) and a merge review already in force then, of that exact
+#    head or carried over to it from an older one (the core's merge-gate.md, rule 1, item 3). Nothing
+#    since may contradict them. When that chain cannot be shown, the run refuses (red) and changes nothing, with one
+#    exception: an earlier commit of the range (never the released one) whose chain can never be
 #    shown holds instead (step 4). The checker is the copy in the live commit (with none known, in this commit's first
-#    parent), never the one in this checkout: a change to the checker is judged by the old one, and judges from the
-#    next release on.
+#    parent), never the one in this checkout: a change to the checker is judged by the old one, and judges once
+#    a release that ships it has its version tag. A live commit counts here only with a version tag on origin (step 7), which says that a release
+#    proved it: without one, the checker and the range are those of the newest commit before it that has one (with
+#    none, those of an unknown live commit), and the release holds (step 4).
 # 4. Holds for your OK, without changing anything and without failing, when: the Worker does not exist yet (first
-#    deploy), the live version names no commit the factory knows, the environment has `approve: always`, a pull
-#    request in the range recorded an H7 release hold, any commit in the range has a breaking change or touches the
-#    migration paths, or an earlier commit can never be proven (step 3). The OK names one commit in full, and the run
-#    links it on the held-release issue and on the held pull requests. Past a commit that can never be proven, the OK
-#    also names exactly the commits the held-release issue lists, each in full, and counts only when an earlier run of
-#    this workflow, finished before this run was created, held that same commit for such commits, as GitHub's record
-#    of that run shows; the release deploys only once the approval and the list are noted on the held-release issue.
+#    deploy), the live version names no commit the factory knows, the live commit has no version tag, the environment
+#    has `approve: always`, a pull request in the range recorded an H7 release hold, any commit in the range has a
+#    breaking change or touches the migration paths, or an earlier commit can never be proven (step 3). The OK names
+#    one commit in full, and the run links it on the held-release issue and on the held pull requests. Past a commit
+#    that can never be proven, the OK also names exactly the commits the held-release issue lists, each in full, and
+#    counts only when an earlier run of this workflow, finished before this run was created, held that same commit for
+#    such commits, as GitHub's record of that run shows; the release deploys only once the approval and the list are
+#    noted on the held-release issue.
 # 5. Builds that exact commit in its own job, which holds no secret: setup, build, and wrangler's bundle of the Worker,
 #    handed on as an artefact of this run. A separate deploy job, which runs no project install, build or lifecycle
 #    script, checks the artefact (its digest, this run, this commit, plain files only), deploys it as it is with the
 #    pinned wrangler (`wrangler deploy --no-bundle`), tagged with the commit, and runs the smoke check against the
 #    production URL.
 # 6. A failed smoke check rolls back to the version that was live before (unless the release needed your OK for
-#    what it carries: a migration, an H7 hold, a breaking change or a range that could not be shown),
-#    checks again, opens a `priority:P1` bug naming the version it returned to, and fails the run. A passing one
-#    writes the release notes, headed with the release's version.
+#    what it carries: a migration, an H7 hold, a breaking change or a range that could not be shown, or because the
+#    version live before has no version tag), checks again, opens a `priority:P1` bug naming the version it returned
+#    to, and fails the run. A passing one writes the release notes, headed with the release's version.
 # 7. After a passing smoke check, a last job records that version on the released commit as the tag
 #    `factory/<target>/v<X.Y.Z>`. The core's release checker computes it in step 3, from the same range and in the
 #    same run as the findings (deploy contract, rule 5). That job holds no secret and runs no project code: its token
@@ -118,6 +122,7 @@ jobs:
       go: ${{ steps.check.outputs.go }}
       data_risk: ${{ steps.check.outputs.data_risk }}
       live_sha: ${{ steps.live.outputs.sha }}
+      from_sha: ${{ steps.check.outputs.from_sha }}
       live_version_id: ${{ steps.live.outputs.version_id }}
       version: ${{ steps.check.outputs.version }}
       version_tag: ${{ steps.check.outputs.version_tag }}
@@ -233,22 +238,58 @@ jobs:
           # The one way this step starts it: Python's isolated mode (-I), so no module of this checkout can load into
           # it, whether through PYTHONPATH, the user's site folder or the current directory.
           release_check() { python3 -I "$checker" "$@"; }
-          # Whose checker: the live commit's, which its own release proved, when it is on this commit's first-parent
-          # line (the default branch's own history, never a pull request's commit); with no live commit known (a
-          # first release), this commit's first parent: the default branch just before it. So a change to the
-          # checker is judged by the old one, and judges from the next release on.
+          # The newest commit on $1's first-parent line, $1 included, that carries a version tag of this target: a
+          # release proved it, since the tag is written only after a passing smoke check. Nothing when none has one;
+          # fails when that cannot be told. Read from origin here, after the step that asked what is live, never from
+          # this clone's own tags, which a script of the commit under proof could have written.
+          tag_ref="^refs/tags/factory/$TARGET/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\^\{\})?\$"
+          newest_tagged() {
+            local listed line object ref found
+            listed=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' ls-remote origin \
+              "refs/tags/factory/$TARGET/v*") || return 1
+            line=$(git rev-list --first-parent "$1") || return 1
+            while read -r object ref; do
+              if [[ $ref =~ $tag_ref ]]; then echo "$object"; fi
+            done <<<"$listed" > "$RUNNER_TEMP/tagged.txt"
+            found=$(grep -xF -f "$RUNNER_TEMP/tagged.txt" <<<"$line") || [ $? -eq 1 ] || return 1
+            echo "${found%%$'\n'*}"
+          }
+          # Whose checker, and from where the range is proven and read: the live commit's, when it is on this commit's
+          # first-parent line (the default branch's own history, never a pull request's commit) and carries a version
+          # tag. Without one, no release is known to have proved it: the newest commit before it that has one, and the
+          # release holds. With no such commit, or no live commit known (a first release): this commit's first parent,
+          # the default branch just before it, and only this commit is proven. So a change to the checker is judged by
+          # the old one, and judges once a release that ships it has its version tag.
           refused=()
           blocking=()
           why=""
+          from_sha=""
           if [ -n "$LIVE_SHA" ]; then
-            checker_commit=$LIVE_SHA
             if ! grep -qxF "$LIVE_SHA" <<<"$(git rev-list --first-parent "$SHA")"; then
               why="the live commit ${LIVE_SHA:0:7} is not on the default branch's first-parent line up to ${SHA:0:7}, so no release proved its release checker"
+            elif ! from_sha=$(newest_tagged "$LIVE_SHA"); then
+              tags="the version tags of $TARGET could not be read from origin, so it is unknown whether the live commit ${LIVE_SHA:0:7} has one. Nothing was changed. Run the release again"
+              { echo "## Refused: \`$TARGET\` production at \`${SHA:0:7}\`"; echo; echo "Nothing is released: $tags."; } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error title=Version tags not read::$tags."
+              exit 1
             fi
-          else
+          fi
+          checker_commit=$from_sha
+          if [ -z "$why" ] && [ -z "$from_sha" ]; then
             checker_commit=$(git rev-parse --verify --quiet "$SHA^1" || true)
             if [ -z "$checker_commit" ]; then
               why="${SHA:0:7} has no parent, so no earlier commit holds a release checker to prove it"
+            fi
+          fi
+          untagged=""
+          untagged_range=""
+          if [ -n "$LIVE_SHA" ] && [ "$from_sha" != "$LIVE_SHA" ]; then
+            untagged=$LIVE_SHA
+            if [ -n "$from_sha" ]; then
+              untagged_range="the live commit \`$LIVE_SHA\` has no version tag, so nothing shows that a release proved it: this release is judged by the release checker of \`$from_sha\`, the newest commit before it that has one, and every commit since that one is checked"
+              reasons+=("$untagged_range")
+            else
+              reasons+=("the live commit \`$LIVE_SHA\` has no version tag, and no commit before it has one, so this is handled like a first release: it is judged by the release checker of \`$checker_commit\`, the commit just before it, and only the released commit is checked")
             fi
           fi
           checker=""
@@ -260,9 +301,9 @@ jobs:
             blocking+=("not-gated: ${SHA:0:7} $why")
           else
             echo "Release checker: $RELEASE_CHECK as of $checker_commit"
-            # With an unknown live commit, only this commit is proven and read for holds. The last line is this
+            # With no commit to start from, only this commit is proven and read for holds. The last line is this
             # release's version, computed by the same run from the same range as the findings.
-            found=$(release_check check --from "$LIVE_SHA" --to "$SHA" --migrations "$MIGRATIONS" \
+            found=$(release_check check --from "$from_sha" --to "$SHA" --migrations "$MIGRATIONS" \
               --repo "$REPO" --branch "$DEFAULT_BRANCH" --prove --holds --target "$TARGET" \
               --ignore-check "Preview build ($TARGET)" --ignore-check "Preview ($TARGET)" \
               --ignore-check "Preview comment ($TARGET)")
@@ -278,13 +319,13 @@ jobs:
           done <<<"$found"
           # A commit that can never be proven (it merged outside the gate, or its records broke after the merge, which
           # no later comment repairs) holds instead of refusing, and only your approval that names it releases past it.
-          # Only an earlier first-parent commit of a range from a known live commit, which the checker's own line
+          # Only an earlier first-parent commit of a range that a commit starts, which the checker's own line
           # names: never the released commit, never one GitHub or the remote could not be read for (run again). The
           # checker still prints the line; this step decides.
           unproven=()
           range=""
-          if [ -n "$LIVE_SHA" ]; then
-            range=$(git rev-list --first-parent "$LIVE_SHA..$SHA")
+          if [ -n "$from_sha" ]; then
+            range=$(git rev-list --first-parent "$from_sha..$SHA")
           fi
           for line in "${refused[@]}"; do
             rest=${line#not-gated: }
@@ -328,7 +369,7 @@ jobs:
           version_tag=${BASH_REMATCH[2]}
           # The version recorded on the live commit: what an automatic rollback returns to.
           live_version=""
-          if [ -n "$LIVE_SHA" ]; then
+          if [ -n "$LIVE_SHA" ] && [ -z "$untagged" ]; then
             live_version=$(release_check version --target "$TARGET" --at "$LIVE_SHA")
           fi
           if [ "$APPROVE_MODE" = always ]; then
@@ -337,13 +378,17 @@ jobs:
           # Would putting the old code back be safe? Only when nothing this release carries needed your OK. A
           # migration, an H7 hold, a breaking change or a range that cannot be shown all mean old code may meet data
           # or callers it cannot handle: no automatic rollback, and a checklist. The approval to release is not an
-          # approval to roll back. Any reason not listed here as harmless counts as a risk.
+          # approval to roll back. Any reason not listed here as harmless counts as a risk. Behind a live commit without
+          # a version tag, there is no version to put back that a release proved: no automatic rollback, but on its
+          # own that says nothing about data, so no checklist.
           data_risk=false
+          checklist=false
           for reason in "${reasons[@]}"; do
             case $reason in
               'this environment has '*) ;;          # approve: always, on its own, says nothing about the content
               'first deploy: '*) ;;                # nothing is live yet, so there is nothing to put back
-              *) data_risk=true ;;
+              "$untagged_range") data_risk=true ;;
+              *) data_risk=true checklist=true ;;
             esac
           done
           # The approval names the released commit in full: a prefix could match another commit.
@@ -412,13 +457,18 @@ jobs:
             go=false
           fi
           printf '%s\n' "${reasons[@]}" | sed '/^$/d' > "$RUNNER_TEMP/reasons.txt"
-          release_check notes --from "$LIVE_SHA" --to "$SHA" --changelog "$CHANGELOG" --version "$version" \
+          # The notes start where the range does; with no range to show, at the live commit when it is known.
+          release_check notes --from "${from_sha:-$LIVE_SHA}" --to "$SHA" --changelog "$CHANGELOG" --version "$version" \
             > "$RUNNER_TEMP/notes.md"
           held_prs=$(printf '%s\n' "${reasons[@]}" | sed -n 's/^hold: #\([0-9][0-9]*\) .*/\1/p' | sort -un | tr '\n' ' ')
           {
             echo "go=$go"
             echo "approved=$approved"
             echo "data_risk=$data_risk"
+            echo "checklist=$checklist"
+            echo "from_sha=$from_sha"
+            echo "untagged=$untagged"
+            echo "checker_commit=$checker_commit"
             echo "held_prs=$held_prs"
             echo "unproven=${unproven[*]}"
             # Whether the commit held is this run's own (GITHUB_SHA): a nightly's commit can be an older one.
@@ -435,7 +485,9 @@ jobs:
         env:
           SHA: ${{ steps.commit.outputs.sha }}
           PROOF: ${{ steps.commit.outputs.proof }}
-          DATA_RISK: ${{ steps.check.outputs.data_risk }}
+          CHECKLIST: ${{ steps.check.outputs.checklist }}
+          UNTAGGED: ${{ steps.check.outputs.untagged }}
+          CHECKER_COMMIT: ${{ steps.check.outputs.checker_commit }}
           UNPROVEN: ${{ steps.check.outputs.unproven }}
         run: |
           {
@@ -447,7 +499,14 @@ jobs:
             echo "Why:"
             sed 's/^/- /' "$RUNNER_TEMP/reasons.txt"
             echo
-            if [ "$DATA_RISK" != false ]; then
+            if [ -n "$UNTAGGED" ]; then
+              echo "**The live commit has no version tag.** When a release passes its smoke check, the factory records its version as a tag \`factory/$TARGET/v<X.Y.Z>\` on the released commit on GitHub. The commit reported as live, \`$UNTAGGED\`, has none. Usually its smoke check failed and it stayed live, its tag could not be written, or it went live before the factory recorded versions. It can also mean that the wrong commit was reported as live. So the factory did not rely on it: the release checker of \`$CHECKER_COMMIT\` judged this release. Before you approve:"
+              echo "- [ ] \`$UNTAGGED\` is what you expect to be live (the live version's message in the Cloudflare dashboard names its commit);"
+              echo "- [ ] you know why it has no tag, or you looked at the changes in the release notes below."
+              echo "Once approved, this release **will not be rolled back automatically** if its smoke check fails. When it passes, it gets a version tag, and the next release no longer waits for this."
+              echo
+            fi
+            if [ "$CHECKLIST" != false ]; then
               echo "This release may change stored data, its shape, or an interface that the code live now or its callers rely on. Before you approve:"
               echo "- [ ] any migration has run on real-shaped data first (staging, or a copy of production data);"
               echo "- [ ] a backup of the production data is taken right before a migration runs;"
@@ -760,6 +819,7 @@ jobs:
       - name: Notes of the range
         env:
           LIVE_SHA: ${{ needs.release.outputs.live_sha }}
+          FROM_SHA: ${{ needs.release.outputs.from_sha }}
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           # The release checker that judges this run (deploy contract, rule 2) is never the copy in this checkout,
@@ -779,10 +839,10 @@ jobs:
           # The one way this step starts it: Python's isolated mode (-I), so no module of this checkout can load into
           # it, whether through PYTHONPATH, the user's site folder or the current directory.
           release_check() { python3 -I "$checker" "$@"; }
-          # The release job chose that commit and proved the checker there: the live one, or this commit's first parent.
-          checker_commit=${LIVE_SHA:-$(git rev-parse --verify "$SHA^1")}
+          # The release job chose that commit, where its range starts too; with none, this commit's first parent.
+          checker_commit=${FROM_SHA:-$(git rev-parse --verify "$SHA^1")}
           checker=$(trusted_checker "$checker_commit")
-          release_check notes --from "$LIVE_SHA" --to "$SHA" --changelog "$CHANGELOG" \
+          release_check notes --from "${FROM_SHA:-$LIVE_SHA}" --to "$SHA" --changelog "$CHANGELOG" \
             --version "$RELEASE_VERSION" > "$RUNNER_TEMP/notes.md"
 
       - name: Did the build pass?
@@ -899,7 +959,7 @@ jobs:
                 ;;
               failure) what="**The automatic rollback failed, or the smoke check still fails after it. Production may be down.** Roll back by hand: \`factory deploy $TARGET production --rollback\`." ;;
               *)
-                if [ "$DATA_RISK" != false ]; then why="this release needed your OK for what it carries (a migration, an H7 hold, a breaking change or a range that could not be shown), so old code may not work with what it changed and rolling back is your call, with its own approval"
+                if [ "$DATA_RISK" != false ]; then why="this release needed your OK for what it carries (a migration, an H7 hold, a breaking change or a range that could not be shown) or because the version live before it has no version tag, so the old code may not be safe to put back and rolling back is your call, with its own approval"
                 elif [ "$ROLLBACK_ON_FAILURE" != true ]; then why="rollback_on_failure is off for this target"
                 else why="no earlier version is known"; fi
                 what="**Not rolled back automatically: $why.** The new version is live. To roll back: \`factory deploy $TARGET production --rollback\`."

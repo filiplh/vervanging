@@ -6,7 +6,8 @@ claimed, gated or merged while paused. This file holds the rest.
 ## While paused
 
 - **Tell the running children.** Each child checks the label itself at its own checkpoints (before a commit, a push,
-  a PR, a review comment; `factory-implement` › Emergency stop, the reviewer's Steps), then finishes its current step,
+  a PR, a review comment, a hunter's step or issue; `factory-implement` › Emergency stop, the reviewer's Steps,
+  `factory-hunt` › Emergency stop), then finishes its current step,
   reports and stops. As a backup, send each child that is still running one message with runtime: `notify` (this
   message is not a start, and the pause allows it): "The factory is paused (`factory:paused` on the status issue).
   Finish your current step, commit nothing new, push nothing, open no PR, post your paused report and stop. If you had
@@ -17,9 +18,11 @@ claimed, gated or merged while paused. This file holds the rest.
   they were, so the issue can be finished later.
 - When a child reports, act only on what needs no start or merge: give its slot back, read the report, keep the
   labels as they are (a paused child stays `status:in-progress` or `status:in-review`), and leave its next step for
-  the resume. Read-only work goes on: reading reports and threads, answering the user, posting status comments.
-- Do not hand off only because of the pause; if you hand off anyway, write "paused" under Temporary rules in the
-  record.
+  the resume. Read-only work goes on: reading reports and threads, answering the user.
+- **Status updates go on, and you write nothing else** (the owner's decision). `factory status` posts the update with the
+  **Paused** line first; when the pause cannot be read, it posts nothing.
+- Do not hand off while paused: the record is a write and the new lead a start. A handoff that is due waits for the
+  resume. One whose new lead is already launched is the step you were in: finish it, so that exactly one thread leads.
 
 ## Resuming
 

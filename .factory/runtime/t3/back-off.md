@@ -125,10 +125,11 @@ parked as above with its count kept.
 The wake belongs to one lead thread, so its ownership moves with the lead. The recovery record carries everything
 else.
 
-- **Outgoing lead, before `launch-lead`:** for each open record whose wake it owns, remove the wake
-  (`delete_scheduled_task`) and set `wake: none`, keeping `next wake`. It never touches a wake whose owner is another
+- **Outgoing lead, inside `launch-lead`, after the deadline wake is armed:** for each open record whose wake it
+  owns, remove the wake (`delete_scheduled_task`) and set `wake: none`, keeping `next wake`. It never touches a wake whose owner is another
   thread. In the handoff record, link each open recovery record, and list the resume count and state of every
-  recovering child next to the running children. Only then does it launch the new lead.
+  recovering child next to the running children. Only then does it launch the new
+  thread. When the handoff is stopped, it arms them again ([handoff.md](handoff.md#to-stopped)).
 - **New lead, at session start:** run `list_scheduled_tasks` (scheduled tasks belong to the project, so it sees every
   lead's) and delete any "Back-off wake" that no open record names as its wake (an orphan from a crash). Then, for each
   open record with `wake: none`, arm one wake at the record's `next wake` (or now, if that has passed), in its own
@@ -136,6 +137,9 @@ else.
   and the full-hour rule in the wake step keeps an early wake from raising the ceiling. Children keep their counts from
   the record, so the three-resume bound holds across leads.
 - **The same lead after a restart** finds itself as the owner and keeps the wake.
+- **In agent-token mode `on`** a wake cannot change owner: the broker edits no back-off record. An outgoing lead that
+  owns the wake of an open record starts no handoff, and keeps the wake
+  ([handoff.md](handoff.md#1-write-the-handoff-record)).
 
 A limit hit by the lead itself stops the lead; it resumes from GitHub when it runs again.
 

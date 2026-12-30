@@ -1,8 +1,12 @@
 #!/bin/sh
 # factory-usage: the machine-wide usage ledger (~/.factory/usage/) and the weekly allowance reserve.
 #
-#   factory-usage start --spec SPEC [--project NAME] [--role ROLE]   a run starts; prints its id
-#   factory-usage end ID                                              that run ended
+#   factory-usage start --spec SPEC [--project NAME] [--role ROLE] [--hold ID]  a run starts; prints its id
+#   factory-usage start --slot --spec SPEC --project NAME --role ROLE [--urgent] [--hold ID] [--claude-logs FOLDER]
+#                                                                     before a start: may-start, a free slot of the role's
+#                                                                     machine-wide pool, and the start, in one step
+#   factory-usage slots                                               the builder and reviewer pools: who holds each slot
+#   factory-usage end ID [--not-started]                              that run ended (or never started); its slot is free
 #   factory-usage limit PROVIDER [--reset UTC]                        a usage-limit error, with its reset time
 #   factory-usage observe PROVIDER --used-pct N --reset UTC           a real weekly figure
 #   factory-usage observe-statusline                                  the same, from Claude Code's statusline JSON
@@ -10,7 +14,8 @@
 #   factory-usage observe-codex                                       the same, from Codex's newest session logs (incl. archived ones)
 #   factory-usage observe-claude-logs --dir FOLDER                    the same, from the Claude stream logs a runtime keeps in FOLDER
 #   factory-usage estimate [PROVIDER] [--json] [--claude-logs FOLDER] one line per provider, for the status
-#   factory-usage may-start PROVIDER [--urgent] [--claude-logs FOLDER]  0 may start (or one refresh start), 3 may not, 1 cannot tell
+#   factory-usage may-start PROVIDER [--urgent] [--hold ID] [--claude-logs FOLDER]  0 may start (or one refresh start), 3 may not, 1 cannot tell
+#   factory-usage release PROVIDER ID                                 gives back a refresh start held with --hold
 #   factory-usage refresh claude --model MODEL                        a stale figure: ask the claude CLI once (hourly)
 #   factory-usage --help                                              the ledger format and the rules
 #
@@ -18,9 +23,10 @@
 # defaults.yaml (docs/factory-yaml.md › Machine settings). Everything else is in factory-usage.py next to this file
 # (python3, standard library only), which reads ~/.factory/machine.yaml, reads only the rate_limits of Codex's session
 # logs (~/.codex/sessions and archived_sessions), reads only the weekly rate_limit_event of the Claude logs in a folder the
-# caller passes (--claude-logs, observe-claude-logs; the runtime adapter names the folder, the core names none), and reads and appends under ~/.factory/usage/ only, each ledger path opened without
+# caller passes (--claude-logs, observe-claude-logs; the runtime adapter names the folder, the core names none), and reads and writes under ~/.factory/usage/ only, each ledger path opened without
 # following links and checked (yours, a real folder or file, writable only by you). Only refresh runs a command (the
-# claude CLI, once, in an empty temporary folder); nothing reads a credential. Exit codes: 0 done or may start; 3 may not start; 1 cannot tell,
+# claude CLI, once, in an empty temporary folder); nothing reads a credential. Exit codes: 0 done or may start; 3 may not start; 4 the pool
+# is full (start --slot); 1 cannot tell,
 # unsafe path, refused input or cannot write; 64 bad usage; 70 internal error.
 set -u
 unset CDPATH

@@ -248,7 +248,9 @@ lock_places() {
 }
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/worktree-setup.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT
+# completed is set only where the script ends well: bash 3.2 (macOS sh) hands this trap a 0 when an unset variable stops
+# the script, so a 0 without it becomes 1.
+completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; rm -rf "$TMP"; exit "$rc"' EXIT
 kinds > "$TMP/kinds"
 : > "$TMP/restamp" # "<dep dir>|<folder>|<lockfiles>" for each folder the install command is run for
 need_install=0
@@ -309,9 +311,12 @@ while IFS='|' read -r DIR LOCKS MARKERS; do
 done < "$TMP/kinds"
 
 if [ "$known" = 0 ]; then
-  if [ $# -gt 0 ]; then run_install "$@"; exit $?; fi
+  if [ $# -gt 0 ]; then
+    run_install "$@"
+    completed=1; exit 0   # a failed install ended the script already (set -e)
+  fi
   say "no known dependency folder to reuse and no install command given; nothing to do"
-  exit 0
+  completed=1; exit 0
 fi
 if [ "$need_install" = 1 ]; then
   run_install "$@" || { echo "$prog: some dependencies are not ready; pass the install command after --" >&2; exit 1; }
@@ -325,3 +330,4 @@ if [ "$need_install" = 1 ]; then
   fi
 fi
 say "ready ($reused reused)"
+completed=1; exit 0

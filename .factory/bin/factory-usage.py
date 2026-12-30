@@ -4,8 +4,15 @@
     python3 -I factory-usage.py --defaults FILE <subcommand> [arguments]
 
 Subcommands (the shell script factory-usage passes --defaults; `factory-usage --help` shows this text):
-    start --spec SPEC [--project NAME] [--role ROLE]   a run starts: append it, print its id
-    end ID                                              that run ended (reported, cancelled or stopped)
+    start --spec SPEC [--project NAME] [--role ROLE] [--hold ID]
+                                                        a run starts: append it, print its id (--hold: with the
+                                                        refresh start it holds, below)
+    start --slot --spec SPEC --project NAME --role ROLE [--urgent] [--hold ID] [--claude-logs FOLDER]
+                                                        a builder or a reviewer is about to start: may it, and is a
+                                                        slot of its pool free? then as start; else nothing is recorded
+    slots                                               the builder and reviewer pools: who holds each slot
+    end ID [--not-started]                              that run ended (reported, cancelled or stopped;
+                                                        --not-started: its CLI never ran)
     limit PROVIDER [--reset UTC]                        the provider answered with a usage-limit error
     observe PROVIDER --used-pct N --reset UTC           a real weekly figure, read where it shows without a person
     observe-statusline                                  the same, from a Claude Code statusline JSON on stdin
@@ -13,9 +20,10 @@ Subcommands (the shell script factory-usage passes --defaults; `factory-usage --
     observe-codex                                       the same, from Codex's newest session logs
     observe-claude-logs --dir FOLDER                    the same, from the Claude stream logs a runtime keeps there
     estimate [PROVIDER] [--json] [--claude-logs FOLDER] the week per provider: one line each, for the status
-    may-start PROVIDER [--urgent] [--claude-logs FOLDER]
+    may-start PROVIDER [--urgent] [--hold ID] [--claude-logs FOLDER]
                                                         may this provider start work now? one line, and the exit code
                                                         (and the one refresh start after a stale figure, below)
+    release PROVIDER ID                                 give back a refresh start held with --hold
     refresh claude --model MODEL                        a stale Claude figure: ask the CLI once, record what it says
 
 The ledger is ~/.factory/usage/ledger-v1.tsv, one record per line, each line ended by a line feed, fields separated by
@@ -33,8 +41,29 @@ A refresh start (may-start, below) is recorded as a start and its end at the sam
 refresh-start, written together: a kind every reader accepts, so an older core reading the same ledger counts it as one
 run. start --role refresh-start is refused (exit 64), so only may-start writes it.
 
-Safe paths. ~/.factory, ~/.factory/usage, the ledger, the lock, refresh's stamp (~/.factory/usage/refresh-claude)
-and ~/.factory/machine.yaml must each be a real folder or
+The builder and reviewer pools. A run with a start and no end holds one slot of a pool, whoever started it: a lead, a
+solo session or a headless run, of any project on the machine. There is no other record of a slot. The caps are
+limits.builders and limits.reviewers of the machine settings. The pool follows from the role (REVIEWER_ROLES and
+EITHER_ROLES below; a dash and an underscore are the same): a reviewer role takes a reviewer slot, the role "test" (the
+name some runtimes give a validator and a hunter alike) one of both pools, every other role, a project's own role names
+included, a builder slot. A refresh-start record is no run.
+start --slot is the step before a start. In one exclusive-lock transaction it judges what may-start judges (--urgent as
+there; the figures are read first, as may-start reads them), counts the pool's open runs and records the start. So of
+several callers at once, whatever their project, only as many get a slot as are free. In this order:
+    the ledger or machine.yaml cannot be read: exit 1. Who holds a slot cannot be told, which counts as full;
+    may-start would refuse: its line and its exit code (3 or 1). A refresh start is taken by the run's own record. With
+    --hold ID may-start has answered already, and only the hold and a usage limit are judged again;
+    the pool is full: exit 4, with who holds each slot (project, role, since when, run id).
+A refusal records no run and uses up nothing: the refresh start stays open, a hold stays held. Its lines go to stderr;
+stdout holds the run id and nothing else. A cap lowered below what runs stops nothing, and nothing new starts.
+end gives the slot back, end --not-started when the child did not start after all. Nothing else frees one, and no timer
+does, since the child may still run: a run open for more than OPEN_RUN_HOURS (5) is only shown as stale, with its age and
+the command that frees it. Plain start checks no pool and is never refused for one. It is for a run that is going
+already, and it is what an older core's leads use: they are counted here and check nothing themselves, so they can
+still take a pool over its cap.
+
+Safe paths. ~/.factory, ~/.factory/usage, the ledger, the lock, refresh's stamp (~/.factory/usage/refresh-claude),
+the refresh start files (~/.factory/usage/refresh-start-<provider>) and ~/.factory/machine.yaml must each be a real folder or
 a regular file (no symbolic link, no hard-linked file), owned by you, and writable by nobody else (no group or other
 write bit). Each is opened below the one before by descriptor (O_NOFOLLOW, relative to the parent's descriptor), and
 checked on the open descriptor, so a swap between the check and the use cannot redirect a read or a write. HOME
@@ -102,8 +131,28 @@ may-start, in this order:
     one refresh start since the last real figure ... was taken") until a newer real figure is recorded; so is one
     after any run since that figure. The stale figure itself never counts as fresh: the ledger knows only this
     machine's runs, while the figure covers the whole account. --urgent never takes it. estimate shows it open or
-    taken, and --json gives refresh_start (null, "open" or "taken"), refresh_start_at and last_real_pct;
+    taken (or held, next), and --json gives refresh_start (null, "open", "held" or "taken"), refresh_start_at and
+    last_real_pct;
     otherwise (no figure, only stale ones below the line, or ones whose reset has passed or is unknown): exit 1.
+
+A held refresh start: for a caller that can still refuse the run after may-start said yes (a runtime's own runner).
+The caller makes up an ID (h and 16 hex digits, random, one per run) and asks may-start PROVIDER --hold ID. When the
+answer is the refresh start, nothing goes into the ledger: the refresh start is held under that ID, and a second line
+says "hold <ID>". Any other answer is as without --hold and holds nothing. Then exactly one of these:
+    start --hold ID, right before the CLI starts: the run's own start record is what takes the refresh start (a run
+    after the figure), and the hold ends. Exit 3, nothing recorded, when ID no longer holds it;
+    release PROVIDER ID, on every way out before that: the refresh start is open again. Safe to repeat, and for an ID
+    that holds nothing (exit 0);
+    end RUN --not-started, when the CLI did not start after start --hold: the run ends and does not count as a run
+    since the figure, so the refresh start is open again.
+While it is held, every other non-urgent may-start is refused (exit 1). A holder that died without a release keeps it
+for HOLD_MINUTES (30) at most: after that the next may-start may take it. Two runs never both get it, however late the
+first one wakes: whoever takes it replaces the ID, so the first one's start --hold is refused (also when an older core,
+which knows no holds, took it meanwhile). All of it happens under the ledger's exclusive lock, in one file per
+provider, ~/.factory/usage/refresh-start-<provider>: at most one line "hold <id> <at>", and one line "void <run id>"
+per run that never started, separated by tabs. A void line stays as long as its run could count, so until a real
+figure newer than the run is there. The ledger's format is unchanged. A file with anything else in it holds nothing: no
+ID in it can start a run, and the runs it named count again. One larger than 64 MiB is refused, as the ledger is.
 
 observe-codex reads $CODEX_HOME (else ~/.codex): sessions/YYYY/MM/DD/rollout-*.jsonl of the newest 8 day folders and
 archived_sessions/rollout-*.jsonl (where a finished session is moved), together, read only: the 8 files changed last
@@ -171,14 +220,15 @@ rate_limits.seven_day (not a subscription, before the first answer): nothing is 
 that is larger, not JSON, or of another shape (rate_limits or seven_day not a map, used_percentage not a finite
 number from 0 to 100, resets_at not a Unix time within the next 8 days) records nothing and exits 1 with one line.
 
-Exit codes: 0 done (or "may start"); 3 may not start (refresh: a limit, or one less than an hour ago); 1 cannot tell,
+Exit codes: 0 done (or "may start"); 3 may not start (refresh: a limit, or one less than an hour ago); 4 the pool is
+full (start --slot); 1 cannot tell,
 unsafe, refused input, cannot write, or (refresh) nothing recorded; 64 bad usage; 70 internal error (one fixed line,
 never a traceback).
 
 The clock is the system's, or FACTORY_USAGE_NOW (UTC, as above) when set: the tests' fake clock; or, without it,
 FACTORY_USAGE_NOW_FILE, a regular file of at most 64 bytes holding exactly such a time (and an optional line feed),
 read whole at each reading of the clock, never a FIFO or a symlink (exit 64 otherwise): the tests' moving clock.
-Standard library only; runs on Python 3.8 and later on macOS and Linux. It reads and appends files under ~/.factory/usage/ and reads the
+Standard library only; runs on Python 3.8 and later on macOS and Linux. It reads and writes files under ~/.factory/usage/ and reads the
 machine settings, and reads Codex's session logs and a given Claude log folder as above. Only refresh runs a command (the claude CLI, as above);
 nothing reads a credential.
 """
@@ -266,7 +316,18 @@ RECORDS = {
 }
 FRESH_HOURS = 6                 # a real figure counts while its reset has not passed and it is at most this old
 LIVE_REFRESH = ("claude",)      # providers with a live refresh (refresh claude): they get no refresh start
+# The one table of which role takes which pool (pools_of; the headless runner calls it too, and a test holds slots.md,
+# which shows it, to it). Roles are written with an underscore here, and a dash counts as one. validate, validation and
+# verification are words leads have used for a validator; audit_validation is an audit's validator.
+REVIEWER_ROLES = ("review", "reviewer", "re_review", "cross_check", "design_review", "validator", "validate",
+                  "validation", "verification", "audit_validation")
+EITHER_ROLES = ("test",)        # a validator or a hunter: takes a slot of both pools, so neither goes over its cap
+POOLS = ("builders", "reviewers")
+FULL = 4                        # start --slot's exit code when a pool is full
 REFRESH_START = "refresh-start"  # the model and role of may-start's refresh start record; start --role refuses it
+REFRESH_FILE = "refresh-start-"  # and the provider: who holds the refresh start, and the runs that never started
+HOLD_MINUTES = 30               # a held refresh start nobody released is free again after this long
+HOLD_ID = r"h[0-9a-f]{16}"      # a hold's id, made up by its caller
 REFRESH = 3600                  # seconds: a dated source's unchanged figure is recorded again at most this often
 REFRESH_INTERVAL = 3600         # seconds: refresh runs the CLI at most this often, machine-wide
 REFRESH_TIMEOUT = 120           # seconds: refresh stops the CLI after this long
@@ -286,9 +347,9 @@ LINE_MAX = 1024 * 1024          # a log or stream line longer than this is skipp
 
 
 class Fail(Exception):
-    def __init__(self, message, code=1):
+    def __init__(self, message, code=1, more=()):
         Exception.__init__(self, message)
-        self.code = code
+        self.code, self.more = code, more       # more: further lines for stderr
 
 
 def say(text):
@@ -494,15 +555,68 @@ class Store:
         return True
 
 
+    def refresh_state(self, provider):
+        """The provider's refresh start file as (hold, voids): hold is (id, time) or None, voids the ids of its runs
+        that never started. Anything but the exact format holds nothing (the module text)."""
+        where = "~/.factory/usage/" + REFRESH_FILE + provider
+        fd = open_at(self.usage, REFRESH_FILE + provider, where, False, False)
+        if fd is None:
+            return None, []
+        try:
+            data = read_fd(fd, where)
+        finally:
+            os.close(fd)
+        hold, voids = None, []
+        try:
+            text = data.decode("ascii")
+            if text and not text.endswith("\n"):
+                return None, []
+            for line in text.split("\n")[:-1]:
+                f = line.split("\t")
+                if len(f) == 3 and f[0] == "hold" and hold is None and re.fullmatch(HOLD_ID, f[1]):
+                    hold = (f[1], parse_time(f[2]))
+                elif len(f) == 2 and f[0] == "void" and re.fullmatch(FIELD["id"], f[1]):
+                    voids.append(f[1])
+                else:
+                    return None, []
+        except ValueError:      # not ASCII, or a time that does not exist
+            return None, []
+        return hold, voids
+
+    def set_refresh_state(self, provider, hold, voids):
+        """Write that file whole (exclusive lock needed). Cut short by a crash it holds nothing, which is safe."""
+        if not self.exclusive:
+            raise Fail("internal: a write without the exclusive lock")
+        where = "~/.factory/usage/" + REFRESH_FILE + provider
+        out = "hold\t%s\t%s\n" % (hold[0], fmt(hold[1])) if hold else ""
+        out = (out + "".join("void\t%s\n" % v for v in voids)).encode("ascii")
+        fd = open_at(self.usage, REFRESH_FILE + provider, where, False, True, write=True)
+        try:
+            os.ftruncate(fd, 0)
+            if os.pwrite(fd, out, 0) != len(out):
+                raise Fail("the refresh start was written only in part; check %s" % where)
+            os.fsync(fd)
+        except OSError as e:
+            raise Fail("cannot write %s (%s)" % (where, e.__class__.__name__))
+        finally:
+            os.close(fd)
+
+
 # --- settings -------------------------------------------------------------------------------------------------------
 
 def settings(store, defaults_path):
     """The merged usage settings, or raise Fail (cannot tell) when either file is not valid."""
+    return machine_settings(store, defaults_path)[0]
+
+
+def machine_settings(store, defaults_path):
+    """(usage, limits): the merged usage settings and limits, or raise Fail (cannot tell) when either file is not
+    valid."""
     try:
         d = doc_mod.load_yaml(defaults_path) if defaults_path and os.path.isfile(defaults_path) else None
     except (doc_mod.Refused, OSError, UnicodeDecodeError):
         raise Fail("the core's defaults.yaml cannot be read; restore the core files with factory update")
-    core = ((d or {}).get("machine") or {}).get("usage") if isinstance(d, dict) else None
+    core = ((d or {}).get("machine") or {}) if isinstance(d, dict) else {}
     mine = {}
     text = store.machine_text()
     if text is not None:
@@ -514,13 +628,25 @@ def settings(store, defaults_path):
             doc_mod.machine_doc_errors(doc or {})
         if errs:
             raise Fail("~/.factory/machine.yaml is not valid; run factory doctor for what to fix")
-        mine = (doc or {}).get("usage") or {}
-    usage = doc_mod.merge(core or {}, mine)
+        mine = doc or {}
+    usage = doc_mod.merge(core.get("usage") or {}, mine.get("usage") or {})
     errs = []
     doc_mod.usage_errors(usage, errs)
     if errs:
         raise Fail("the usage settings are not valid (%s); run factory doctor" % errs[0])
-    return usage
+    return usage, doc_mod.merge(core.get("limits") or {}, mine.get("limits") or {})
+
+
+def pool_caps(limits):
+    """{pool: its cap}, or raise Fail (cannot tell) when one is not a whole number in its range."""
+    caps = {}
+    for p in POOLS:
+        lo, hi = doc_mod.MACHINE_LIMITS[p]
+        v = limits.get(p)
+        if not doc_mod.is_int(v) or not lo <= v <= hi:
+            raise Fail("machine.limits.%s has no usable value; run factory doctor" % p)
+        caps[p] = v
+    return caps
 
 
 def weight(usage, model, effort):
@@ -636,10 +762,10 @@ def reading(reals, t, line):
     return (best, "real") if best is not None else (None, None)
 
 
-def judge(usage, records, problems, provider, t):
-    """The state of one provider at time t, as a dict (also the --json output). There is no estimate: used % is the most
-    conservative believable reading of all the provider's real records, dated and undated alike (reading()); a newer
-    record never hides a higher one."""
+def judge(usage, records, problems, provider, t, refresh=(None, ())):
+    """The state of one provider at time t, as a dict (also the --json output). refresh is its Store.refresh_state.
+    There is no estimate: used % is the most conservative believable reading of all the provider's real records, dated
+    and undated alike (reading()); a newer record never hides a higher one."""
     reserve = (usage.get("reserve_pct") or {}).get(provider)
     out = {"provider": provider, "reserve_pct": reserve, "line_pct": None if reserve is None else 100 - reserve,
            "used_pct": None, "source": None, "real_at": None, "real_reset": None, "real_age_minutes": None,
@@ -656,7 +782,9 @@ def judge(usage, records, problems, provider, t):
     fresh, floor = kind == "real" and not problems, kind == "floor" and not problems
     since = last["at"] if last is not None else t - timedelta(days=7)
     out["runs_since"] = fmt(since)
-    starts = [r for r in records if r["kind"] == "start" and r["provider"] == provider and since < r["at"] <= t]
+    hold, voids = refresh[0], set(refresh[1])
+    starts = [r for r in records if r["kind"] == "start" and r["provider"] == provider and since < r["at"] <= t
+              and r["id"] not in voids]
     grants = [r for r in starts if r["role"] == REFRESH_START]
     out["runs"] = len(starts) - len(grants)
     out["last_real_pct"], out["refresh_start"], out["refresh_start_at"] = None, None, None
@@ -671,7 +799,10 @@ def judge(usage, records, problems, provider, t):
             out["refresh_start"] = "taken"
             out["refresh_start_at"] = fmt(max(g["at"] for g in grants))
         elif not starts:
-            out["refresh_start"] = "open"
+            # A hold dated after now (a clock set back) is no hold: its start --hold is refused once another takes it.
+            held = hold is not None and timedelta(0) <= t - hold[1] < timedelta(minutes=HOLD_MINUTES)
+            out["refresh_start"] = "held" if held else "open"
+            out["refresh_start_at"] = fmt(hold[1]) if held else None
     cannot = []
     if problems:
         cannot.append("the ledger has %d unreadable line(s)" % len(problems))
@@ -720,6 +851,14 @@ def line_for(j, t):
     elif j["refresh_start"] == "granted":
         verdict = "may start one run to refresh the figure; last real figure %s (a refresh start, recorded: " \
             "another waits for a new real figure)" % last_text
+    elif j["refresh_start"] == "holding":
+        verdict = "may start one run to refresh the figure; last real figure %s (a refresh start, held for this run " \
+            "until its start --hold or its release, at most %d min)" % (last_text, HOLD_MINUTES)
+    elif j["may_start"] is None and j["refresh_start"] == "held":
+        at = parse_time(j["refresh_start_at"])
+        verdict = "cannot tell: only urgent work starts (the one refresh start since the last real figure, %s, is " \
+            "held by a run that has not started yet, since %s; free again if that run is refused, or at %s)" % (
+                last_text, age_text(t - at), short(at + timedelta(minutes=HOLD_MINUTES)))
     elif j["may_start"] is None and j["refresh_start"] == "open":
         verdict = "cannot tell: may-start allows one run to refresh the figure (a refresh start; last real figure " \
             "%s); otherwise only urgent work starts" % last_text
@@ -742,12 +881,56 @@ def providers(usage, records):
     return sorted(names)
 
 
-def snapshot(defaults_path):
-    """(usage settings, records, problems), read under the shared lock."""
+def snapshot(defaults_path, wanted=None):
+    """(usage settings, records, problems, {provider: its Store.refresh_state}), read under one shared lock, for the
+    providers wanted (None: all)."""
     with Store(False) as st:
         usage = settings(st, defaults_path)
         records, problems = parse(st.ledger())
-    return usage, records, problems
+        refresh = {p: st.refresh_state(p) for p in wanted or providers(usage, records)}
+    return usage, records, problems, refresh
+
+
+# --- the builder and reviewer pools ---------------------------------------------------------------------------------
+# The rules are in the module text.
+
+def pools_of(role):
+    """The pools a run of this role takes a slot of."""
+    r = role.replace("-", "_")
+    if r in EITHER_ROLES:
+        return POOLS
+    return ("reviewers",) if r in REVIEWER_ROLES else ("builders",)
+
+
+def holders(records, pool):
+    """The runs that hold a slot of the pool, oldest first: every start without an end, however old it is."""
+    return sorted((r for r in records if r["kind"] == "start" and r.get("end") is None and r["role"] != REFRESH_START
+                   and pool in pools_of(r["role"])), key=lambda r: (r["at"], r["line"]))
+
+
+def holder_line(r, t):
+    line = "  %s, %s, since %s (%s), run %s" % (
+        "no project given" if r["project"] == "-" else r["project"],
+        "no role given" if r["role"] == "-" else r["role"], short(r["at"]), age_text(t - r["at"]), r["id"])
+    if t - r["at"] > timedelta(hours=OPEN_RUN_HOURS):
+        line += "; STALE, open more than %d hours: once its child is known to be gone, factory-usage end %s frees it" % (
+            OPEN_RUN_HOURS, r["id"])
+    return line
+
+
+def check_pools(records, caps, pools, t):
+    """Raise Fail (FULL) when a pool has no free slot, naming who holds each one."""
+    for p in pools:
+        held = holders(records, p)
+        if len(held) >= caps[p]:
+            raise Fail("no free %s slot: %d of %d taken on this machine; nothing recorded" % (
+                p[:-1], len(held), caps[p]), FULL, [holder_line(r, t) for r in held])
+
+
+def refuse_problems(problems, why):
+    if problems:
+        raise Fail("the ledger has unreadable lines, so %s; nothing recorded" % why, 1,
+                   ["%s of ~/.factory/usage/%s; fix or delete it by hand" % (p, LEDGER) for p in problems])
 
 
 # --- subcommands ----------------------------------------------------------------------------------------------------
@@ -783,7 +966,8 @@ def check_field(kind, value, what):
 
 
 def cmd_start(defaults, args):
-    got, _ = take(args, {"--spec": True, "--project": True, "--role": True}, (0,))
+    got, _ = take(args, {"--spec": True, "--project": True, "--role": True, "--hold": True, "--slot": False,
+                         "--urgent": False, "--claude-logs": True}, (0,))
     spec = got.get("--spec")
     m = doc_mod.SPEC.fullmatch(spec or "")
     if not m:
@@ -795,16 +979,114 @@ def cmd_start(defaults, args):
     role = check_field("role", got.get("--role", "-"), "--role")
     if role == REFRESH_START:
         raise Fail("--role %s is reserved for may-start's refresh start record" % REFRESH_START, 64)
+    if "--slot" in got:
+        if "--project" not in got or "--role" not in got:
+            raise Fail("--slot needs --project and --role: they say which pool, and who holds the slot", 64)
+    elif "--urgent" in got or "--claude-logs" in got:
+        raise Fail("--urgent and --claude-logs go with --slot", 64)
     rid = "r" + os.urandom(8).hex()
-    append(["start", rid, fmt(now()), provider, model, effort, project, role])
+    hid = hold_id(got["--hold"]) if "--hold" in got else None
+
+    def line(t):
+        return "\t".join(["start", rid, fmt(t), provider, model, effort, project, role])
+
+    if "--slot" in got:
+        if hid is None:
+            read_figures([provider], got.get("--claude-logs"), now())
+        start_slot(defaults, provider, pools_of(role), "--urgent" in got, hid, line)
+        if role in EITHER_ROLES:
+            warn("role %s is a validator or a hunter, so it took a slot of both pools; name it validator or hunter to "
+                 "take one" % role)
+    elif hid is not None:
+        start_held(defaults, provider, hid, line)
+    else:
+        append(["start", rid, fmt(now()), provider, model, effort, project, role])
     say(rid)
     return 0
 
 
+def hold_id(value):
+    if not re.fullmatch(HOLD_ID, value):
+        raise Fail("--hold: an id of h and 16 hex digits (not shown)", 64)
+    return value
+
+
+def start_held(defaults, provider, hid, line):
+    """Record the start of the run that holds the provider's refresh start, in one exclusive-lock transaction. Refused
+    (exit 3) when hid no longer holds it: its time ran out and another took it. A hold past its time that nobody took
+    still counts. The hold ends before the append, so a failed append leaves the refresh start open."""
+    with Store(True) as st:
+        t = now()
+        records, problems = parse(st.ledger())
+        if problems:
+            raise Fail("the ledger has unreadable lines, so who has the refresh start cannot be told; nothing recorded")
+        hold, voids = st.refresh_state(provider)
+        # An older core on this machine knows no holds and may have taken it in the ledger.
+        taken = judge(settings(st, defaults), records, problems, provider, t, (None, voids))["refresh_start"] == "taken"
+        if hold is None or hold[0] != hid or taken:
+            raise Fail("this run no longer holds the refresh start of %s; nothing recorded" % provider, 3)
+        st.set_refresh_state(provider, None, voids)
+        st.append(line(t), t)
+
+
+def start_slot(defaults, provider, pools, urgent, hid, line):
+    """Judge the start of a run that needs a slot, and record it, in one exclusive-lock transaction (the module text).
+    Everything that can refuse comes before the first write, so a refusal changes nothing."""
+    with Store(True) as st:
+        t = now()
+        usage, limits = machine_settings(st, defaults)
+        caps = pool_caps(limits)
+        records, problems = parse(st.ledger())
+        refuse_problems(problems, "who holds a slot cannot be told, which counts as full")
+        hold, voids = st.refresh_state(provider)
+        j = judge(usage, records, problems, provider, t, (None if hid else hold, voids))
+        if hid and not j["limit_until"]:
+            if hold is None or hold[0] != hid or j["refresh_start"] == "taken":
+                raise Fail("this run no longer holds the refresh start of %s; nothing recorded" % provider, 3)
+            refresh = True
+        else:
+            refresh = not urgent and j["refresh_start"] == "open"
+            code = 0 if refresh else start_code(j, urgent)
+            if code:
+                raise Fail("%s; nothing recorded" % line_for(j, t), code)
+        check_pools(records, caps, pools, t)
+        if refresh and hold is not None:
+            st.set_refresh_state(provider, None, voids)
+        st.append(line(t), t)
+
+
+def cmd_slots(defaults, args):
+    take(args, {}, (0,))
+    with Store(False) as st:
+        t = now()
+        caps = pool_caps(machine_settings(st, defaults)[1])
+        records, problems = parse(st.ledger())
+    refuse_problems(problems, "who holds a slot cannot be told, which counts as full")
+    for p in POOLS:
+        held = holders(records, p)
+        say("%s: %d of %d taken" % (p, len(held), caps[p]))
+        for r in held:
+            say(holder_line(r, t))
+    return 0
+
+
+def cmd_release(defaults, args):
+    _, pos = take(args, {}, (2,))
+    provider, hid = check_field("provider", pos[0], "the provider"), hold_id(pos[1])
+    with Store(True) as st:
+        hold, voids = st.refresh_state(provider)
+        mine = hold is not None and hold[0] == hid
+        if mine:
+            st.set_refresh_state(provider, None, voids)
+    say("%s: %s" % (provider, "the refresh start is released" if mine else "that id holds no refresh start"))
+    return 0
+
+
 def cmd_end(defaults, args):
-    _, pos = take(args, {}, (1,))
+    got, pos = take(args, {"--not-started": False}, (1,))
     rid = check_field("id", pos[0], "the run id")
     t = now()
+    seen = []
 
     def check(records, problems):
         s = [r for r in records if r["kind"] == "start" and r["id"] == rid]
@@ -814,8 +1096,18 @@ def cmd_end(defaults, args):
             raise Fail("that run has already ended")
         if t < s[0]["at"]:
             raise Fail("the clock is before that run's start")
+        # The runs judge() can still count: those after the provider's last real figure (all, while it has none).
+        # Figures are only ever added, so a run before it never counts again and its void line can go.
+        provider = s[0]["provider"]
+        last = max((r["at"] for r in records if r["kind"] == "real" and r["provider"] == provider and r["at"] <= t),
+                   default=None)
+        seen.extend([provider, {r["id"] for r in records if r["kind"] == "start" and (last is None or r["at"] > last)}])
 
-    append(["end", rid, fmt(t)], check)
+    with Store(True) as st:
+        st.append("\t".join(["end", rid, fmt(t)]), t, check)
+        if "--not-started" in got and seen[0] not in LIVE_REFRESH:
+            hold, voids = st.refresh_state(seen[0])
+            st.set_refresh_state(seen[0], hold, [v for v in voids if v in seen[1]] + [rid])
     return 0
 
 
@@ -1579,20 +1871,25 @@ def cmd_refresh(defaults, args):
 
 # --- the reports ----------------------------------------------------------------------------------------------------
 
-def report(defaults, names_wanted, claude_logs=None):
-    """Read Codex's logs, and the runtime's Claude logs when a folder is given, first (real figures, recorded), then
-    the ledger; (time, judgements, problems)."""
-    t = now()
+def read_figures(names_wanted, claude_logs, t):
+    """Record the newest real figures of Codex's logs, and of the runtime's Claude logs when a folder is given, for the
+    providers wanted (None: all)."""
     if names_wanted is None or "codex" in names_wanted:
         PROGRESS.step("reading Codex's session logs")
         observe_codex(t, True)
     if claude_logs and (names_wanted is None or "claude" in names_wanted):
         PROGRESS.step("reading the runtime's Claude logs")
         observe_claude_logs(claude_logs, t, True)
+
+
+def report(defaults, names_wanted, claude_logs=None):
+    """Read Codex's logs, and the runtime's Claude logs when a folder is given, first (real figures, recorded), then
+    the ledger; (time, judgements, problems)."""
+    t = now()
+    read_figures(names_wanted, claude_logs, t)
     PROGRESS.step("reading the usage ledger")
-    usage, records, problems = snapshot(defaults)
-    names = names_wanted or providers(usage, records)
-    return t, [judge(usage, records, problems, p, t) for p in names], problems
+    usage, records, problems, refresh = snapshot(defaults, names_wanted)
+    return t, [judge(usage, records, problems, p, t, refresh[p]) for p in refresh], problems
 
 
 def cmd_estimate(defaults, args):
@@ -1609,59 +1906,66 @@ def cmd_estimate(defaults, args):
     return 1 if problems or any(j["used_pct"] is None for j in js) else 0
 
 
-def claim_refresh_start(defaults, provider):
+def claim_refresh_start(defaults, provider, hid=None):
     """Take the provider's refresh start in one exclusive-lock transaction: the settings and the ledger are read and
     judged again under the lock, at a time read once it is held, and the record is appended only when the refresh start
     is still open. So of several leads asking at once, exactly one gets it; the others see it taken. The record is a
     start and its end at the same time, with model and role REFRESH_START, in one write: a record kind every reader
-    already accepts, so an older core reading the same machine ledger counts it as a run (and grants nothing).
-    (time, judgement, problems); judgement["refresh_start"] is "granted" when this call took it."""
+    already accepts, so an older core reading the same machine ledger counts it as a run (and grants nothing). With
+    hid it is held under that id instead, and the ledger is left alone. Either way an older hold, past its time, ends.
+    (time, judgement, problems); judgement["refresh_start"] is "granted" ("holding" with hid) when this call took it."""
     with Store(True) as st:
         t = now()
         usage = settings(st, defaults)
-        seen = {}
-
-        def check(records, problems):
-            seen["j"] = judge(usage, records, problems, provider, t)
-            seen["problems"] = problems
-            return seen["j"]["refresh_start"] == "open"
-
-        rid = "r" + os.urandom(8).hex()
-        line = "start\t%s\t%s\t%s\t%s\t-\t-\t%s\nend\t%s\t%s" % (
-            rid, fmt(t), provider, REFRESH_START, REFRESH_START, rid, fmt(t))
-        done = st.append(line, t, check)
-    j = seen["j"]
-    if done:
-        j["refresh_start"], j["refresh_start_at"] = "granted", fmt(t)
-    return t, j, seen["problems"]
+        records, problems = parse(st.ledger())
+        hold, voids = st.refresh_state(provider)
+        j = judge(usage, records, problems, provider, t, (hold, voids))
+        if j["refresh_start"] != "open":
+            return t, j, problems
+        if hid or hold:
+            st.set_refresh_state(provider, (hid, t) if hid else None, voids)
+        if not hid:
+            rid = "r" + os.urandom(8).hex()
+            st.append("start\t%s\t%s\t%s\t%s\t-\t-\t%s\nend\t%s\t%s" % (
+                rid, fmt(t), provider, REFRESH_START, REFRESH_START, rid, fmt(t)), t)
+    j["refresh_start"], j["refresh_start_at"] = "holding" if hid else "granted", fmt(t)
+    return t, j, problems
 
 
 def cmd_may_start(defaults, args):
-    got, pos = take(args, {"--urgent": False, "--claude-logs": True}, (1,))
+    got, pos = take(args, {"--urgent": False, "--hold": True, "--claude-logs": True}, (1,))
     provider = check_field("provider", pos[0], "the provider")
+    hid = hold_id(got["--hold"]) if "--hold" in got else None
     t, js, problems = report(defaults, [provider], got.get("--claude-logs"))
     j = js[0]
     if "--urgent" not in got and j["refresh_start"] == "open":
-        t, j, problems = claim_refresh_start(defaults, provider)
+        t, j, problems = claim_refresh_start(defaults, provider, hid)
     say(line_for(j, t))
+    if j["refresh_start"] == "holding":
+        say("hold " + hid)
     for p in problems:
         warn("%s of ~/.factory/usage/%s; fix or delete it by hand" % (p, LEDGER))
+    return start_code(j, "--urgent" in got)
+
+
+def start_code(j, urgent):
+    """may-start's exit code for a judgement."""
     if j["limit_until"]:
         return 3
-    if problems:
+    if not j["ledger_readable"]:
         return 1        # an unreadable line may be a limit: urgent work waits too
-    if "--urgent" in got or j["refresh_start"] == "granted":
+    if urgent or j["refresh_start"] in ("granted", "holding"):
         return 0
     if j["may_start"] is None:
         return 1
     return 0 if j["may_start"] else 3
 
 
-COMMANDS = {"start": cmd_start, "end": cmd_end, "limit": cmd_limit, "observe": cmd_observe,
+COMMANDS = {"start": cmd_start, "slots": cmd_slots, "end": cmd_end, "limit": cmd_limit, "observe": cmd_observe,
             "observe-statusline": cmd_observe_statusline, "observe-codex": cmd_observe_codex,
             "observe-claude-stream": cmd_observe_claude_stream, "observe-claude-logs": cmd_observe_claude_logs,
             "estimate": cmd_estimate, "may-start": cmd_may_start,
-            "refresh": cmd_refresh}
+            "release": cmd_release, "refresh": cmd_refresh}
 
 
 def main(argv):
@@ -1689,6 +1993,8 @@ if __name__ == "__main__":
         except Fail as e:
             code = e.code
             warn(str(e))
+            for text in e.more:
+                warn(text)
     except KeyboardInterrupt:
         code = 130
     except SystemExit:

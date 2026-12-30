@@ -76,7 +76,7 @@ checkout the mode makes, and only for this check:
 
 ```sh
 tmp=$(mktemp -d) || { echo "neutrality check not run: no temp folder"; exit 1; }
-trap 'rm -rf "$tmp"' EXIT
+completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; rm -rf "$tmp"; exit "$rc"' EXIT
 gh repo clone <project.repo> "$tmp/pr" -- --quiet --depth 1 --no-checkout \
   && git -C "$tmp/pr" fetch --quiet --depth 1 origin "<headRefOid>" \
   && git -C "$tmp/pr" checkout --quiet --detach "<headRefOid>" \
@@ -84,7 +84,8 @@ gh repo clone <project.repo> "$tmp/pr" -- --quiet --depth 1 --no-checkout \
   || { echo "neutrality check not run: could not check out <headRefOid>"; exit 1; }
 (cd "$tmp/pr" && <the neutrality command>); rc=$?
 echo "neutrality exit status: $rc"
-exit "$rc"
+[ "$rc" = 0 ] || exit "$rc"
+completed=1; exit 0
 ```
 
 Run it as one script (`sh <file>`), so `exit` ends only the script. It fetches the reviewed SHA itself, not

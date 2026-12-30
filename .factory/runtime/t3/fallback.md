@@ -5,10 +5,10 @@ top-level thread in the project, not a delegated task:
 
 ```
 t3_thread_launch
-  title:             "#<N> <short title>"
+  title:             "#<N> <short title> (run <run id>)"
   projectId:         <the project's T3 id, from t3_project_list>
   workspaceStrategy: { type: "worktree", baseRef: "origin/<default branch>", startFromOrigin: true, branch: "<branch>" }
-  modelSelection:    { instanceId, provider, model, options: [{ id: <effort option>, value: <effort> }] }
+  modelSelection:    { instanceId, provider, model, options: { <effort option>: <effort> } }
   message:           <brief, with the lead's thread id for the report>
   clientRequestId:   <unique>
 ```

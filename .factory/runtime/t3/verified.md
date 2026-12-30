@@ -64,6 +64,7 @@ by their lead. Read back from their threads:
 
 | Fact | How it is known |
 | --- | --- |
+| `t3_thread_read` gives `worktreePath: null` for a thread in the root checkout, with `branch: "main"`; `t3_project_read` gives the path as `workspaceRoot` | Seen on 26 Dec 2026 on T3 0.1.15, on two lead threads in a root checkout |
 | `t3_thread_update` with `action: "rename"`, a `title` and no `threadId` renames the calling thread, a delegated child included: it answers with the `threadId`, `action`, the new `title` and `updatedAt`, and `t3_thread_list` (`titleContains`) then lists the thread under the new title | Seen on 15 Dec 2026: a builder renamed its own thread to "Build #839: rename check" and read it back. Renaming another thread by `threadId` was not tried |
 | `delegate_task` refuses a `target.projectId` of another project (exact error above) | Seen on 14 Nov 2026 |
 | `delegate_task` returns `taskId`, `childThreadId`, `link`, applied `options`, `executedModel` and `next` ("Completion wakes this thread, so end your turn") | Seen on 14 Nov 2026 |

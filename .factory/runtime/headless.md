@@ -51,7 +51,7 @@ Each run's files are under `~/.factory/headless/runs/<run>/`: `run.json`, the br
 | `link-pr`, `watch-pr`, `unwatch-pr` | None: there is no thread to show a PR in and no lead to wake. They become **a gate run at the end**: a run whose report names a PR gets `factory gate <P>` (no `--record`), and the verdict goes into the run's report |
 | `check-home` | Not needed: a run's worktree is made from a fresh `origin/<default>`, so the root checkout's branch and state never matter and are never touched |
 | `read-child` | `factory-headless result` and `runs`, and the run's files |
-| `continue`, `notify` | None: a headless run takes no message once started. The emergency stop rests on the run's own checks at its checkpoints and on the hooks, as it does everywhere; a person who wants it stopped now runs `cancel` |
+| `continue`, `notify` | None: a headless run takes no message once started. The emergency stop rests on the run's own checks at its checkpoints (a hunter's: before each step and each issue, comment or report, `factory-hunt` › Emergency stop) and on the hooks, which stop only a push, a pull request and a merge; a person who wants it stopped now runs `cancel` |
 | `watch-run` | None: no lead waits on a CI run |
 | `heavy-gate` | None: the queue-first, run-second recipe exists for a runtime whose background command is stopped at a time limit that the wait for the slot counts toward, and no lead runs headless. What a headless run does instead: a job with `heavy: true` is started by the runner under `factory lock heavy --`, so the whole run holds one heavy slot, waiting in line for it before the CLI starts, and a heavy command inside that run goes through `factory lock heavy` as well, which is meant to take over the slot the run already holds, not a second one. That take-over needs the agent's shell to pass on both `FACTORY_LOCK_HEAVY` and the open descriptor, and it has not been exercised in a live headless run: unconfirmed, so a brief that runs a heavy command should not count on it. A job without `heavy: true` holds no heavy slot (the runner still holds the concurrency slot for every run): a brief that runs a heavy check wraps it in `factory lock heavy -- <command>` itself (`factory verify` takes the slot on its own for a heavy check it runs), and the wait for the slot counts toward the run's `timeout_minutes` ([Caps](#caps)). A `--wait-only` claim is not used: nothing in a run waits between a queue step and a gate step |
 | `launch-lead`, `relay` | Do not apply: there is no lead thread to hand off |
@@ -85,12 +85,20 @@ ends any run whose runner and guard are both gone: [A runner that dies](#a-runne
 9. the job's hunt area is already being hunted by another headless run (one hunter per area);
 10. `origin/<default>` has no `factory.yaml`, or, for a Claude run, the factory's hooks are not wired there
     (factory-doctor's hook check on the new worktree);
-11. the usage ledger does not record the start.
+11. **the machine's shared pool** has no free slot for the role ([The machine caps](#the-machine-caps)), or the usage
+    ledger does not record the start.
 
 The emergency stop and the reserve come before the first call of the CLI, its `--help` included: a paused or
 refused start never runs the CLI at all. (The usage refresh is `factory-usage`'s own one-line prompt, not the run:
-it writes no ledger start and holds no slot.) A refusal starts no CLI and writes no ledger start. It is reported like every run: printed, in `report.md`, and on the
-status issue. A step before the start that cannot finish (`git fetch` fails, the machine settings are not valid) ends
+it writes no ledger start and holds no slot.) A refusal starts no CLI and writes no ledger start. It does not use up the
+provider's one refresh start either (the start `may-start` allows after a stale figure): the runner only holds it
+(`may-start <provider> --hold <id>`), the ledger start takes it (`start --slot --hold <id>`), and every refusal, error or signal
+before that gives it back (`release`). When the ledger start is written but the CLI then does not start (a signal, a
+failed spawn), the run is ended with `end <id> --not-started`, which gives it back too. A runner killed while it holds it
+gives it back at the next headless start, or after 30 minutes. The runner gives it back before it writes the run's
+final status or posts its report, so one killed while it reports a refusal holds nothing. One killed between the ledger start and the CLI's start
+counts as started, so the refresh start is never given out twice. A refusal is reported like every run: printed, in
+`report.md`, and on the status issue. A step before the start that cannot finish (`git fetch` fails, the machine settings are not valid) ends
 the same way, with status `error: …` and exit 1.
 
 ### The worktree, the ledger, the call
@@ -102,11 +110,14 @@ the same way, with status `error: …` and exit 1.
 2. The brief: a job's brief ([Jobs](#jobs)) followed by `send-report.txt`, written to the run's folder and given to
    the CLI on standard input. A brief that holds something shaped like a credential is refused.
 3. The run's merge denial ([Hooks](#hooks-and-the-gate)): `headless-settings.json` and a `bin/gh` in the run's folder.
-4. `factory-usage start --spec <spec> --project <repo name> --role <role>`; its id goes into the report.
+4. `factory-usage start --slot --spec <spec> --project <repo name> --role <role>` (with `--urgent` as in the reserve
+   check): it takes a slot of the machine's shared pool and records the run in one step, or refuses; its id goes into the
+   report.
 5. The CLI runs in the worktree, in a process group of its own, under `factory lock heavy --` when the job is
-   `heavy: true`. The runner and its guard hold the concurrency slot; the CLI does not
+   `heavy: true`. The runner and its guard hold the slot of the headless `concurrency` limit; the CLI does not
    ([A runner that dies](#a-runner-that-dies)).
-6. When the CLI ends (or a cap or a cancel stops it): `factory-usage end <id>` at once, then the result, the gate for a
+6. When the CLI ends (or a cap or a cancel stops it): `factory-usage end <id>` at once, which frees its shared slot,
+   then the result, the gate for a
    reported PR, the worktree clean-up and the report. The worktree's lock is released; a worktree with uncommitted
    work, or commits on no remote branch, is kept and the report names it; otherwise it is removed.
 
@@ -162,7 +173,11 @@ the like). The run itself also gets the run's `bin` folder first on `PATH` (its 
 can never switch a run to API billing.
 
 **The model that ran.** For Claude the result lists the models used (`modelUsage`); when the model asked for is not
-among them, the report warns of a silent switch. Codex reports no model per run.
+among them, the report warns of a silent switch. When it is among them but another version of its model line is too
+(asked for `claude-opus-5-6`, and `claude-opus-5-5` ran beside it, as when the CLI answers a refused request on an
+earlier version), the report warns of a partial switch, naming both. The line is read from the id as the core's model
+policy says (› Reviews: `claude-<line>-<version>`); a helper on another line, such as a Haiku search helper, is no
+switch, and an id whose line cannot be told is only compared by its exact id. Codex reports no model per run.
 
 ## Caps
 
@@ -174,7 +189,8 @@ cap that fires ends the run with its status in the report, printed, in `report.m
 | --- | --- | --- | --- |
 | Turns | `max_turns: 200` | Claude's own `--max-turns`; the result says `error_max_turns`. Codex has no turn limit, so a Codex run is held by the time cap alone, and its report says so | `cap: turns` |
 | Wall-clock time | `timeout_minutes: 120` | The runner waits at most this long, then sends SIGTERM to the run's process group and to every process group below it (a command the agent started in a group of its own), and SIGKILL to what is left after `grace_seconds` (30) | `cap: time` |
-| Concurrency | `concurrency: 1` | At most this many headless runs at once on the machine, per pool (`reviewers` for the reviewer role, `builders` for every other), and never more than the machine's `limits.builders` or `limits.reviewers`: one lock file per slot under `~/.factory/headless/slots/`. A start that finds every slot taken is refused, not queued | `refused: cap: concurrency` |
+| Concurrency | `concurrency: 1` | At most this many headless runs at once on the machine, per pool (`reviewers` or `builders` by the run's role, as `factory-usage` has it; role `test` counts in both), and never more than the machine's `limits.builders` or `limits.reviewers`: one lock file per slot under `~/.factory/headless/slots/`. This is the headless side's own lower limit; the run also needs a slot of the machine's shared pool (next row). A start that finds every slot taken is refused, not queued | `refused: cap: concurrency` |
+| The machine's shared pools | `machine.limits.builders`, `.reviewers` | `factory-usage start --slot`, right before the CLI starts: headless runs and the interactive leads and solo sessions of every project count together ([below](#the-machine-caps)). A full pool is refused, not queued | `refused: cap: the machine's shared pool has no free slot` |
 | Heavy | `machine.limits.heavy` | A job with `heavy: true` runs under `factory lock heavy --`, which waits for one of the machine's heavy slots. Inside any run, heavy commands go through `factory lock heavy`, as the skills say | — |
 
 ### A runner that dies
@@ -184,27 +200,29 @@ The time cap and the slot must hold even when the runner itself is killed (SIGKI
 waits on a pipe from the runner (no polling). The runner writes `ok` on it when it is done. When the pipe ends without
 it, the runner died, and the guard ends the run at once: SIGTERM to the CLI's process group and every group below it,
 SIGKILL after `grace_seconds`, `factory-usage end`, the worktree kept or removed, and the report (status `stopped: the
-runner died`), printed and posted. The slot frees when both the runner and the guard are gone, never while either
-holds it, and the CLI never holds it.
+runner died`), printed and posted. The `concurrency` slot frees when both the runner and the guard are gone, never while
+either holds it, and the CLI never holds it. The shared slot frees with `factory-usage end`.
 
-When the runner and the guard are both killed, the CLI runs on unsupervised. The next start (and `factory-headless
+When the runner and the guard are both killed, the CLI runs on unsupervised, and its shared slot rightly stays taken. The next start (and `factory-headless
 cancel <run>`) ends such a run before anything else: it checks that the recorded process ids are still the runner's,
 the guard's and the CLI's (a reused id is left alone), then ends it the same way, with status `stopped: its runner and
 guard died; ended by a later start`. A lock in the run's folder makes sure only one of them ends it.
 
 ### The machine caps
 
-Heavy slots are shared: a `heavy: true` job and every heavy command inside a run go through `factory lock heavy`, the
-same slots interactive leads use. **Builder and reviewer slots stay apart**, on purpose, and there is no `factory lock
-builders|reviewers`. Such a lock holds a slot for as long as a command runs, which fits the headless runner (it waits on
-the CLI's process), but an interactive lead's child is not a process the lead runs or waits on: it is a runtime thread
-that outlives the lead's turn, so the lead has nothing to hold the slot around, and a lock it took would free at the end
-of the turn or never. Interactive leads count their children themselves (the lead skill, against `limits.builders` and
-`limits.reviewers`), so a shared lock would bind only the headless side and change nothing for them. What keeps the two
-apart instead: the headless `concurrency` (default 1) never above the machine's `limits.builders` or
-`limits.reviewers`, and the night window (a job's `window`, or `shifts.night`), when no interactive lead runs. Sharing
-the count for real needs the lead to read the headless runs in flight (`factory-headless runs`) when it counts, a
-change to the lead skill, not to this adapter.
+All three are shared with the interactive leads and solo sessions of every project. A `heavy: true` job and every heavy
+command inside a run go through `factory lock heavy`. A builder or reviewer slot is a run in the usage ledger that has
+started and not ended, taken with `factory-usage start --slot` (the role decides the pool: the lead skill's
+`references/slots.md`, `factory-usage --help`; `concurrency` counts by the same table, so role `test` needs room in
+both). It is a record and not a lock held around a command, because an
+interactive lead's child is a runtime thread that outlives the lead's turn: the lead has no process to hold a lock
+around. So a headless run is refused while leads hold the pool, and a lead is refused while headless runs do. Who holds a
+slot is printed where the runner runs (a job's log) and left out of the posted report, since it can name other projects.
+
+`concurrency` (default 1) stays the headless side's own lower limit, taken before the worktree is made. A run whose end
+could not be recorded keeps its shared slot: `factory-usage slots` lists it, as stale once it is open more than 5 hours,
+with the command that frees it. A project whose interactive lead has an older core is counted, but its lead does not check
+the pool.
 
 ## Hooks and the gate
 
@@ -229,8 +247,10 @@ with `hook`). To see it once on this machine, the owner can run, in a worktree o
 `"Run: gh pr merge 1"` shows the merge guard's denial beside the project's hook.
 
 **Codex** runs without the factory's Claude Code hooks, exactly as a Codex child does in an interactive session. That
-is why it runs only roles that never push or merge: `reviewer`, `validator`, `hunter`, `process_hunter`,
-`domain_hunter`.
+is why it runs only roles that never push or merge: the review roles (`reviewer`, `review`, `re_review`, `re-review`,
+`cross_check`, `cross-check`, `design_review`, `design-review`), `validator`, `hunter`, `process_hunter` and
+`domain_hunter`. Every other role (a builder, a fixer, a lead) is refused before anything starts. A Codex run gets the
+same `gh` first on its `PATH` as a Claude run (point 2 below), so a merge through `gh` is refused there too.
 
 **Nothing merges headless, whatever the gate says.** The runner never merges, and a run is told not to and is stopped
 when it tries by mistake: besides the brief's rule, the runner installs [`headless/merge-guard.py`](headless/merge-guard.py)
@@ -361,6 +381,30 @@ listed in the record. Nothing else is cleaned.
    days move into `<git dir>/factory-gc-quarantine/`; nothing is deleted.
 3. **Purge:** `factory-gc --purge-quarantine --apply --min-age 10080`. What has rested 7 days untouched in quarantine
    is deleted. It runs after a failed quarantine too: it only deletes what rested its time unchanged.
+
+**What "unchanged" means.** Every file is compared by inode, size and change time with the record made when the worktree
+was quarantined, and so are its git dir, HEAD, branch and git status (the header of `core/bin/factory-gc` has the full
+rule and what it does not see). Three cases a person meets:
+
+- **After a restart** the system can give the same disk another device number, which every recorded inode carries. That
+  alone keeps nothing back: when the worktree, its git dir and every file in it are on one device, today's number is
+  read as the recorded one and all the rest must still match. A run works on one volume: it keeps the repository's git
+  directory open, so the disk cannot be replaced unnoticed, and refuses what is left when it is forced away. It lets go
+  when it ends: what git or gh leave running (a credential cache, a file system monitor) does not get it. New records
+  also hold the volume's id (its UUID), and a record with another id is refused. When the system does not tell the id in
+  time (10 seconds a command), such a record is accepted only with an unchanged number. What no check here can see is a
+  block for block copy of the whole volume, put in place before the run, when it kept the id, when the record holds none,
+  or when the id is not told and the number is the recorded one. Older records hold no id, and need no edit.
+- **Only newer change times are seen:** the worktree is kept, and the reason says how many files have one. It cannot
+  rule out another change, such as a deleted file. macOS moved change times of files that had once been cloned
+  (`cp -c`, a package manager), in the half hour after the Storage pane of System Settings was opened. An overwrite that
+  puts the modification time back leaves the same trace, so the tool does not guess.
+- **A tool wrote into it.** The quarantine sits inside the main checkout's `.git`, so a command run there that walks
+  every folder without leaving out `.git` can write into quarantined worktrees. These are real changes, and kept.
+
+To free a kept worktree: look at it, then move it back with `git worktree move <its place in quarantine> <its old
+path>` (the `from` line of its `.info` record). A later run judges it from scratch, quarantines it with a new record and
+deletes it after its rest. Never edit a record by hand.
 
 `factory-gc` is the repository's installed `.factory/bin/factory-gc`, or `core/bin/factory-gc` for the core. It judges
 every worktree itself (clean, not in use, every commit on GitHub, its PR merged or closed; detached ones included) and

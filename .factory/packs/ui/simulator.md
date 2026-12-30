@@ -17,7 +17,7 @@ Read these lines from `AGENTS.md` › Stack, besides the colour modes line of `b
 
 | Line | Gives |
 | --- | --- |
-| `Simulator devices for ui:` | the devices to look on, `<device type> (<runtime>)` separated by `;`, worded as Xcode lists them (`xcrun simctl list devicetypes` and `runtimes`) |
+| `Simulator devices for ui:` | the devices to look on, `<device type> (<runtime>)` separated by `;`, worded as Xcode lists them (`xcrun simctl list devicetypes` and `runtimes`). The runtime is an entry's last group in brackets, so a device type may have brackets in its own name, in pairs; the runtime holds none |
 | `Simulator build for ui:` | the command, run from the repo root, that builds the app for the simulator into a folder inside the worktree and prints the path of the built `.app` as its last line |
 
 The Xcode version is the one in the repo's `.xcode-version`, when the project has it; `factory doctor` says whether
@@ -43,8 +43,21 @@ git show origin/<base>:.factory/packs/ui/simulator-session.sh > <scratch>/simula
 .factory/bin/factory lock heavy -- sh <scratch>/simulator-session.sh \
   --set <scratch>/simulators-<PR> --out <scratch>/screens --build '<the Simulator build line>' --name factory-pr<PR> \
   --appearance <light or dark> --language <code> --locale <locale> [--url <the app's link to the screen>] \
+  [--text-size <category>]... [--env <KEY>=<VALUE>]... \
   -- '<device type> (<runtime>)' '<device type> (<runtime>)'
 ```
+
+- `--text-size` takes a content size category as `xcrun simctl help ui` lists it: `extra-small`, `small`, `medium`,
+  `large` (the default), `extra-large`, `extra-extra-large`, `extra-extra-extra-large`, then `accessibility-medium`
+  (AX1), `accessibility-large`, `accessibility-extra-large`, `accessibility-extra-extra-large` and
+  `accessibility-extra-extra-extra-large` (AX5). Anything else is refused (exit 2). Give it once per size: one session
+  takes every size you name, on every device.
+- `--env KEY=VALUE` passes a variable to the launched app (simctl hands it on from `SIMCTL_CHILD_KEY`). The key is
+  letters, digits and `_`, not starting with a digit, each key once; anything else is refused (exit 2). Only the
+  launch call gets it, never the build or another step. The helper's lines name the keys, and a step's error it
+  quotes shows `[value of KEY]` in place of every value. Still, never pass a secret: the value sits in the helper's
+  memory and the launch call's environment while it runs.
+- Without these two options, the helper's calls, files and lines are exactly as they were before the options existed.
 
 **What you, the caller, are responsible for** (the helper cannot check it): the machine's heavy lock (the
 `factory lock heavy` above), because the build and a booted simulator load the machine like a heavy check; putting
@@ -72,16 +85,21 @@ project's command passes its own derived-data folder there).
 4. **One device per entry** in its own set (`xcrun simctl --set <set> create`, with the runtime's identifier from
    `simctl list runtimes`); every `simctl` call names that set, so the person's own devices and another agent's are
    never touched. Of several runtimes with the entry's name, it takes the first that supports the device type.
-5. **Boots each device**, waiting at most `--boot-timeout` seconds (default 300), **sets the colour mode and language,
-   installs and opens the app**, then opens `--url` when given. `simctl` cannot tap: a screen that only taps reach is
-   checked through the project's own UI tests, when they save screenshots, or else it is unchecked, "reached only by
-   taps, which a simulator session cannot do". Every `simctl` call other than the boot wait (the runtime list, each
-   create, boot, colour mode, install, launch, link and screenshot, and the cleanup's shutdown and delete) is stopped
-   after `--step-timeout` seconds (default 300), and the run then fails with the step named. A failed step's message
-   quotes the step's error: simctl's informational lines (such as `Detected file type from extension: PNG`) are left
-   out, and at most 6 lines are kept, joined with ` | `.
-6. **One screenshot per device** into `--out`, and a line per screenshot: the screenshot path, the device type, the
-   runtime, the mode and the language. A device with several displays (a foldable, say) gives **one screenshot per
+5. **Boots each device**, waiting at most `--boot-timeout` seconds (default 300), **sets the colour mode, installs the
+   app, sets the text size, and opens the app** with the language and the `--env` variables, then opens `--url` when
+   given. With `--text-size`, each launch ends a copy already running, and with several sizes, the size, the launch,
+   the link and the screenshots repeat for each one, in the order given. `simctl` cannot tap: a screen that only taps
+   reach is checked through the project's own UI tests, when they save screenshots, or else it is unchecked, "reached
+   only by taps, which a simulator session cannot do" ([Reaching the changed screen](#reaching-the-changed-screen)).
+   Every `simctl` call other than the boot wait (the runtime list, each create, boot, colour mode, install, text size,
+   launch, link and screenshot, and the cleanup's shutdown and delete) is stopped after `--step-timeout` seconds
+   (default 300), and the run then fails with the step named. A failed step's message quotes the step's error:
+   simctl's informational lines (such as `Detected file type from extension: PNG`) are left out, every `--env` value
+   is replaced by `[value of KEY]`, and at most 6 lines are kept, joined with ` | `.
+6. **One screenshot per device** (per device and text size, with `--text-size`) into `--out`, and a line per
+   screenshot: the screenshot path, the device type, the runtime, the mode, the language, the text size (with
+   `--text-size`) and the variable names (with `--env`). A file taken at a text size carries it in its name
+   (`<n>-<device>-text-<size>.png`). A device with several displays (a foldable, say) gives **one screenshot per
    display**: simctl refuses a screenshot without `--display` there and lists the displays, and the helper takes each
    one it lists. Each file is named after the device and the display (`<n>-<device>-display-<id>.png`, next to the
    one-display `<n>-<device>.png`), and its line names the display (`display <id>: <name>`). Look at each screenshot
@@ -93,7 +111,8 @@ project's command passes its own derived-data folder there).
    larger display, while its smaller one showed the screen), so a contract for such a device names the display it
    is about.
 
-Run one session per colour mode or screen you need; each one creates and deletes its own devices. Exit 0: every device
+Run one session per colour mode or screen you need (the text sizes fit in one session); each one creates and deletes
+its own devices. Exit 0: every device
 gave a screenshot (every display, on a device with several). Exit 1: a step failed or timed out, named in the output. Exit 2: a usage error (a timeout is a
 whole number of seconds from 1 to 999999), or `--set` already there, and nothing is left behind. Exit 3: a device was
 left behind.
@@ -110,11 +129,43 @@ own (it is reparented to launchd), with no timeout and no cleanup, so check for 
 the macOS simulator service itself writes when it boots a device (its logs and caches, outside `--set`) is not
 measured.
 
+## Reaching the changed screen
+
+The helper opens the app at its first screen. A changed screen further in is reached one of two ways:
+
+- **A link:** `--url <link>`, when the app opens that screen from a link (its URL scheme or a universal link).
+- **A launch variable:** `--env <KEY>=<VALUE>`, when the app reads a variable at launch that opens that screen or
+  loads the data it needs. The app reads it only in a debug build, so it never ships. Adding such a read is app
+  code: do it when your ticket's owned paths cover it, and name the key in your evidence.
+
+The helper takes no launch arguments: an app reads a variable as easily as an argument, and one way in is enough.
+A screen that neither reaches stays unchecked, "reached only by taps, which a simulator session cannot do", unless
+the project's UI tests save screenshots of it. A ticket that changes such a screen asks for a route to it: a link or
+a debug launch variable, in that ticket's owned paths, or a follow-up ticket for it.
+
+## The standard capture set
+
+For every screen a change adds or changes, capture these. Each capture is one screenshot and one line of evidence.
+
+1. **Each device** the project names, which covers the target size and the smallest device; every display of each.
+2. **Each colour mode** the project names (one session each).
+3. **The text-size ladder:** `large` (the default), `extra-extra-extra-large`, `accessibility-medium` (AX1) and
+   `accessibility-extra-extra-extra-large` (AX5), stopping at the largest size the project's rules support.
+4. **Data at the app's length limits:** the longest name, the largest number and the longest translation the app
+   allows, in each user-facing language. Load it the way the app allows (a launch variable that loads test data, or
+   data you enter as a user would). A limit you could not load is unchecked, with why.
+
+A capture you could not take is listed, with its reason, under "Could not check" (or as a `ui unchecked:` line when
+the ui checklist asks for it). On a pull request, the set goes on the PR as its screens record: one comment of its own
+for the head, as the core's `reference/merge-gate.md` › Rendered evidence says (`.factory/reference/merge-gate.md` in a
+project).
+
 ## Evidence
 
-Every result from a simulator names the device type, the runtime, the colour mode, the language and the screenshot
-path, with what you saw on it. A simulator screenshot shows what the simulator drew; it is not proof of how the real
-device shows it (touch, performance, a notch or a hinge the simulator draws differently): that stays a claim with the
-rules file's marker until a person has seen it on the device. A run that could not create, boot or delete its devices
-says so, with the output, under "Could not check"; a device left behind (exit 3) is named there too, by its set path
-and id, so the lead can remove it.
+Every result from a simulator names the device type, the runtime, the colour mode, the language, the text size (the
+device's default without `--text-size`), the launch variable names (if any) and the screenshot path, with what you saw
+on it. A simulator screenshot shows what the simulator drew; it is not proof of how the real device shows it (touch,
+performance, a notch or a hinge the simulator draws differently): that stays a claim with the rules file's marker
+until a person has seen it on the device. A run that could not create, boot or delete its devices says so, with the
+output, under "Could not check"; a device left behind (exit 3) is named there too, by its set path and id, so the lead
+can remove it.

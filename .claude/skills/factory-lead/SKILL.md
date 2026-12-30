@@ -28,14 +28,17 @@ This skill names no project, path, command, number or runtime tool of its own. I
 | The broker verb for each `gh` and `git` step when the project's agent-token mode is on | [github-access](../../../.factory/reference/github-access.md) (`.factory/reference/github-access.md` in a project) |
 
 **The `factory` command.** When the project has `.factory/bin/factory`, use it for the steps it performs: `ready`,
-`claim`, `unblock`, `status`, `metrics`, `verify`, `lock heavy`, `gate` and `gc` (`factory <subcommand> --help` for
-each). It
+`claim`, `unblock`, `status`, `handoff`, `metrics`, `verify`, `lock heavy`, `gate` and `gc` (`factory <subcommand>
+--help` for each). It
 implements the rules of [reference/board.md](../../../.factory/reference/board.md),
 [reference/merge-gate.md](../../../.factory/reference/merge-gate.md) and
 [handoff and status](references/handoff-and-status.md); those pages keep the rules, and their steps by hand are for
 where the tool cannot run (a checkout without `factory.yaml`) or cannot judge (the cases merge-gate.md names). A
 refusal or a failed read says why: fix that and run it again; it is never a reason to take the step by hand around
-it. A rule the tool finds failing fails by hand too. The tool replaces your judgement only where it checks a rule; it never replaces the review.
+it. (Two exceptions: `factory handoff check` is advice; [the two
+commands](references/handoff-and-status.md#the-two-commands) says when you go on after it. The claim of an [early
+start](../../../.factory/reference/board.md#early-start) is the other.) A rule the tool finds failing fails by hand
+too. The tool replaces your judgement only where it checks a rule; it never replaces the review.
 
 Rules that hold throughout:
 
@@ -76,6 +79,8 @@ status issue, since only they can fix it.
 - Start, claim, gate and merge nothing; queue nothing new either. Tell the user in one line, once per session and
   again only when they ask: "The factory is paused (`factory:paused` on #<status>): nothing starts or merges; <n>
   children still finishing their step."
+- The one thing you still write is the status update: `factory status` posts it with the **Paused** line first, and
+  posts nothing when the pause cannot be read.
 - Read [references/paused.md](references/paused.md) › While paused when the check says paused: telling the running
   children, acting on a child's report during the pause, handoff. Read its › Resuming once the label is gone and a
   paused report is waiting.
@@ -85,8 +90,9 @@ status issue, since only they can fix it.
 Read the GitHub mode first ([GitHub access](#leading-the-build)); every GitHub step below follows its answer.
 
 1. **Outgoing lead?** Read the latest `Lead handoff` comment on the status issue. If it names this thread as the
-   outgoing lead, skip the rest: finish a pending handoff (the record has the new lead's planned title and request id but no thread link yet), then you are
-   relay-only ([references/handoff-and-status.md](references/handoff-and-status.md) › Relay).
+   outgoing lead, first finish a pending handoff (the record has the new lead's planned title and request id but no
+   thread link yet). After the handover you are relay-only: skip the rest. After a stopped handoff you are still the
+   lead: go on with step 2 ([references/handoff-and-status.md](references/handoff-and-status.md) › Relay).
 2. **Runtime.** runtime: `resolve` (once), then runtime: `check-home`. If `check-home` fails, stop and tell the user
    which project to start the lead in. The lead's home is the root checkout, or, when the owner is working there, a
    clean worktree of the project at `origin/<default>`; the root checkout is then never touched. If a configured
@@ -99,15 +105,19 @@ Read the GitHub mode first ([GitHub access](#leading-the-build)); every GitHub s
 4. **Rebuild the state** from GitHub with [reference/board.md](../../../.factory/reference/board.md) › Rebuild: open issues and PRs,
    milestones, "started" comments, the latest review marker per PR, open back-off records and the latest handoff
    record. Then runtime: `link-pr` and `watch-pr` for every open PR, and the adapter's new-lead steps for back-off
-   wakes, the night wake and the record's follow-up tasks.
-5. **Reconcile children.** For each `status:in-progress` or `status:in-review` issue:
+   wakes, the night wake and the record's follow-up tasks. A lead that a handoff launched also runs
+   `factory handoff check <record link> --title "<this thread's title>"`, at every session start and resume, and
+   reports what it names on the status issue; it never stops you or changes who leads
+   ([Taking over](references/handoff-and-status.md#taking-over)).
+5. **Reconcile children.** First [match every open run](references/slots.md#after-a-restart-match-every-open-run-to-its-child)
+   of `factory-usage slots` to its child. Then, for each `status:in-progress` or `status:in-review` issue:
    - a final report on the PR or issue that nobody acted on: act on it now ([when a child reports](#when-a-child-reports));
      a paused report: resume it ([paused.md › Resuming](references/paused.md#resuming)), never back to `status:ready`;
    - a child that should have reported: runtime: `read-child` once with the ids from its "started" comment, or
      runtime: `result` once if you lost track; never in a loop;
    - a branch with commits but no PR and no running child: start the same role with "finish issue #N on branch
      <b>" (same tier, or the escalated spec);
-   - nothing at all: back to `status:ready` with a comment.
+   - nothing at all, and no open run that may be its child: back to `status:ready` with a comment (an early start: `status:blocked`).
 6. **Main first.** If the latest nightly run is red, or the gate says the default branch is red (a red nightly, or a
    job that `ci.external` lists red in its workflow's latest finished run on the default branch), do this before new
    work: stop merging, read the failed job, file a fix issue (`type:bug`, `incident:red-branch`, a tier, the failing step and the commit;
@@ -141,18 +151,22 @@ its paths until it merges). An issue without an "Owned paths" section gets them 
 issue](#delegating-one-issue), step 2) before it is weighed for overlap. Paths marked `(append-only)` may overlap. When in doubt, wait. Issues of later
 milestones and `agent:human` issues of a milestone not started yet stay quiet; raise them when their milestone starts.
 
+**Early start.** You may build a blocked issue on the branch of the PR it waits for, when
+[board.md › Early start](../../../.factory/reference/board.md#early-start) allows it. The conditions, the labels and
+what you do when that PR changes or merges are there.
+
 A `type:epic` that becomes ready is never delegated as it is: propose a breakdown to the user and create the issues
 (with `factory-tickets`) after they agree.
 
-**Slots.** Every child takes a slot from one pool, by its kind ([references/slots.md](references/slots.md)): the
-builder pool, `limits.builders`; the reviewer pool, `limits.reviewers`; heavy runs, `limits.heavy`. Take the slot
-before the start and give it back when the child reports or is cancelled. Heavy slots
-are shared with every project on the machine through `factory lock heavy -- <command>` (and `factory verify`, which
-runs heavy checks under it); without the tool, run heavy work one at a time. A heavy gate whose slot may be busy follows
-the runtime's `heavy-gate` recipe. The tool has no step for builder and reviewer slots yet: count your own running
-children against those caps. Caps are a ceiling, not a target: after a usage limit
-the adapter's runtime: `back-off` lowers them for that provider, and after signs of an overloaded machine you take
-fewer for a while. Never a weaker model instead.
+**Slots.** Every child takes a slot of one pool that all projects on the machine share, by its kind: builders
+(`limits.builders`), reviewers (`limits.reviewers`), heavy runs (`limits.heavy`). `factory-usage start --slot` takes a
+builder or reviewer slot before the start, in the same step as the [usage reserve](#usage-reserve); `factory-usage end`
+gives it back when the child is no longer at work ([the one rule](references/slots.md#the-one-rule)). A full pool (exit 4) names who holds it: queue the start. Read
+[references/slots.md](references/slots.md) before your first start: the roles, a refused start, stale runs. A heavy
+slot is taken by `factory lock heavy -- <command>` (and by `factory verify` for heavy checks); a heavy gate whose slot
+may be busy follows the runtime's `heavy-gate` recipe. Caps are a ceiling, not a target: after a usage limit the
+adapter's runtime: `back-off` lowers them for that provider, and after signs of an overloaded machine you take fewer
+for a while. Never a weaker model instead.
 
 ### Usage reserve
 
@@ -162,31 +176,30 @@ factory keeps a reserve of each (machine settings › `usage`). `factory-usage` 
 
 - **Before every start,** together with the [emergency stop](#emergency-stop) check, and run the same way (its own
   command, the start only after it): every runtime: `start` and every `continue` that starts work (builder, reviewer,
-  hunter, validator, fix round, a resumed child), run `factory-usage may-start <provider of the spec>`, with
-  `--urgent` for urgent work. Exit 0: go on. Exit 3 or 1 (1 is "cannot tell" and counts as 3): do not start it; keep
-  it queued, put the printed line in the status, and pick work that may start instead. `--urgent` skips only the
-  reserve: a usage limit until a reset stops urgent work too (the runtime's `back-off`), and so does exit 1 for an
-  unreadable ledger or an unsafe path, since it may hide a limit. Tell the user what the lines on stderr name; only
-  they fix the ledger or the path by hand.
+  hunter, validator, fix round, a resumed child), run `factory-usage start --slot --spec <spec> --project <project
+  name> --role <role>`, with `--urgent` for urgent work. Exit 0: start the child. Exit 4: no free [slot](#picking-work).
+  Exit 3 or 1 (1 is "cannot tell" and counts as 3): do not start it; keep it queued, put the printed line in the
+  status, and pick work that may start instead. No `may-start` before it: that can use up the one refresh start of a
+  stale figure. `--urgent` skips only the reserve: a usage limit until a reset stops urgent work too (the runtime's
+  `back-off`), and so does exit 1 for an unreadable ledger or an unsafe path, since it may hide a limit. Tell the user
+  what the lines on stderr name; only they fix the ledger or the path by hand.
 - **Urgent** is only: a `priority:P0` fix, work for a human gate the user is waiting on, finishing a PR already in
   review (its reviews, fix rounds and gate), and the emergency stop. Everything else is non-urgent, hunters
   included: capacity the reserve holds back is not idle capacity.
-- **Reviews never wait for the reserve:** they finish a PR in review, so they run with `--urgent`, and the review
-  spec is chosen as the model policy › Reviews › "Order is preference, then the reserve" says.
-- **The ledger:** right after each start (a `start`, or a `continue` that starts work), run `factory-usage start
-  --spec <spec> --project <project name> --role <role>` and add its run id to the "started" comment (`run <id>`), so a
-  restarted lead can end it. When the child reports, is parked on a limit or is cancelled: `factory-usage end <id>`.
-  A run you lost track of is ended when you find it in "Reconcile children". A usage-limit error goes into the ledger
+- **Reviews never wait for the reserve:** they finish a PR in review, so they run with `--urgent`. With several specs
+  that fit (model policy › Reviews › "Order is preference, then the reserve"), first try each in order without it.
+- **The ledger:** that command prints the run id. Give it to the child (the adapter's `start`) and to the "started"
+  comment (`run <id>`), so a restarted lead finds both. When the child reports, is parked on a limit or is cancelled:
+  `factory-usage end <id>`; when the runtime refused the start: `end <id> --not-started`. A usage-limit error goes in
   as the runtime's `back-off` says.
 - **The runtime's Claude logs.** When the runtime adapter names a Claude log folder (its `refresh-usage` section),
-  pass it as `--claude-logs <folder>` to every `factory-usage may-start` and `estimate` above and below: they then
+  pass it as `--claude-logs <folder>` to every `start --slot`, `may-start` and `estimate` above and below: they then
   read the newest weekly Claude figure from the streams the runtime keeps, before they judge, at no cost.
 - **A Claude figure that cannot tell.** Claude's weekly figure reaches the ledger only through a reader (a statusline,
   which not every runtime runs, Claude Code's stream, or the runtime's Claude logs), so it can be missing or stale.
-  The refresh below is the fallback when the logs hold no recent figure. At session start, and
-  whenever `may-start claude` or `estimate` says "cannot tell" for Claude (no figure, or only stale ones), before you
-  act on that answer, run runtime: `refresh-usage` once (its own command), then ask `may-start` (or `estimate`) again
-  and act on the new answer. It decides for itself, under the ledger's lock: it does nothing when a figure is already
+  The refresh below is the fallback when the logs hold no recent figure. At session start, and whenever `start --slot`
+  or `estimate` says "cannot tell" for Claude (no figure, or only stale ones), before you act on that answer, run
+  runtime: `refresh-usage` once (its own command), then that command again, and act on the new answer. It decides for itself, under the ledger's lock: it does nothing when a figure is already
   there (exit 0), when a usage limit is recorded (exit 3), or when it already ran in the last hour, for you or another
   lead on the machine (exit 3, with when the next may run: never retry before then). Exit 1: nothing was recorded,
   and its line says why (the ledger or its stamp needs a hand fix, or the CLI answered nothing).
@@ -215,9 +228,8 @@ and the weekly maintenance lane are due and how to start them, with or without `
 
 ## Delegating one issue
 
-1. [Emergency stop](#emergency-stop) clear, the [usage reserve](#usage-reserve) allows it, a free builder slot, your
-   home clean and current (runtime: `start` ›
-   The call): the child's worktree starts from your commit.
+1. [Emergency stop](#emergency-stop) clear, your home clean and current (runtime: `start` › The call): the child's
+   worktree starts from your commit.
 2. **Tier.** The issue has exactly one `tier:*` label. If it has none, set it from its work kind (`work_kinds`; the
    "Work kind:" line in the body) and comment why. The spec is `models.tiers.<tier>.build`, or the latest escalated
    spec recorded on the issue (model policy, rule 3).
@@ -231,10 +243,11 @@ and the weekly maintenance lane are due and how to start them, with or without `
 4. **Human gates.** Check the issue against the list. An unresolved merge-blocking gate that the work itself needs:
    do not start; [ask](#human-gates). An H7 release hold does not stop the start.
 5. **Claim:** `status:ready` → `status:in-progress` with `factory claim <N>`, which checks the claim rules and refuses
-   while paused (by hand: [reference/board.md](../../../.factory/reference/board.md) › Claim).
+   while paused (by hand: [reference/board.md](../../../.factory/reference/board.md) › Claim). Right before it, take
+   the [slot](#usage-reserve) (`start --slot`); a claim or start that is refused gives it back (`end --not-started`).
 6. runtime: `start` with the spec, the role (`implementation`, or `research` for a spike), a worktree, and the
    builder brief from [reference/briefs.md](../../../.factory/reference/briefs.md). Check the applied effort in the result.
-7. Comment the adapter's "started" line on the issue (task id, thread id, branch, spec).
+7. Comment the adapter's "started" line on the issue (task id, thread id, branch, spec, run id).
 8. runtime: `wait`. Never poll a child.
 
 ## When a child reports
@@ -246,8 +259,12 @@ its slot back.
 The report is also on the PR or issue, which is what you act on: a report the [wake scan](#never-idle) finds there
 counts as the completion, also when no notice came.
 
-- **Builder opened a PR:** `status:in-progress` → `status:in-review`; runtime: `link-pr` and `watch-pr`; start the
-  [review](#reviews) now, while CI runs, or queue it when every reviewer slot is busy.
+- **An early start's draft PR:** link and watch it; no review and no label move until its parent has merged
+  ([board.md › Early start](../../../.factory/reference/board.md#early-start)).
+- **Builder opened any other PR:** `status:in-progress` → `status:in-review`; runtime: `link-pr` and `watch-pr`; start the
+  [review](#reviews) now, while CI runs, or queue it when every reviewer slot is busy, and on a screen PR the
+  designer review with it ([references/designer-review.md](references/designer-review.md)).
+- **A first or fix-round report names a heavy test it added or changed and left unrun:** run only those tests, beside the review ([references/narrow-heavy-run.md](references/narrow-heavy-run.md)).
 - **Died on a transient 403** from the model API: runtime: `recover-403`, at once, without asking.
 - **Stopped on a usage or rate limit:** runtime: `back-off` for that provider. Never a weaker model or tier.
 - **Blocked by a missing dependency:** back to `status:blocked` with a comment naming it.
@@ -289,7 +306,7 @@ When the reviewer reports, read the marker line of its comment
 | --- | --- |
 | `human` above 0 | `status:needs-human` on the issue and [ask](#human-gates); nothing merges until the approval is linked |
 | `release_hold` above 0 | record the hold; the merge may go ahead |
-| `ui unchecked:` lines under "Needs human" (ui pack on) | cover each before the gate, as `.factory/packs/ui/review-checklist.md` › An item you could not check says; they are not human gates |
+| `ui unchecked:` lines under "Needs human" (ui pack on) | cover each before the gate with captures taken after that review: a narrow re-review, or a validator, that posts a screens record ([merge-gate.md › Rendered evidence](../../../.factory/reference/merge-gate.md#rendered-evidence)). They are not human gates. A line nobody can cover passes only with the owner's waiver: ask once, naming the screens ([human gates](#human-gates)) |
 | verdict `merge` | the [merge gate](#merge-gate), after the triage of any later outside finding (below) |
 | verdict `merge-after-fixes` | a fix round (below) for the open P0–P2 findings |
 | verdict `needs-rework` | back to the builder with the findings; escalate when "Builder depth" says depth was lacking (the top model waits for the owner's OK, model policy rule 3); compound (`factory-compound`, needs-rework trigger) once the findings are settled, see [after every merge](#merge-gate) |
@@ -317,6 +334,10 @@ says, and once a factory review has said `merge`, triaged by
 [reference/merge-gate.md](../../../.factory/reference/merge-gate.md#outside-findings-after-a-clean-review) › Outside findings
 after a clean review.
 
+**Designer review.** With the design pack on, every PR you judge a screen PR gets a designer review, started
+together with its code review, and the gate needs both records: read [references/designer-review.md](references/designer-review.md)
+before you start the reviews of a PR in such a project.
+
 **Short briefs.** Every brief you write follows [reference/briefs.md](../../../.factory/reference/briefs.md)'s short-brief rule:
 point to files and sections, never restate them.
 
@@ -325,18 +346,20 @@ the root checkout ([reference/merge-gate.md](../../../.factory/reference/merge-g
 required checks, push normally to the PR branch, link the PR to your thread, comment what you changed, remove the
 worktree.
 
-**Re-review.** The gate reads only the latest review's marker, so open P0–P2 findings count until a new review says
+**Re-review.** On a screen PR with the design pack, the designer review is re-reviewed too
+([references/designer-review.md](references/designer-review.md)). The gate reads only the latest review's marker, so
+open P0–P2 findings count until a new review says
 they are fixed. After any fix of a P0–P2 finding, by a child or by you, start a re-review, on the spec and with the
 scope the [model policy](../../../.factory/reference/model-policy.md#reviews) › Reviews gives: a model different from the fixer's
 (yours when you made the fix), narrow, and on the tier's first-review spec when it must judge a disputed or deferred
 finding. When a review's comment carries a `Cross-check:` line, start the cross-check on the same head before the
-gate. A commit after the reviewed head other than a version-only commit or a clean merge of the default branch, a P3
-fix included, needs a review record of the new head for the release proof ([deploy contract](../../../.factory/reference/deploy-contract.md)
+gate. A commit after the reviewed head that the review does not carry over ([merge-gate.md › rule 1, item 3](../../../.factory/reference/merge-gate.md#1-up-to-date-and-the-default-branch-green)),
+a P3 fix included, needs a review record of the new head for the release proof ([deploy contract](../../../.factory/reference/deploy-contract.md)
 rule 2 link 5): leave the P3 fix for a later round, or start a narrow re-review.
 
 **Validator.** When the issue has an acceptance contract, read [references/validator.md](references/validator.md): the
 validator starts once the head's review says `merge`, after the [emergency stop](#emergency-stop) check and
-`factory-usage may-start`, on each head the gate will use, and its verdict is routed there. Pass its advisory "Weak assertions" on to the issue's author and, as
+with a reviewer [slot](#usage-reserve), on each head the gate will use, and its verdict is routed there. Pass its advisory "Weak assertions" on to the issue's author and, as
 a wording lesson, to factory-tickets; they change no count or verdict.
 
 ## Merge gate
@@ -352,7 +375,10 @@ fails and why; where it cannot judge, gate by hand with
    whose `gate` is not `false`) passed **on the current head**: a green CI job, or local evidence where CI did not
    run by design or was **refused** (billing, spending limit, minutes used up). A job that ran and failed is **red**
    and blocks, whatever a local run says.
-3. The latest review has no open P0–P2 findings (and `human=0`).
+3. The latest review has no open P0–P2 findings (and `human=0`); on a screen PR with the design pack on, so does the
+   latest designer review, for the head or a head it carries over from; and on a screen PR with the ui or design
+   pack on, a complete screens record covers the head, or the owner's waiver is on the PR
+   ([merge-gate.md › Rendered evidence](../../../.factory/reference/merge-gate.md#rendered-evidence)).
 4. The validator passed: when the issue has an acceptance contract, a `factory:validation` record with `verdict=pass`
    on the current head.
 5. No `status:needs-human` on the issue, and the acceptance criteria are met or the gaps moved to a new issue, or to
@@ -368,6 +394,17 @@ Write the records and merge exactly as [merge-gate.md › 6](../../../.factory/r
 says (evidence, every check finished, gate record, merge of that head): `factory verify <PR> --why "<reason>"` posts
 the evidence, `factory gate <PR> --record` checks again that nothing moved or is running and writes the gate record,
 and the merge of that head is yours. Never `--admin`, never with a red check, never with a review missing.
+
+**Never merge without a gate record that is there:** such a merge cannot be proven afterwards.
+
+- **The automatic gate:** merge only after `factory gate <PR> --record` exits 0. Read the exit code itself, not only
+  the output. On any other exit, stop: do not merge, even when it printed `pass`, and do what its message says.
+  When that is `factory gate <PR> --status` (the record is there and reads back, only its status is not set), run it:
+  its exit 0 then counts.
+- **A hand gate** replaces that exit 0 only in a case that the list at the top of
+  [merge-gate.md](../../../.factory/reference/merge-gate.md) names. Then what that case asks for holds: its checks,
+  the gate record posted and read back, and the `factory/gate` status set.
+- **A gate record that was NOT posted, or did not read back,** is never a hand-gate case: stop, do not merge, rerun.
 
 **Merge in gate order.** Merge PRs in the order their gate runs finish; a merge while another PR's verify runs voids
 that run, since the default branch moves under it. `factory gate <PR> --record` names each other PR of the repo whose
@@ -396,7 +433,8 @@ before they start.
    gate ([merge-gate.md › After a merge that changes the release checker](../../../.factory/reference/merge-gate.md#after-a-merge-that-changes-the-release-checker)).
 4. **Unblock dependents:** each issue in the merged issue's native `blocking` list whose blockers are now all closed
    **and merged** becomes `status:ready` (`factory unblock --apply`, which judges every blocked issue except epics: a `type:epic` issue is never unblocked, it
-   needs a breakdown first).
+   needs a breakdown first). An early start built on the merged PR gets the default branch merged in
+   ([board.md › Early start](../../../.factory/reference/board.md#early-start)).
 5. Update the status issue (`factory status`); tell the user in one short line (merged, in flight, waiting on them), or batch merges
    into one line.
 6. A deploy target with `when: merge`: follow its run (runtime: `watch-run`) and act on the result by the deploy
@@ -464,6 +502,10 @@ marker and report.
   "Waiting on you" on the status issue, and ask the user for the approval before the release that carries it. Held
   releases follow the deploy contract.
 - A removed label is never an approval. Approvals come from the user, never from an agent.
+- **Rendered evidence waived** (ui or design pack on): only the owner waives the evidence of a screen PR, per PR and in
+  words; you ask once, with the screens and why nobody could capture them, and record the answer as
+  [human-gates.md › The owner's waiver of rendered evidence](../../../.factory/reference/human-gates.md#the-owners-waiver-of-rendered-evidence)
+  says. Never write the waiver line without the owner's words.
 - **A process change the user approved** (H5, or another process change they approved at a gate): once the approval is
   linked, call `factory-compound` (approved-process-change trigger) before the change merges, so it lands in the right
   place with its evidence. Proposals it leaves waiting on the user are asked about here like any gate.
@@ -487,8 +529,8 @@ is merging #X, and its required run is still going". "Waiting for CI" is not a r
   `read-child`). A child whose last turn ended "waiting for <run>" broke the long-run rule, and its run's end will
   not wake it: at every wake, check that the run and the child are still alive (runtime: `read-child`, the late-child
   check). When the run is gone and no newer turn of the child followed, continue the child at once, telling it to
-  run the check again in the foreground. Any other idle child is continued at once. Never count an idle child as a
-  busy slot; a "waiting" child counts as one only while its run is still alive.
+  run the check again in the foreground. Any other idle child is continued at once. Its slot follows
+  [the one rule](references/slots.md#the-one-rule).
 - **Wake scan,** at every wake, whatever woke you (a completion, a PR watch, a run, the user), once, never in a loop.
   A completion notice can be lost (runtime: `result`), and the PR or issue is where every final report and review
   lands, so read them, not only what woke you:
@@ -498,7 +540,10 @@ is merging #X, and its required run is still going". "Waiting for CI" is not a r
     that child's "started" comment (or the comment that named its fix round), and naming the PR's current head, is
     its final report. An earlier round's report on the same PR is not: the running child may still be working, and
     its slot is not given back.
-  - `factory handoff-due`: exit 3 means [hand off](#handoff-and-resuming) at the next quiet point.
+  - for an early start: its parent's head and state, against the head recorded on the issue.
+  - `factory handoff-due`: exit 3 means [hand off](#handoff-and-resuming) at the next quiet point. When it says that
+    the status issue body was edited, do what
+    [the line about an edited body](references/handoff-and-status.md#the-line-about-an-edited-body) asks.
 
   A report found there is acted on as if its completion had arrived ([when a child reports](#when-a-child-reports)),
   and its slot is given back.
@@ -529,9 +574,11 @@ late. A timely handoff is a standing rule, so you do not ask first; you tell the
 
 How: run
 `factory-compound` on your temporary rules and calls (lead-handoff trigger; see the reference), write the handoff
-record (it lists your follow-up tasks), release your back-off wakes and night wake, delete the follow-up tasks that
-end with your session, runtime: `launch-lead`, tell the user in one line with the new thread's link,
-then become relay-only. Details, what the record holds and how the outgoing lead relays:
+record from `factory handoff plan` (it lists your follow-up tasks) and check it with `factory handoff check`, then
+runtime: `launch-lead`. It checks the new lead's home, releases your
+wakes, launches, and hands over only when that home passed; release nothing before it. After the handover, become
+relay-only. On any failure or no answer in time you stay the lead, with your wakes back. Details, what the record
+holds and how the outgoing lead relays:
 [references/handoff-and-status.md](references/handoff-and-status.md).
 
 There is no way to move a running child to the new lead, so children post their final report on the issue or PR, the
@@ -539,8 +586,10 @@ new lead works from the board and reads a late child's thread once, and the outg
 relay.
 
 **Resuming** after a restart or a compaction: read the latest handoff record first, then run `factory handoff-due`
-([the check](references/handoff-and-status.md#the-handoff-check)). An outgoing lead runs no
-session start: it finishes a pending handoff, then stays relay-only. Otherwise run the [session start](#session-start); a running child keeps going.
+([the check](references/handoff-and-status.md#the-handoff-check)). An outgoing lead
+finishes a pending handoff first. It is relay-only, with no session start, only after the handover; after a stopped
+handoff it is still the lead and runs the session start. Otherwise run the [session start](#session-start), with its check
+of your handoff record; a running child keeps going.
 
 ## Keeping the user informed
 

@@ -220,8 +220,14 @@ of the sandbox only when its text matches the excluded entry.
   never the ref, which a later fetch can move.
 - The lead's `git pull --ff-only` becomes `<bin>/factory-github fetch`, then `git merge --ff-only origin/<default>`.
 - **Root-checkout verbs** (`pr-merge`, `pr-update-branch`, `issue-labels`, `issue-body`, `issue-add-blocker`,
-  `run-rerun`, `workflow-dispatch`) refuse in a worktree. So in this mode every child starts with
+  `run-rerun`, `workflow-dispatch`, `issue-comment-edit`) refuse in a worktree. So in this mode every child starts with
   `isolation: "worktree"`; a `"shared"` child would run in the root checkout.
+- **One comment can be edited**, for a [handoff](handoff.md): `issue-comment-edit` replaces the text of a handoff record
+  that the token's own account wrote on the status issue, and refuses every other comment. Agent and user share that
+  account, so the author check alone would let an agent edit the user's comments; the handoff heading, asked for before
+  and after the edit, is what keeps them, approvals and every proving record out of reach. A record tag in either text
+  refuses too. Its exit 5 (`uncertain`) says that the edit was started and not confirmed: the comment is read again
+  before anyone decides who leads.
 - **Every brief carries a "GitHub access" block** that says: plain `gh` and `git push` fail by design; use the broker
   as above, with `<bin>` written out; read each `gh` and `git` step of the skills through
   `.factory/reference/github-access.md`; first run the placeholder check, and if it says `none`, stop and report.

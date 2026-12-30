@@ -48,7 +48,9 @@ case $command in
   live)
     # An explicit template: a bare mktemp ignores TMPDIR on macOS. The file goes away on every way out of the script.
     body=
-    trap '[ -z "$body" ] || rm -f -- "$body"' EXIT
+    # completed is set only where the script ends well: bash 3.2 (macOS sh) hands this trap a 0 when an unset variable stops
+    # the script, so a 0 without it becomes 1.
+    completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; [ -z "$body" ] || rm -f -- "$body"; exit "$rc"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     body=$(mktemp "${TMPDIR:-/tmp}/factory-versions.XXXXXX")
@@ -58,7 +60,7 @@ case $command in
     case $status in
       404)
         printf 'exists=false\nsplit=false\nversion_id=\ntag=\ncommit=\n'
-        exit 0
+        completed=1; exit 0
         ;;
       200) ;;
       *)
@@ -71,12 +73,12 @@ case $command in
     if ! deployment=$($WRANGLER deployments status --name "$worker" --json); then
       echo "::warning title=Cloudflare::Worker $worker exists but has no readable deployment." >&2
       printf 'split=false\nversion_id=\ntag=\ncommit=\n'
-      exit 0
+      completed=1; exit 0
     fi
     if [ "$(jq '(.versions // []) | length' <<<"$deployment")" -gt 1 ]; then
       echo split=true
       printf 'version_id=%s\ntag=\ncommit=\n' "$(version_ids <<<"$deployment")"
-      exit 0
+      completed=1; exit 0
     fi
     echo split=false
     print_version "$(version_ids <<<"$deployment")"
@@ -103,3 +105,4 @@ case $command in
     exit 64
     ;;
 esac
+completed=1; exit 0
