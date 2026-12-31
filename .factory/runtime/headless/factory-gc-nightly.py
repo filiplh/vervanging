@@ -12,7 +12,8 @@ Per repository, from its root checkout, after its emergency stop says "not pause
   2. <gc> --purge-quarantine --apply --min-age 10080                   (delete what has rested 7 days)
 where <gc> is the repository's installed .factory/bin/factory-gc, or the core's core/bin/factory-gc for the core.
 factory gc judges every worktree itself (clean, not in use, every commit on GitHub, PR merged or closed) and never
-touches the main checkout or the checkout it runs from. A paused factory (factory-pause status exit 3), or one whose
+touches the main checkout or the checkout it runs from. When a call's time is nearly up it is asked to stop between two
+worktrees: that is no error, and the record says how many are done and how many are left. A paused factory (factory-pause status exit 3), or one whose
 pause cannot be read (exit 1, twice), is skipped. An error in one repository never stops the others.
 
 Output: a log and a last-run record (JSON) under ~/.factory/gc-nightly/. Standard library only.
@@ -27,6 +28,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 
@@ -35,7 +37,12 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPT = os.path.join(HERE, PROG)
 LABEL = "local.factory-gc-nightly"
 DEFAULT_AT = "06:15"            # after the night hunts' usual windows (shifts.night), before a working day starts
-DEFAULT_TIMEOUT_MINUTES = 180   # per factory-gc call; a run never reaches the next night
+# Per factory-gc call, on a clock that stands still while the machine sleeps (time.monotonic, on macOS and Linux): a
+# limit on work, so a machine that sleeps through the night does not lose its turn. At the limit less STOP_MARGIN (or
+# a quarter of a short limit) gc is asked to stop between two worktrees; at the limit itself it is stopped.
+DEFAULT_TIMEOUT_MINUTES = 180
+STOP_MARGIN = 15 * 60           # seconds: the longest one worktree may take, with a wide margin
+STOP_ENV = "FACTORY_GC_STOP_FILE"  # an older factory-gc does not know it, and then only the limit itself holds
 DEFAULT_GRACE_SECONDS = 60      # after a time-out: SIGTERM, then SIGKILL to what is left of the group
 DRAIN_SECONDS = 10              # the longest wait for the last output, or for the group after SIGKILL
 QUARANTINE = ["--apply", "--remove-worktrees", "--include-detached", "--min-age", "4320"]
@@ -52,6 +59,7 @@ P_APPLY = re.compile(r"^Deleted (\d+) quarantined worktrees from .* \((\d+) wait
                      r"Free space: (\d+) MB -> (\d+) MB\.$")
 P_DRY = re.compile(r"^Dry run: (\d+) quarantined worktrees would be deleted \((\d+) waiting, (\d+) kept\)\.")
 P_EMPTY = "Nothing is in quarantine."
+LEFT = re.compile(r"^Stopped because the time is up: (\d+) of (\d+) worktrees are left for the next run\.$")
 
 
 class Stop(Exception):
@@ -339,12 +347,31 @@ def cap(path):
 
 # --- one call of a tool -----------------------------------------------------------------------------------------
 
-def call(argv, cwd, timeout, grace=DEFAULT_GRACE_SECONDS):
-    """(rc, output). rc None: the call could not start or ran past its time (output says which). Past its time, the
+def call_gc(argv, cwd, timeout, grace):
+    """call(), with a file for gc to look for between two worktrees: made when the time is nearly up. Without a place for
+    that file (a full disk, which is when the clean-up is needed most) only the limit itself holds."""
+    try:
+        folder = tempfile.mkdtemp(prefix=PROG + ".")
+    except OSError:
+        return call(argv, cwd, timeout, grace)
+    try:
+        return call(argv, cwd, timeout, grace, os.path.join(os.path.realpath(folder), "stop"))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def call(argv, cwd, timeout, grace=DEFAULT_GRACE_SECONDS, stop_file=None):
+    """(rc, output). rc None: the call could not start or ran past its time (output says which). With stop_file, the
+    call learns its path in STOP_ENV, and the file is made shortly before the time is up. Past its time, the
     whole process group is stopped (stop_group) and the output is drained for at most DRAIN_SECONDS, so a process
     that keeps the pipe open (in the group or out of it) never holds the run."""
     env = dict(os.environ)
     env["FACTORY_PROGRESS"] = "0"
+    env.pop(STOP_ENV, None)
+    margin = 0
+    if stop_file:
+        env[STOP_ENV] = stop_file
+        margin = min(STOP_MARGIN, timeout / 4)
     try:
         p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, start_new_session=True)
@@ -352,7 +379,16 @@ def call(argv, cwd, timeout, grace=DEFAULT_GRACE_SECONDS):
         return None, "could not start %s: %s" % (os.path.basename(argv[1] if len(argv) > 1 else argv[0]),
                                                  e.strerror or e)
     try:
-        out, _ = p.communicate(timeout=timeout)
+        if stop_file:
+            try:
+                out, _ = p.communicate(timeout=timeout - margin)
+                return p.returncode, out.decode("utf-8", "replace")
+            except subprocess.TimeoutExpired:
+                try:
+                    open(stop_file, "x").close()
+                except OSError:
+                    pass  # gc is not asked, and the limit itself still holds
+        out, _ = p.communicate(timeout=margin or timeout)
         return p.returncode, out.decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
         stop_group(p, grace)
@@ -427,8 +463,20 @@ def blank(t):
     """A repository's entry in the record, before anything ran (its shape: runtime/headless.md › The record)."""
     return {"name": t["name"], "repo": t["repo"], "kind": t["kind"], "path": t["path"], "gc": t["gc"],
             "started": now(), "finished": None, "status": None, "quarantined": None, "quarantine_refused": None,
-            "purged": None, "purge_waiting": None, "purge_kept": None, "free_mb_before": None, "free_mb_after": None,
-            "freed_mb": None, "errors": []}
+            "quarantine_left": None, "purged": None, "purge_waiting": None, "purge_kept": None, "purge_left": None,
+            "free_mb_before": None, "free_mb_after": None, "freed_mb": None, "errors": []}
+
+
+def left_of(out):
+    """How many worktrees a call did not come to because its time was up; 0 when it came to all of them."""
+    m = last_match(LEFT, out)
+    return int(m.group(1)) if m else 0
+
+
+def said_left(r):
+    """For the log: "; time was up: 135 left to quarantine, 700 left to purge", or nothing."""
+    parts = ["%d left to %s" % (r[k], w) for k, w in (("quarantine_left", "quarantine"), ("purge_left", "purge")) if r[k]]
+    return "; time was up: " + ", ".join(parts) if parts else ""
 
 
 def clean_one(t, dry, timeout, grace, log):
@@ -450,34 +498,36 @@ def clean_one(t, dry, timeout, grace, log):
         def strip(flags):  # a dry run: the same calls without --apply, so gc changes nothing
             return [x for x in flags if x != "--apply"] if dry else flags
         # 1. quarantine
-        rc, out = call(["/bin/sh", t["gc"]] + strip(QUARANTINE), t["path"], timeout, grace)
+        rc, out = call_gc(["/bin/sh", t["gc"]] + strip(QUARANTINE), t["path"], timeout, grace)
         log.line("%s: factory-gc %s: exit %s" % (t["name"], " ".join(strip(QUARANTINE)), rc))
         log.block(out)
         m = last_match(Q_DRY if dry else Q_APPLY, out)
         if m:
             r["quarantined"] = int(m.group(1))
             r["quarantine_refused"] = 0 if dry else int(m.group(2))
+            r["quarantine_left"] = left_of(out)
         if rc != 0 or not m:
             r["errors"].append("quarantine: exit %s: %s" % (rc, last_line(out)))
         # 2. purge, also after a failed quarantine: it only deletes what rested its time untouched
-        rc, out = call(["/bin/sh", t["gc"]] + strip(PURGE), t["path"], timeout, grace)
+        rc, out = call_gc(["/bin/sh", t["gc"]] + strip(PURGE), t["path"], timeout, grace)
         log.line("%s: factory-gc %s: exit %s" % (t["name"], " ".join(strip(PURGE)), rc))
         log.block(out)
         m = last_match(P_DRY if dry else P_APPLY, out)
         if m:
             r["purged"], r["purge_waiting"], r["purge_kept"] = (int(m.group(i)) for i in (1, 2, 3))
+            r["purge_left"] = left_of(out)
             if not dry:
                 r["free_mb_before"], r["free_mb_after"] = int(m.group(4)), int(m.group(5))
                 r["freed_mb"] = r["free_mb_after"] - r["free_mb_before"]
         elif rc == 0 and any(ln.strip() == P_EMPTY for ln in out.splitlines()):
-            r["purged"], r["purge_waiting"], r["purge_kept"] = 0, 0, 0
+            r["purged"], r["purge_waiting"], r["purge_kept"], r["purge_left"] = 0, 0, 0, 0
             m = True
         if rc != 0 or not m:
             r["errors"].append("purge: exit %s: %s" % (rc, last_line(out)))
     r["status"] = "error" if r["errors"] else "done"
     r["finished"] = now()
-    log.line("%s: %s, quarantined %s, purged %s, freed %s MB%s" % (
-        t["name"], r["status"], r["quarantined"], r["purged"], r["freed_mb"],
+    log.line("%s: %s, quarantined %s, purged %s, freed %s MB%s%s" % (
+        t["name"], r["status"], r["quarantined"], r["purged"], r["freed_mb"], said_left(r),
         "".join("; " + e for e in r["errors"])))
     return r
 

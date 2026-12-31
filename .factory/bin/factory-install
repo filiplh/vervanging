@@ -11,6 +11,7 @@
 #   factory-install check  --target DIR
 #   factory-install no-stack-verify --target DIR
 #   factory-install pause-check --target DIR [--pause-from FILE]
+#   factory-install local-install --target DIR
 #   factory-install fs-tool id PATH | fs-tool flush ROOT ROOT_ID GUARD_ID KIND QUEUE
 #   factory-install machine-install --source CLONE --tag vX.Y.Z --repo OWNER/NAME
 #   factory-install machine-update  --source CLONE --tag vX.Y.Z --repo OWNER/NAME
@@ -71,6 +72,9 @@
 # pause-check   The emergency stop for one write in the project whose checkout DIR is in, with the answer apply gets
 #               (below): exit 0 may write, 6 not. factory-update runs it right before its commit, and an agent before
 #               each write of its own in an init or an update.
+# local-install The half of the fresh-install exception (below) that needs no GitHub, for factory-doctor's hint: does the
+#               checkout that holds DIR show an install? Exit 0: no sign, so only GitHub can still show one. Exit 3: a
+#               sign, or a question git did not answer; prints what a person does about a missing status issue, and why.
 # fs-tool       The descriptor-relative writer below (fs_tool), for factory-update's commit and rollback. It checks no
 #               pause: factory-update does, before the commit starts.
 # machine-install, machine-update, machine-check
@@ -147,7 +151,7 @@ newline='
 '
 
 die() { printf '%s\n' "$prog: $*" >&2; exit 1; }
-usage() { sed -n '5,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+usage() { sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
 hash_file() {
   if command -v sha256sum > /dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1
@@ -179,7 +183,7 @@ case $cmd in
     else [ -n "$SOURCE" ] && [ -n "$TAG" ] && [ -n "$REPO" ] || usage; fi ;;
   fs-tool)
     case ${1:-} in id) [ $# -eq 2 ] || usage ;; flush) [ $# -eq 6 ] || usage ;; *) usage ;; esac ;;
-  apply | labels | status-issue | check | no-stack-verify | pause-check)
+  apply | labels | status-issue | check | no-stack-verify | pause-check | local-install)
     while [ $# -gt 0 ]; do
       case $1 in
         --source) [ $# -ge 2 ] || usage; SOURCE=$2; shift ;;
@@ -214,7 +218,7 @@ case $cmd in
       esac
       shift
     done ;;
-  -h | --help) sed -n '2,140p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,144p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) printf '%s\n' "$prog: unknown command $cmd" >&2; usage ;;
 esac
 [ "$cmd" = apply ] || { [ -z "$UPDATE_FROM$DECISIONS$SOURCE_STAMP" ] && [ "$RERENDER" = 0 ]; } || usage
@@ -254,18 +258,28 @@ pause_check() {
   printf '%s\n' "$_pc_out" >&2
   printf '%s\n' "$prog: cannot tell whether the factory is paused, so it counts as paused; $1. It is no first install either: $NI_WHY" >&2
   if [ "$NI_MODE" = off ]; then
-    case $NI_WHY in
-      *'that git ignores'*)
-        echo "A person removes the rule that ignores it, since the install could not be committed otherwise; then run this again." >&2; exit 6 ;;
-      *'did not answer'* | 'git cannot read'*) echo "Run this again once that can be read." >&2 ;;
+    # Why the last read failed is only in factory-pause's words: each failure has the same exit code. The tests run the
+    # real factory-pause, so a change to this sentence there turns them red.
+    case "$NI_WHY$newline$_pc_out" in
+      *'that git ignores'* | *'factory-pause: no open issue labelled factory:status'*) missing_status >&2 ;;
+      *) echo "Run this again once the pause can be read; the lines above say what stopped it." >&2 ;;
     esac
-    echo "When a project that has the factory lost its status issue, a person repairs that on GitHub: reopen the issue, or put the label factory:status on the one open issue that is to be it." >&2
   elif [ -n "${3:-}" ]; then
     echo "In agent-token mode a person runs this command, in their own terminal, outside every checkout of the project." >&2
   else
     echo "In agent-token mode a sandboxed agent first runs the broker's issue-list as above, in $2, with an --out name not used before, and passes the file it printed with --pause-from; a person runs the command in their own terminal. A first install is made with the mode off: a person sets it in ~/.factory/github.json, and switches the mode on after the install." >&2
   fi
   exit 6
+}
+
+# missing_status: what a person does when there is no open status issue and NI_WHY says why this is no first install.
+missing_status() {
+  case $NI_WHY in
+    *'that git ignores'*)
+      echo "A person removes the rule that ignores it, since the install could not be committed otherwise; then run this again."; return 0 ;;
+    *'did not answer'* | 'git cannot read'*) echo "Run this again once that can be read." ;;
+  esac
+  echo "When a project that has the factory lost its status issue, a person repairs that on GitHub: reopen the issue, or put the label factory:status on the one open issue that is to be it."
 }
 
 # checkout_root FOLDER: the folder at or above it that holds .git, as factory-pause finds it; nothing when there is none.
@@ -278,6 +292,25 @@ checkout_root() {
   printf '%s\n' "${_cr:-/}"
 }
 
+# not_in_checkout FOLDER: the half of never_installed that needs no GitHub, for its answer and for local-install alike. It
+# succeeds when the checkout that holds FOLDER (_ni_top) shows no install; else NI_WHY says which question stopped it.
+not_in_checkout() {
+  _ni_top=$(checkout_root "$1")
+  [ -n "$_ni_top" ] || return 0
+  _ni=$(git -C "$_ni_top" log --all --full-history -1 --format=%H -- ':(top,glob)**/.factory/core.lock' 2> /dev/null) \
+    || { NI_WHY="git cannot read the history of $_ni_top"; return 1; }
+  [ -z "$_ni" ] || { NI_WHY="a commit in $_ni_top holds a .factory/core.lock ($_ni)"; return 1; }
+  for _ni_d in "$_ni_top" "$1"; do
+    [ -e "$_ni_d/.factory/core.lock" ] || [ -L "$_ni_d/.factory/core.lock" ] || continue
+    _ni_rc=0; (cd "$_ni_d" && git check-ignore -q .factory/core.lock) 2> /dev/null || _ni_rc=$?
+    case $_ni_rc in
+      1) ;;
+      0) NI_WHY="$_ni_d has a .factory/core.lock that git ignores, so no commit would show it"; return 1 ;;
+      *) NI_WHY="git cannot read whether it ignores the .factory/core.lock in $_ni_d"; return 1 ;;
+    esac
+  done
+}
+
 # never_installed FOLDER [OWNER/NAME]: the fresh-install exception, for every command (see the header). It succeeds only
 # when each question had an answer and none showed an install; else NI_WHY says which one stopped it. NI_MODE is the
 # agent-token mode: in any but off, plain gh has no login and the broker cannot answer these questions.
@@ -287,16 +320,8 @@ never_installed() {
   [ -z "$_ni_bin" ] || NI_MODE=$(cd "$1" && "$_ni_bin" mode 2> /dev/null < /dev/null) || NI_MODE=unknown
   [ "$NI_MODE" = off ] || { NI_WHY="agent-token mode is $NI_MODE here, so GitHub cannot be asked"; return 1; }
 
-  _ni_top=$(checkout_root "$1")
+  not_in_checkout "$1" || return 1
   if [ -n "$_ni_top" ]; then
-    _ni=$(git -C "$_ni_top" log --all --full-history -1 --format=%H -- ':(top,glob)**/.factory/core.lock' 2> /dev/null) \
-      || { NI_WHY="git cannot read the history of $_ni_top"; return 1; }
-    [ -z "$_ni" ] || { NI_WHY="a commit in $_ni_top holds a .factory/core.lock ($_ni)"; return 1; }
-    for _ni_d in "$_ni_top" "$1"; do
-      [ -e "$_ni_d/.factory/core.lock" ] || [ -L "$_ni_d/.factory/core.lock" ] || continue
-      _ni_rc=0; (cd "$_ni_d" && git check-ignore -q .factory/core.lock) 2> /dev/null || _ni_rc=$?
-      [ "$_ni_rc" = 1 ] || { NI_WHY="$_ni_d has a .factory/core.lock that git ignores, so no commit would show it"; return 1; }
-    done
     if [ -z "${2:-}" ]; then
       _ni=$(git -C "$_ni_top" remote 2> /dev/null) || { NI_WHY="git cannot read the remotes of $_ni_top"; return 1; }
       [ -n "$_ni" ] || return 0
@@ -3742,6 +3767,12 @@ case $cmd in
     TARGET=$(abs_dir "$TARGET")
     [ -n "$(checkout_root "$TARGET")" ] || { printf '%s\n' "$prog: $TARGET is in no git checkout, so cannot tell whether the factory is paused" >&2; exit 6; }
     pause_check "do not make the write" "$TARGET" ;;
+  local-install)
+    [ -n "$TARGET" ] || usage
+    TARGET=$(abs_dir "$TARGET"); NI_WHY=''
+    # A partial clone would fetch what its history read lacks; without that the read fails, which counts as a sign.
+    GIT_NO_LAZY_FETCH=1; export GIT_NO_LAZY_FETCH
+    not_in_checkout "$TARGET" || { missing_status; printf '%s\n' "No first install: $NI_WHY."; exit 3; } ;;
   fs-tool)
     command -v python3 > /dev/null 2>&1 || die "python3 (standard library only) is needed"
     fs_tool "$@" ;;
