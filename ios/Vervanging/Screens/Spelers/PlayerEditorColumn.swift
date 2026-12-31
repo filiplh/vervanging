@@ -28,8 +28,8 @@ struct PlayerEditorColumn: View {
             .padding(.vertical, 12)
         }
         .accessibilityIdentifier("spelers.editor")
-        // As the list beside it: what scrolls under the bar with Naar Match does not show through its glass.
-        .scrollEdgeEffectStyle(.hard, for: .bottom)
+        // As the list beside it: the bar with Naar Match has the page behind it.
+        .scrollEdgeEffectHidden(true, for: .bottom)
         .scrollDismissesKeyboard(.interactively)
         .background(WisselColors.page)
         .overlay(alignment: .leading) {

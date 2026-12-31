@@ -115,7 +115,7 @@ struct SpelersScreen: View {
         GeometryReader { proxy in
             HStack(spacing: 0) {
                 list
-                    .safeAreaBar(edge: .bottom) { if !layout.isWide { matchBar } }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { if !layout.isWide { matchBar } }
                     .frame(width: layout.isWide ? proxy.size.width * 0.52 : nil)
                 if layout.isWide {
                     PlayerEditorColumn(model: model, focus: $editorFocus, onRemove: { removing = $0 })
@@ -123,7 +123,7 @@ struct SpelersScreen: View {
             }
         }
         .background(WisselColors.page)
-        .safeAreaBar(edge: .bottom) { if layout.isWide && editorFocus == nil { matchBar } }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if layout.isWide && editorFocus == nil { matchBar } }
         // In the phone layout every keyboard belongs to a sheet over the list, so the list and its bar stay where they are
         // under it.
         .ignoresSafeArea(layout.isWide ? [] : .keyboard, edges: .bottom)
@@ -133,6 +133,12 @@ struct SpelersScreen: View {
         MatchShortcutBar(match: match, players: model.roster.players.count, trailing: layout == .landscape,
                          action: onOpenMatch)
             .padding(.bottom, tabBarRoom)
+            // The page behind it, down to the screen's edge, with a hairline above, as the proposal draws it: a row half
+            // behind the bar does not show through the glass.
+            .background(WisselColors.page, ignoresSafeAreaEdges: .bottom)
+            .overlay(alignment: .top) {
+                Rectangle().fill(WisselColors.muted.opacity(0.35)).frame(height: 0.5).accessibilityHidden(true)
+            }
     }
 
     private var list: some View {
@@ -147,9 +153,10 @@ struct SpelersScreen: View {
         // is ink or muted on it, the pairs `WisselColors.textPairs` allows. The list's own background stays (the
         // system background, white and black like the page).
         .listStyle(.plain)
-        // The system's hard edge under the bar, as under the Wissel bar on the live screen (#175): a row half behind it
-        // does not show through the glass.
-        .scrollEdgeEffectStyle(.hard, for: .bottom)
+        // The bar has a page of its own behind it, so the list needs no edge effect there. ⚠ With the system's effect the
+        // app once kept an animation running after a fold and now and then after the add sheet closed (XCTest then waits
+        // out its 60 s limit), as #253 found on setup.
+        .scrollEdgeEffectHidden(true, for: .bottom)
     }
 
     /// The season summary, under the note that a change on this screen does not touch the match being played (the match
