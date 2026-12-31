@@ -191,6 +191,7 @@ final class TabBarUITests: XCTestCase {
         XCTAssertTrue(waitUntil { self.tab("Match").isSelected }, "Match is selected after tapping it")
         checkTabs(selected: "Match", other: "Spelers", "after tapping Match")
         XCTAssertFalse(app.navigationBars["Spelers"].exists, "Spelers' screen went with its tab")
+        XCTAssertFalse(app.matchShortcut.exists && app.matchShortcut.isHittable, "Spelers' own action went with it")
         save("tabs-match")
 
         app.openTab("Spelers")
@@ -236,6 +237,7 @@ final class TabBarUITests: XCTestCase {
         XCTAssertTrue(add.appears(timeout: 5), "the empty roster offers Toevoegen")
         for title in ["Spelers", "Match"] {
             XCTAssertFalse(add.frame.intersects(tab(title).frame), "Toevoegen and \(title) do not overlap")
+            XCTAssertFalse(app.matchShortcut.frame.intersects(tab(title).frame), "Naar Match and \(title) do not overlap")
         }
         save("tabs-empty")
     }
@@ -663,7 +665,7 @@ final class TabBarUITests: XCTestCase {
             guard row.exists, row.isHittable else { continue }
             XCTAssertLessThanOrEqual(row.frame.maxX, rail.minX + 1, "\(row.identifier) ends left of the rail")
         }
-        for control in ["spelers.edit.4", "spelers.remove.4"] {
+        for control in ["spelers.edit.4", "spelers.remove.4", "spelers.match"] {
             let button = app.buttons[control]
             if button.exists { XCTAssertFalse(button.frame.intersects(rail), "\(control) is clear of the rail") }
         }

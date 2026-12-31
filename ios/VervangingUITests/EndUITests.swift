@@ -2,7 +2,7 @@ import XCTest
 
 /// The end of the match and the team history (#104): after a full match the end screen shows each player's minutes
 /// (blocks × block length), the match is saved into the history once, the Spelers screen shows the same minutes as
-/// season totals over "1 bewaarde match", Wis geschiedenis asks first and then resets the totals to 0, and the next
+/// season totals over "1 match", Wis geschiedenis (in Dit seizoen, #304) asks first and then resets the totals to 0, and the next
 /// setup with the history switch on plans with that history (catch-up, decision #28).
 ///
 /// Every test gives the app its own storage folder through `VERVANGING_STORAGE_DIR` and a fixed first seed through
@@ -65,7 +65,8 @@ final class EndUITests: XCTestCase {
 
         // The Spelers screen shows the same minutes as season totals.
         openSpelers()
-        XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
+        expectSeason("1 match")
+        app.expectMatchShortcut("Naar Match")
         for number in numbers {
             let total = element("spelers.total.\(number)")
             reveal(total)
@@ -77,8 +78,10 @@ final class EndUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         app.waitUntilOnScreen()
-        XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
+        expectSeason("1 match")
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
+        app.tapMatchShortcut("Naar Match")
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5), "a fresh launch leads to the next setup")
     }
 
     @MainActor
@@ -96,6 +99,69 @@ final class EndUITests: XCTestCase {
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 0)
         tapWissel(expecting: "Einde match")
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "ending again counts it once")
+    }
+
+    /// Spelers' own way to the result (#304): after Einde match the totals and the count of matches are new and the
+    /// action reads Bekijk resultaat. It opens the result after a change of a player's name, and after Back to setup too.
+    /// After Ongedaan maken the totals are back to 0 and the action leads to block 12; Nieuwe match ends the way back.
+    @MainActor
+    func testBekijkResultaatLeadsBackToTheResultAndTheTotalsFollowAnUndo() throws {
+        try plantRoster(12)
+        try startMatch()
+        for next in 2...12 { tapWissel(expecting: "Blok \(next) van 12") }
+        openSpelers()
+        expectSeason("Nog geen matchen")
+        app.tapMatchShortcut("Terug naar de match · Blok 12")
+        tapWissel(expecting: "Einde match")
+        let minutes = try tableMinutes()
+
+        // The totals are new, and a changed name does not stand in the way.
+        openSpelers()
+        expectSeason("1 match")
+        XCTAssertEqual(element("spelers.total.4").label, "speeltijd 16:40 min")
+        XCTAssertFalse(element("spelers.runningNote").exists, "no match is running")
+        save("spelers-result")
+        rename("4", to: "Lotje")
+        app.tapMatchShortcut("Bekijk resultaat")
+        expectTheResult()
+        XCTAssertEqual(try tableMinutes(), minutes, "the same minutes")
+
+        // Back to setup, then straight to the result again.
+        goBack()
+        openSpelers()
+        app.tapMatchShortcut("Bekijk resultaat")
+        expectTheResult()
+        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "in the history once")
+
+        // The tab keeps what Match showed, whatever the action does.
+        goBack()
+        openSpelers()
+        app.openTab("Match")
+        XCTAssertFalse(app.navigationBars["Einde match"].exists, "the Match tab still shows setup")
+        openSpelers()
+        app.tapMatchShortcut("Bekijk resultaat")
+        expectTheResult()
+
+        // Undo: the match is no longer in the totals, and the action leads to the last block.
+        let undo = app.buttons["live.undo"]
+        XCTAssertTrue(waitFor(undo, enabled: true), "Ongedaan maken is still there")
+        undo.tap()
+        XCTAssertTrue(app.staticTexts["Blok 12 van 12"].appears(timeout: 5))
+        openSpelers()
+        expectSeason("Nog geen matchen")
+        XCTAssertEqual(element("spelers.total.4").label, "speeltijd 0:00 min")
+        app.tapMatchShortcut("Terug naar de match · Blok 12")
+        tapWissel(expecting: "Einde match")
+
+        // Nieuwe match: the result is no longer offered.
+        Thread.sleep(forTimeInterval: 0.7)
+        app.buttons["live.newMatch"].tap()
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
+        openSpelers()
+        expectSeason("1 match")
+        app.tapMatchShortcut("Naar Match")
+        XCTAssertTrue(app.buttons["setup.start"].appears(timeout: 5), "setup for the next match")
+        XCTAssertFalse(app.navigationBars["Einde match"].exists)
     }
 
     /// A double tap on Einde match keeps the end screen (#282): the end redraws the button as Nieuwe match within a
@@ -148,7 +214,7 @@ final class EndUITests: XCTestCase {
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
 
         openSpelers()
-        XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
+        expectSeason("1 match")
         returnToTheResult()
         let undo = app.buttons["live.undo"]
         XCTAssertTrue(waitFor(undo, enabled: true), "Ongedaan maken is still there")
@@ -172,7 +238,7 @@ final class EndUITests: XCTestCase {
         returnToTheResult()
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "still once")
 
-        // Back leads to setup; the ended match is not offered again.
+        // Back leads to setup, which does not offer the ended match again (Spelers does, #304).
         goBack()
         XCTAssertFalse(app.buttons["setup.backToMatch"].exists, "no match to go back to")
         XCTAssertTrue(app.tabButton("Match").isSelected)
@@ -191,39 +257,40 @@ final class EndUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         app.waitUntilOnScreen()
-        XCTAssertTrue(waitFor(element("spelers.season"), label: "Speeltijd dit seizoen, over 1 bewaarde match."))
+        expectSeason("1 match")
         XCTAssertEqual(element("spelers.total.4").label, "speeltijd 16:40 min")
         XCTAssertEqual(element("spelers.total.7").label, "speeltijd 1:06:40 min", "h:mm:ss from an hour on")
         XCTAssertEqual(element("spelers.total.5").label, "speeltijd 0:00 min", "a player in no saved match")
 
         // Annuleren keeps everything.
+        openSeason()
         let clear = app.buttons["spelers.clearHistory"]
-        reveal(clear)
+        XCTAssertTrue(waitFor(clear, enabled: true))
         clear.tap()
         let alert = app.alerts["De geschiedenis van alle vorige matchen wissen?"]
         XCTAssertTrue(alert.appears(timeout: 5), "asks first")
         alert.buttons["Annuleren"].tap()
         XCTAssertTrue(waitForGone(alert))
-        reveal(element("spelers.total.4"))
+        closeSeason()
         XCTAssertEqual(element("spelers.total.4").label, "speeltijd 16:40 min")
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
 
         // Wis geschiedenis empties it.
-        reveal(clear)
+        openSeason()
         clear.tap()
         XCTAssertTrue(alert.appears(timeout: 5))
         alert.buttons["Wis geschiedenis"].tap()
         XCTAssertTrue(waitForGone(alert))
         XCTAssertTrue(waitFor(element("spelers.historyMessage"), label: "Geschiedenis gewist."))
         XCTAssertTrue(waitFor(clear, enabled: false), "nothing left to clear")
-        for number in numbers.reversed() {
+        XCTAssertTrue(waitFor(element("spelers.seasonNote"), label: "Speeltijd dit seizoen: nog geen matchen bewaard."))
+        closeSeason()
+        expectSeason("Nog geen matchen")
+        for number in numbers {
             let total = element("spelers.total.\(number)")
             reveal(total)
             XCTAssertEqual(total.label, "speeltijd 0:00 min", "#\(number) back to 0")
         }
-        let season = element("spelers.season")
-        reveal(season)
-        XCTAssertTrue(waitFor(season, label: "Speeltijd dit seizoen: nog geen matchen bewaard."))
         let history = try storedHistory()
         XCTAssertEqual((history["matches"] as? [Any])?.count, 0)
         XCTAssertNotNil(history["clearedAt"] as? String)
@@ -267,6 +334,62 @@ final class EndUITests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// Waits until the season summary on Spelers counts these matches: "Nog geen matchen", "1 match".
+    @MainActor private func expectSeason(_ matches: String, file: StaticString = #filePath, line: UInt = #line) {
+        let card = app.buttons["spelers.season"]
+        XCTAssertTrue(card.waitUntil(NSPredicate(format: "value == %@", "\(matches) dit seizoen")),
+                      "the season summary: \(card.exists ? "\(card.value ?? "")" : "none")", file: file, line: line)
+    }
+
+    /// Opens Dit seizoen from the season summary (#304), and closes it again.
+    @MainActor private func openSeason() {
+        let card = app.buttons["spelers.season"]
+        XCTAssertTrue(card.appears(timeout: 5))
+        card.waitUntilStill()
+        card.tap()
+        XCTAssertTrue(app.navigationBars["Dit seizoen"].appears(timeout: 5), "the summary opens Dit seizoen")
+        app.navigationBars["Dit seizoen"].waitUntilStill()
+    }
+
+    @MainActor private func closeSeason() {
+        app.buttons["spelers.seasonSheet.done"].tap()
+        XCTAssertTrue(app.navigationBars["Dit seizoen"].waitUntilGone(), "Klaar closes Dit seizoen")
+    }
+
+    /// Gives a player another name in the edit sheet on Spelers.
+    @MainActor private func rename(_ number: String, to name: String) {
+        let edit = app.buttons["spelers.edit.\(number)"]
+        reveal(edit)
+        edit.tap()
+        let field = app.textFields["spelers.sheet.name"]
+        XCTAssertTrue(field.appearsAndStill(timeout: 5), "the edit form")
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 20) + name)
+        app.buttons["spelers.sheet.save"].tap()
+        XCTAssertTrue(field.waitUntilGone(), "Bewaren closes the sheet")
+        XCTAssertTrue(waitFor(element("spelers.player.\(number)"), label: "#\(number) \(name)"))
+    }
+
+    /// The result, with Match selected.
+    @MainActor private func expectTheResult(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.navigationBars["Einde match"].appears(timeout: 5), "the result opens", file: file, line: line)
+        XCTAssertTrue(app.buttons["live.newMatch"].appears(timeout: 5), file: file, line: line)
+        XCTAssertTrue(app.tabButton("Match").isSelected, file: file, line: line)
+    }
+
+    /// Keeps a screenshot with the test result, and writes it to `TEST_RUNNER_VERVANGING_SHOTS` when that is set.
+    @MainActor private func save(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        guard let folder = ProcessInfo.processInfo.environment["VERVANGING_SHOTS"], !folder.isEmpty else { return }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try? shot.pngRepresentation.write(to: url.appendingPathComponent("\(name).png"))
+    }
 
     @MainActor private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
 
@@ -536,6 +659,7 @@ final class EndUITests: XCTestCase {
         let bars: [(bar: XCUIElement, own: Set<String>)] = [
             (app.descendants(matching: .any)["live.actions"], ["live.undo", "live.wissel", "live.newMatch"]),
             (app.descendants(matching: .any)["setup.actions"], ["setup.start", "setup.anotherPlan"]),
+            (app.matchShortcut, ["spelers.match"]),
             (app.tabBars.firstMatch, []),
         ]
         for (bar, own) in bars where !own.contains(identifier) && bar.exists {

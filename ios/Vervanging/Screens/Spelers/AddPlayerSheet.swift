@@ -4,21 +4,18 @@ import VervangingCore
 /// The sheet the toolbar + (and the empty roster's Toevoegen) opens over the Spelers list (#241): Voornaam, Rugnummer
 /// and Toevoegen, in the edit sheet's look (``EditPlayerSheet``). It stays open while the coach adds a whole squad:
 /// after each Toevoegen the fields clear and the focus goes back to Voornaam. Klaar closes it, as does swiping it down.
-/// On a full roster the form gives way to the web app's message, as the form on the list did before.
+/// On a full roster the form gives way to the web app's message, as the form on the list did before. What is typed is
+/// kept in the model (#304), so a fold or an unfold halfway keeps it (``PlayerEditorColumn``).
 ///
 /// The fields and their accessibility identifiers are the ones the form at the top of the list had (`spelers.name`,
 /// `spelers.number`, `spelers.submit`, `spelers.message`, `spelers.full`, `spelers.keyboardSubmit`,
 /// `spelers.keyboardDone`), so VoiceOver and the UI tests read the same.
 struct AddPlayerSheet: View {
-    let model: SpelersModel
-    @State private var name = ""
-    @State private var number = ""
-    @FocusState private var focus: Field?
+    @Bindable var model: SpelersModel
+    @FocusState private var focus: PlayerField?
     /// Set once the sheet has finished sliding in (``PresentationCompletion``).
     @State private var presented = false
     @Environment(\.dismiss) private var dismiss
-
-    private enum Field { case name, number }
 
     var body: some View {
         NavigationStack {
@@ -90,29 +87,11 @@ struct AddPlayerSheet: View {
 
     @ViewBuilder
     private var fields: some View {
-        // The placeholders in muted, the text in ink: both pairs on the page (`WisselColors.textPairs`).
-        TextField("Voornaam", text: $name, prompt: Text("Voornaam").foregroundStyle(WisselColors.muted))
-            // Autocorrect off, so a name such as Fien or Lien stays as typed (as in the web app, #61).
-            // ⚠ Spellcheck is left at the system default, which UIKit documents as on only while autocorrect is on;
-            // SwiftUI has no spellcheck modifier and a UI test cannot read the setting.
-            .autocorrectionDisabled(true)
-            .textInputAutocapitalization(.words)
-            .textContentType(SpelersScreen.noAutoFill)
-            .submitLabel(.next)
+        PlayerNameField(name: $model.addName, identifier: "spelers.name")
             .focused($focus, equals: .name)
             .onSubmit { focus = .number }
-            .onChange(of: name) { _, new in
-                if new.count > SpelersModel.maxName { name = String(new.prefix(SpelersModel.maxName)) }
-            }
-            .accessibilityIdentifier("spelers.name")
-        TextField("Rugnummer", text: $number, prompt: Text("Rugnummer").foregroundStyle(WisselColors.muted))
-            .keyboardType(.numberPad)
-            .textContentType(SpelersScreen.noAutoFill)
+        PlayerNumberField(number: $model.addNumber, identifier: "spelers.number")
             .focused($focus, equals: .number)
-            .onChange(of: number) { _, new in
-                if new.count > SpelersModel.maxNumber { number = String(new.prefix(SpelersModel.maxNumber)) }
-            }
-            .accessibilityIdentifier("spelers.number")
         // Not glass: glass is for the bars, not for content (#167). The form's primary action, so LED amber with black
         // text, the pair `WisselColors.textPairs` allows on the signal fill (plan decision #49).
         Button(action: submit) {
@@ -126,9 +105,7 @@ struct AddPlayerSheet: View {
     }
 
     private func submit() {
-        if model.submit(name: name, number: number) {
-            name = ""
-            number = ""
+        if model.submitTyped() {
             // Quick entry: the next player's name. On a full roster the fields are gone and the focus with them.
             focus = model.isFull ? nil : .name
         }

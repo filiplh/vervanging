@@ -151,16 +151,6 @@
         }
       }
     },
-    "%lld van %lld": {
-      "localizations": {
-        "nl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld van %lld"
-          }
-        }
-      }
-    },
     "1 match bewaard. Aan: de extra blokken gaan naar wie in vorige matchen het minst speelde.": {
       "localizations": {
         "nl": {
@@ -1147,6 +1137,146 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verwijder %@"
+          }
+        }
+      }
+    },
+    "Naar Match": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Naar Match"
+          }
+        }
+      }
+    },
+    "Terug naar de match · Blok %lld": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terug naar de match · Blok %lld"
+          }
+        }
+      }
+    },
+    "Bekijk resultaat": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bekijk resultaat"
+          }
+        }
+      }
+    },
+    "Wijzigingen gelden vanaf de volgende match.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wijzigingen gelden vanaf de volgende match."
+          }
+        }
+      }
+    },
+    "Dit seizoen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dit seizoen"
+          }
+        }
+      }
+    },
+    "%@ dit seizoen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ dit seizoen"
+          }
+        }
+      }
+    },
+    "Nog geen matchen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nog geen matchen"
+          }
+        }
+      }
+    },
+    "1 match": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 match"
+          }
+        }
+      }
+    },
+    "%lld matchen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld matchen"
+          }
+        }
+      }
+    },
+    "van %lld": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "van %lld"
+          }
+        }
+      }
+    },
+    "%lld van %lld spelers": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld van %lld spelers"
+          }
+        }
+      }
+    },
+    "spelers": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "spelers"
+          }
+        }
+      }
+    },
+    "Nieuwe speler": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nieuwe speler"
+          }
+        }
+      }
+    },
+    "Speler verwijderen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speler verwijderen"
           }
         }
       }

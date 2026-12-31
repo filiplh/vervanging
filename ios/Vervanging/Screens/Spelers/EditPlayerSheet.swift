@@ -1,55 +1,26 @@
 import SwiftUI
-import VervangingCore
 
 /// The sheet Wijzig opens over the Spelers list (#149): the player's Voornaam and Rugnummer, Bewaren and Annuleren.
 /// The list stays where it was behind it, so the coach can edit one player after another without scrolling back to
 /// the top. Saving uses the model's checks; a refused value shows its message here, and the sheet stays open.
 /// Swiping the sheet down is the same as Annuleren (the screen's binding cancels the edit). At the accessibility sizes
-/// the title stands over the fields instead of in the bar (#180).
+/// the title stands over the fields instead of in the bar (#180). What is typed is kept in the model (#304), so it moves
+/// to the form beside the list when the window becomes the Duo's inner screen (``PlayerEditorColumn``).
 struct EditPlayerSheet: View {
-    let model: SpelersModel
-    let player: Player
-    @State private var name: String
-    @State private var number: String
-    @FocusState private var focus: Field?
+    @Bindable var model: SpelersModel
+    @FocusState private var focus: PlayerField?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-
-    private enum Field { case name, number }
-
-    init(model: SpelersModel, player: Player) {
-        self.model = model
-        self.player = player
-        _name = State(initialValue: player.name)
-        _number = State(initialValue: player.number)
-    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Voornaam", text: $name, prompt: Text("Voornaam").foregroundStyle(WisselColors.muted))
-                        // The same field settings as the add sheet (#61, #145).
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.words)
-                        .textContentType(SpelersScreen.noAutoFill)
-                        .submitLabel(.next)
+                    PlayerNameField(name: $model.editName, identifier: "spelers.sheet.name")
                         .focused($focus, equals: .name)
                         .onSubmit { focus = .number }
-                        .onChange(of: name) { _, new in
-                            if new.count > SpelersModel.maxName { name = String(new.prefix(SpelersModel.maxName)) }
-                        }
-                        .accessibilityIdentifier("spelers.sheet.name")
-                    TextField("Rugnummer", text: $number, prompt: Text("Rugnummer").foregroundStyle(WisselColors.muted))
-                        .keyboardType(.numberPad)
-                        .textContentType(SpelersScreen.noAutoFill)
+                    PlayerNumberField(number: $model.editNumber, identifier: "spelers.sheet.number")
                         .focused($focus, equals: .number)
-                        .onChange(of: number) { _, new in
-                            if new.count > SpelersModel.maxNumber {
-                                number = String(new.prefix(SpelersModel.maxNumber))
-                            }
-                        }
-                        .accessibilityIdentifier("spelers.sheet.number")
                 } header: {
                     if typeSize.isAccessibilitySize { heading }
                 } footer: {
@@ -118,6 +89,6 @@ struct EditPlayerSheet: View {
     }
 
     private func save() {
-        if model.saveEditing(name: name, number: number) { dismiss() }
+        if model.saveTyped() { dismiss() }
     }
 }

@@ -10,8 +10,11 @@ struct PlayerColumns {
     static let spacing: CGFloat = 8
     /// One row button (Wijzig, Verwijder): a 44 pt tap target (#167).
     static let button: CGFloat = 44
-    /// The two row buttons together, the width the header leaves empty above them.
-    static let actions: CGFloat = 2 * button
+    /// Whether the rows offer Verwijder beside Wijzig: on the phone layout. Beside the list of the wide layout the edit
+    /// form has it (#304), which leaves the narrower rows room for the name.
+    var removes = true
+    /// The row buttons together, the width the header leaves empty above them.
+    var actions: CGFloat { removes ? 2 * Self.button : Self.button }
 }
 
 /// The column labels over the players (#177, plan decision #49): Nr, Naam and Seizoen, the only new copy on this
@@ -25,7 +28,7 @@ struct PlayerColumnsHeader: View {
             Text("Nr").frame(width: columns.number, alignment: .leading)
             Text("Naam").frame(maxWidth: .infinity, alignment: .leading)
             Text("Seizoen").frame(width: columns.minutes, alignment: .trailing)
-            Color.clear.frame(width: PlayerColumns.actions, height: 1)
+            Color.clear.frame(width: columns.actions, height: 1)
         }
         .wisselLabel(.caption)
         .foregroundStyle(WisselColors.muted)
@@ -34,7 +37,7 @@ struct PlayerColumnsHeader: View {
     }
 }
 
-/// One player in the Wisselbord look (#177, plan decision #49): the jersey number big in Compressed Black, the name,
+/// One player in the Wisselbord look (#177, plan decision #49): the number on a jersey (#304, ``JerseyMark``), the name,
 /// the season total with a bar, and Wijzig and Verwijder as visible buttons (not only a swipe, spike W5). Ink and
 /// muted on the page, the bar in the amber text tint (it shows time). No glass: glass stays in the bars (decision #37).
 ///
@@ -93,11 +96,8 @@ struct PlayerRow: View {
     }
 
     private func numberAndName(nameLines: Int?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: PlayerColumns.spacing) {
-            Text(verbatim: player.number)
-                .font(WisselType.number(.largeTitle))
-                .lineLimit(1)
-                .frame(minWidth: nameLines == nil ? nil : columns.number, alignment: .leading)
+        HStack(spacing: PlayerColumns.spacing) {
+            JerseyMark(number: player.number, size: columns.number)
             Text(verbatim: player.name)
                 .font(WisselType.name())
                 .lineLimit(nameLines)
@@ -152,14 +152,16 @@ struct PlayerRow: View {
             }
             .accessibilityLabel(Text("Wijzig \(label)"))
             .accessibilityIdentifier("spelers.edit.\(player.number)")
-            Button(action: onRemove) {
-                Label("Verwijder", systemImage: "trash")
-                    .labelStyle(.iconOnly)
-                    .frame(width: PlayerColumns.button, height: PlayerColumns.button)
-                    .contentShape(.rect)
+            if columns.removes {
+                Button(action: onRemove) {
+                    Label("Verwijder", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .frame(width: PlayerColumns.button, height: PlayerColumns.button)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel(Text("Verwijder \(label)"))
+                .accessibilityIdentifier("spelers.remove.\(player.number)")
             }
-            .accessibilityLabel(Text("Verwijder \(label)"))
-            .accessibilityIdentifier("spelers.remove.\(player.number)")
         }
         .buttonStyle(.borderless)
         .foregroundStyle(WisselColors.ink)

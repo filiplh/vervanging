@@ -32,7 +32,7 @@ final class SpelersUITests: XCTestCase {
     func testAddedPlayerIsShownAndStillThereAfterForceQuit() throws {
         launch()
         expectShown(app.staticTexts["spelers.empty"])
-        expectShown(app.staticTexts["0 van 15"])
+        expectCount(0)
 
         add("Lotte", "7")
         expectValue(field("spelers.name"), "Voornaam", "the form is cleared after adding")
@@ -40,7 +40,7 @@ final class SpelersUITests: XCTestCase {
 
         expectRow("7", containing: "Lotte")
         expectGone(app.staticTexts["spelers.empty"])
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
 
         // Written at once, with a version field.
         let stored = try storedRoster()
@@ -54,7 +54,7 @@ final class SpelersUITests: XCTestCase {
         app.terminate()
         launch()
         expectRow("7", containing: "Lotte")
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
     }
 
     @MainActor
@@ -82,7 +82,7 @@ final class SpelersUITests: XCTestCase {
         expectGone(addSheet, "Klaar closes the add sheet")
         expectGone(keyboard, "and the keyboard with it")
         for (name, number) in [("Lotte", "7"), ("Fien", "12"), ("Mila", "4")] { expectRow(number, containing: name) }
-        expectShown(app.staticTexts["3 van 15"])
+        expectCount(3)
         let players = try XCTUnwrap(try storedRoster()["players"] as? [[String: Any]])
         XCTAssertEqual(players.count, 3, "each Toevoegen was saved at once")
     }
@@ -114,8 +114,83 @@ final class SpelersUITests: XCTestCase {
         expectRow("7", containing: "Lotte")
         expectGone(empty, "the empty state leaves with the first player")
         expectGone(open)
-        expectShown(app.staticTexts["spelers.season"], "the table starts at the top")
+        expectShown(seasonCard, "the season summary stands over the table")
         save("spelers-list")
+    }
+
+    // MARK: - The season summary and the way to Match (#304)
+
+    /// A clean install: 0 of 15 players, no matches, the empty state, and Naar Match that cannot be tapped yet, with the
+    /// Match tab and Toevoegen still there.
+    @MainActor
+    func testAnEmptyRosterCountsNobodyAndNaarMatchWaitsForFivePlayers() throws {
+        launch()
+        expectCount(0)
+        XCTAssertEqual(seasonCard.value as? String, "Nog geen matchen dit seizoen")
+        expectShown(app.buttons["spelers.emptyAdd"])
+        app.expectMatchShortcut("Naar Match", enabled: false)
+        XCTAssertFalse(app.staticTexts["spelers.runningNote"].exists, "no match is running")
+        XCTAssertFalse(app.buttons["spelers.emptyAdd"].frame.intersects(app.matchShortcut.frame))
+
+        // The tab does not depend on the action: it opens setup, which asks for more players.
+        app.openTab("Match")
+        expectShown(app.staticTexts["setup.tooFew"])
+        app.openTab("Spelers")
+        app.expectMatchShortcut("Naar Match", enabled: false)
+    }
+
+    /// Four players are not enough; the fifth turns Naar Match on. It opens the setup and starts nothing; the Match tab
+    /// opens the same setup, and removing a player turns it off again.
+    @MainActor
+    func testNaarMatchOpensTheSetupFromTheFifthPlayerOn() throws {
+        try plant(players: (1...4).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
+        launch()
+        app.expectMatchShortcut("Naar Match", enabled: false)
+        XCTAssertTrue(addButton.isHittable, "the + stays available")
+        XCTAssertTrue(app.tabButton("Match").isEnabled)
+        XCTAssertGreaterThanOrEqual(app.matchShortcut.frame.height, 44, "a 44 pt tap target")
+
+        addPlayer("Lotte", "7")
+        expectCount(5)
+        app.tapMatchShortcut("Naar Match")
+        expectShown(app.navigationBars["Match"], "the setup opens")
+        expectShown(app.buttons["setup.start"])
+        XCTAssertFalse(app.buttons["live.wissel"].exists, "no match is started")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storageDir.appendingPathComponent("match.json").path),
+                       "nothing is played yet")
+
+        app.openTab("Spelers")
+        app.openTab("Match")
+        expectShown(app.buttons["setup.start"], "the Match tab opens the same setup")
+        app.openTab("Spelers")
+        tapInRow(app.buttons["spelers.remove.7"])
+        tap(app.alerts["#7 Lotte verwijderen?"].buttons["Verwijder"])
+        app.expectMatchShortcut("Naar Match", enabled: false)
+    }
+
+    /// The summary counts the matches and opens Dit seizoen, which has Wis geschiedenis; closing it changes nothing.
+    @MainActor
+    func testTheSeasonSummaryOpensDitSeizoen() throws {
+        try plant(players: [(id: 1, name: "Lotte", number: "7"), (id: 2, name: "Fien", number: "12")])
+        let match = { (day: Int) in ["id": "2026-11-0\(day)T10:00:00.000Z", "seconds": ["1": 1000]] as [String: Any] }
+        try JSONSerialization.data(withJSONObject: ["version": 1, "useHistory": false, "clearedAt": NSNull(),
+                                                    "matches": [match(1), match(2)]] as [String: Any])
+            .write(to: storageDir.appendingPathComponent("history.json"))
+        launch()
+        expectCount(2)
+        XCTAssertEqual(seasonCard.value as? String, "2 matchen dit seizoen")
+        XCTAssertFalse(app.buttons["spelers.clearHistory"].exists, "Wis geschiedenis is not on the list itself")
+
+        tap(seasonCard)
+        expectShown(app.navigationBars["Dit seizoen"])
+        let note = app.staticTexts["spelers.seasonNote"]
+        expectShown(note)
+        XCTAssertEqual(note.label, "Speeltijd dit seizoen, over 2 bewaarde matchen.")
+        expectShown(app.buttons["spelers.clearHistory"])
+        save("spelers-season")
+        tap(app.buttons["spelers.seasonSheet.done"])
+        expectGone(app.navigationBars["Dit seizoen"])
+        XCTAssertEqual(app.staticTexts["spelers.total.7"].label, "speeltijd 33:20 min", "nothing was cleared")
     }
 
     @MainActor
@@ -163,7 +238,7 @@ final class SpelersUITests: XCTestCase {
         expectRow("8", containing: "Fien")
         expectGone(row("7"))
         expectShown(app.buttons["Toevoegen"])
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
 
         app.terminate()
         launch()
@@ -315,7 +390,7 @@ final class SpelersUITests: XCTestCase {
         tap(alert.buttons["Annuleren"])
         expectGone(alert)
         expectShown(row("7"))
-        expectShown(app.staticTexts["2 van 15"])
+        expectCount(2)
 
         // "Verwijder" removes her.
         tapInRow(app.buttons["spelers.remove.7"])
@@ -323,7 +398,7 @@ final class SpelersUITests: XCTestCase {
         tap(alert.buttons["Verwijder"])
         expectGone(row("7"))
         expectShown(row("12"))
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
 
         app.terminate()
         launch()
@@ -416,6 +491,24 @@ final class SpelersUITests: XCTestCase {
         expectRow("7", containing: "Lotte")
     }
 
+    /// Opening and closing the add sheet leaves the app idle: the next action goes ahead at once, instead of waiting out
+    /// XCTest's 60 s limit for an animation that never ends (as #253 found on setup). The keyboard leaves together with
+    /// the sheet, over the bar with Naar Match. It does not go wrong every time, so the test does it twelve times.
+    @MainActor
+    func testClosingTheAddSheetLeavesTheAppIdle() throws {
+        try plant(players: (1...8).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
+        launch()
+        for turn in 1...12 {
+            openAddSheet()
+            expectShown(keyboard)
+            let start = Date()
+            closeAddSheet()
+            seasonCard.press(forDuration: 0.01, thenDragTo: seasonCard)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 30, "time \(turn): the app never went idle")
+            if app.navigationBars["Dit seizoen"].appears(timeout: 1) { tap(app.buttons["spelers.seasonSheet.done"]) }
+        }
+    }
+
     // MARK: - Refusals, as the web app refuses them
 
     @MainActor
@@ -446,7 +539,7 @@ final class SpelersUITests: XCTestCase {
         expectMessage("Vul een rugnummer van 0 tot 99 in.")
 
         closeAddSheet()
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
         expectGone(row("8"))
         let players = try XCTUnwrap(try storedRoster()["players"] as? [[String: Any]])
         XCTAssertEqual(players.count, 1, "nothing refused was saved")
@@ -478,7 +571,7 @@ final class SpelersUITests: XCTestCase {
     func testFifteenthPlayerFillsTheRosterAndASixteenthCannotBeAdded() throws {
         try plant(players: (1...14).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
         launch()
-        expectShown(app.staticTexts["14 van 15"])
+        expectCount(14)
 
         add("Lotte", "7")
 
@@ -493,13 +586,13 @@ final class SpelersUITests: XCTestCase {
         save("spelers-add-sheet-full")
         closeAddSheet()
         expectShown(row("7"))
-        expectShown(app.staticTexts["15 van 15"])
+        expectCount(15)
         expectGone(app.buttons["Toevoegen"], "the + leaves while the roster is full")
 
         // Still full after a restart.
         app.terminate()
         launch()
-        expectShown(app.staticTexts["15 van 15"])
+        expectCount(15)
         expectGone(addButton)
         expectGone(field("spelers.name"))
 
@@ -510,7 +603,7 @@ final class SpelersUITests: XCTestCase {
         tap(saveButton)
         expectGone(sheet)
         expectRow("7", containing: "Lotje")
-        expectShown(app.staticTexts["15 van 15"])
+        expectCount(15)
         expectGone(addButton)
         expectGone(field("spelers.name"))
 
@@ -518,7 +611,7 @@ final class SpelersUITests: XCTestCase {
         tapInRow(app.buttons["spelers.remove.7"])
         tap(app.alerts["#7 Lotje verwijderen?"].buttons["Verwijder"])
         expectShown(addButton)
-        expectShown(app.staticTexts["14 van 15"])
+        expectCount(14)
         openAddSheet()
         expectShown(field("spelers.name"), "the sheet has its form back")
     }
@@ -530,7 +623,7 @@ final class SpelersUITests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: rosterFile.path))
         launch()
         expectShown(app.staticTexts["spelers.empty"])
-        expectShown(app.staticTexts["0 van 15"])
+        expectCount(0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: rosterFile.path), "nothing is written before a change")
     }
 
@@ -539,7 +632,7 @@ final class SpelersUITests: XCTestCase {
         try Data("{ dit is geen JSON".utf8).write(to: rosterFile)
         launch()
         expectShown(app.staticTexts["spelers.empty"])
-        expectShown(app.staticTexts["0 van 15"])
+        expectCount(0)
 
         addPlayer("Lotte", "7")
         XCTAssertEqual(try storedRoster()["version"] as? Int, 1)
@@ -568,7 +661,7 @@ final class SpelersUITests: XCTestCase {
         expectShown(row("7"))
         expectGone(row("8"))
         expectGone(row("123"))
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
     }
 
     // MARK: - Damaged or extreme ids (review of #117)
@@ -762,7 +855,7 @@ final class SpelersUITests: XCTestCase {
         launch()
         let empty = app.staticTexts["spelers.empty"], open = app.buttons["spelers.emptyAdd"]
         expectShown(empty)
-        XCTAssertTrue(open.appears(timeout: Self.timeout) && open.isHittable, "the button is on screen")
+        XCTAssertTrue(open.appears(timeout: Self.timeout) && isReachable(open), "the button is on screen, clear of the bars")
         XCTAssertLessThanOrEqual(empty.frame.maxX, app.frame.maxX, "the sentence is not pushed off the screen")
         XCTAssertGreaterThanOrEqual(empty.frame.minX, app.frame.minX)
         save("spelers-empty-axl")
@@ -822,17 +915,19 @@ final class SpelersUITests: XCTestCase {
         return element.frame.minY >= top && element.frame.maxY <= bottom
     }
 
-    /// Between the navigation bar and the tab bar where it floats over the element (or the screen's bottom).
+    /// Between the navigation bar and the bars that float over the element (or the screen's bottom).
     @MainActor private func clearSpace(for element: XCUIElement) -> (top: CGFloat, bottom: CGFloat) {
         let screen = app.frame
         let navigationBar = app.navigationBars["Spelers"]
         let top = navigationBar.exists ? navigationBar.frame.maxY : screen.minY
-        let tabBar = app.tabBars.firstMatch
         let frame = element.exists ? element.frame : screen
-        guard tabBar.exists, tabBar.frame.minX < frame.maxX, tabBar.frame.maxX > frame.minX else {
-            return (top, screen.maxY)
+        var bottom = screen.maxY
+        // The action to Match (#304) floats over the rows, as the tab bar under it does.
+        for bar in [app.matchShortcut, app.tabBars.firstMatch] where bar.exists {
+            let barFrame = bar.frame
+            if barFrame.minX < frame.maxX, barFrame.maxX > frame.minX { bottom = min(bottom, barFrame.minY) }
         }
-        return (top, min(screen.maxY, tabBar.frame.minY))
+        return (top, bottom)
     }
 
     /// Where the element is, against the clear space, for a failure message.
@@ -1030,6 +1125,17 @@ final class SpelersUITests: XCTestCase {
 
     /// Whether the element is on screen and can be tapped; false when the list has unloaded it.
     @MainActor private func inView(_ element: XCUIElement) -> Bool { element.exists && element.isHittable }
+
+    /// The season summary over the table (#304).
+    @MainActor private var seasonCard: XCUIElement { app.buttons["spelers.season"] }
+
+    /// Waits for the season summary to count this many players, then asserts it.
+    @MainActor private func expectCount(_ count: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let label = "\(count) van 15 spelers"
+        _ = waitUntil { self.seasonCard.exists && self.seasonCard.label == label }
+        XCTAssertTrue(seasonCard.exists, "the season summary is shown", file: file, line: line)
+        XCTAssertEqual(seasonCard.label, label, file: file, line: line)
+    }
 
     /// Hides the keyboard in the sheet with its Klaar button, when the keyboard is up.
     @MainActor private func hideSheetKeyboard(file: StaticString = #filePath, line: UInt = #line) {
