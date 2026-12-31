@@ -143,7 +143,7 @@ struct PlayerEditorColumn: View {
                     if name.isEmpty { Text("Voornaam") } else { Text(verbatim: name) }
                 }
                 .font(.title3.weight(.bold))
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 line.font(.footnote)
             }
             .foregroundStyle(WisselColors.boardText)
