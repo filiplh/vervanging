@@ -45,6 +45,7 @@ struct EditPlayerSheet: View {
             // ⚠ "Speler wijzigen" is new copy, to confirm with the owner.
             .navigationTitle("Speler wijzigen")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarVisibility(.visible, for: .navigationBar)
             .toolbar {
                 // Hide the inline copy when the form supplies the heading.
                 if titleAboveFields {
@@ -71,9 +72,8 @@ struct EditPlayerSheet: View {
                 }
             }
         }
-        // ⚠ Medium first, so the list stays in view above the sheet; large when the coach drags it up or the
-        // keyboard needs the room. Sized by the system to each screen (iPhone 17 Pro, the Duo's two screens).
-        .presentationDetents([.medium, .large])
+        // Give the form the full sheet before the keyboard opens at accessibility sizes.
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
     }
 
     /// "Speler wijzigen" over the fields, wrapping where it must, in ink on the page like the form.

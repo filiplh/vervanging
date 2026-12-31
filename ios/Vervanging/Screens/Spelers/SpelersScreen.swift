@@ -25,13 +25,14 @@ struct SpelersScreen: View {
     @State private var layout = WideLayout.Kind.phone
     /// The field that has the keyboard in the form beside the list (each sheet has its own).
     @FocusState private var editorFocus: PlayerField?
+    @State private var focusNewName = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title) private var jerseyWidth: CGFloat = 44
     @ScaledMetric(relativeTo: .body) private var minutesWidth: CGFloat = 76
 
     /// The column widths, shared by the header and the rows so the columns line up. They grow with the text.
     private var columns: PlayerColumns {
-        PlayerColumns(number: jerseyWidth, minutes: minutesWidth, removes: !layout.isWide)
+        PlayerColumns(number: jerseyWidth, minutes: minutesWidth, removes: !layout.isWide, stacked: typeSize >= .xxxLarge)
     }
 
     /// The content type for the name and number fields: an empty one, not nil (#145). With nil, iOS still guesses
@@ -100,8 +101,10 @@ struct SpelersScreen: View {
     /// The + : the add sheet on the phone; in the wide layout the add form beside the list, in place of the edit form.
     private func startAdding() {
         if layout.isWide {
+            // The edit field still owns focus until the add form has appeared.
+            editorFocus = nil
+            focusNewName = true
             model.cancelEditing()
-            editorFocus = .name
         } else {
             model.startAdding()
         }
@@ -118,7 +121,8 @@ struct SpelersScreen: View {
                     .safeAreaInset(edge: .bottom, spacing: 0) { if !layout.isWide { matchBar } }
                     .frame(width: layout.isWide ? proxy.size.width * 0.52 : nil)
                 if layout.isWide {
-                    PlayerEditorColumn(model: model, focus: $editorFocus, onRemove: { removing = $0 })
+                    PlayerEditorColumn(model: model, focus: $editorFocus, focusNewName: $focusNewName,
+                                       onRemove: { removing = $0 })
                 }
             }
         }
@@ -169,6 +173,10 @@ struct SpelersScreen: View {
                     .foregroundStyle(WisselColors.muted)
                     .accessibilityIdentifier("spelers.runningNote")
             }
+            // At the two largest sizes the summary alone would push Toevoegen under the Match bar.
+            if !layout.isWide && model.roster.players.isEmpty && typeSize >= .accessibility4 {
+                emptyAddButton.frame(maxWidth: .infinity)
+            }
             SeasonCard(players: model.roster.players.count, matches: model.season.matches) {
                 model.openSeason()
                 showsSeason = true
@@ -190,7 +198,7 @@ struct SpelersScreen: View {
                     .accessibilityHidden(true)
                 // At the accessibility sizes the sentence fills the page, so the button comes first and stays in view.
                 if typeSize.isAccessibilitySize {
-                    emptyAddButton
+                    if typeSize < .accessibility4 { emptyAddButton }
                     emptySentence
                 } else {
                     emptySentence
@@ -240,7 +248,7 @@ struct SpelersScreen: View {
 
     private var playersSection: some View {
         Section {
-            if !typeSize.isAccessibilitySize { PlayerColumnsHeader(columns: columns) }
+            if !columns.stacked { PlayerColumnsHeader(columns: columns) }
             ForEach(model.sortedPlayers) { player in
                 row(player)
             }

@@ -12,6 +12,7 @@ import VervangingCore
 struct PlayerEditorColumn: View {
     @Bindable var model: SpelersModel
     let focus: FocusState<PlayerField?>.Binding
+    @Binding var focusNewName: Bool
     /// Asks to remove the player being edited (the screen's own question).
     let onRemove: (Player) -> Void
 
@@ -61,6 +62,14 @@ struct PlayerEditorColumn: View {
             preview(name: model.addName, number: model.addNumber, line: Text("Nieuwe speler"))
             labelled("Voornaam", .name) {
                 PlayerNameField(name: $model.addName, identifier: "spelers.name")
+            }
+            .task {
+                // Both forms use the same focus values. Wait until the old field has left the hierarchy.
+                guard focusNewName else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                focusNewName = false
+                focus.wrappedValue = .name
             }
             labelled("Rugnummer", .number) {
                 PlayerNumberField(number: $model.addNumber, identifier: "spelers.number")
@@ -140,7 +149,11 @@ struct PlayerEditorColumn: View {
             JerseyMark(number: valid ? number : "–", size: jersey).foregroundStyle(WisselColors.signal)
             VStack(alignment: .leading, spacing: 4) {
                 Group {
-                    if name.isEmpty { Text("Voornaam") } else { Text(verbatim: name) }
+                    if name.isEmpty {
+                        Text("Voornaam").lineLimit(1).minimumScaleFactor(0.7)
+                    } else {
+                        Text(verbatim: name)
+                    }
                 }
                 .font(.title3.weight(.bold))
                 .fixedSize(horizontal: false, vertical: true)

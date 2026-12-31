@@ -832,6 +832,43 @@ final class SpelersUITests: XCTestCase {
     }
 
     @MainActor
+    func testAtTheLargestSizeToevoegenIsClearOfTheMatchBarOnLaunch() {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        launch()
+        let add = app.buttons["spelers.emptyAdd"]
+        expectShown(add)
+        add.waitUntilStill()
+        save("spelers-empty-ax5")
+        XCTAssertTrue(isReachable(add), placeDescription(add))
+    }
+
+    @MainActor
+    func testAtTheLargestSizeEditingKeepsSaveAndCancelAfterTyping() throws {
+        try plant(players: [(id: 1, name: "Lotte", number: "7")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        launch()
+        let edit = app.buttons["spelers.edit.7"]
+        reveal(edit)
+        tap(edit)
+        replace(field("spelers.sheet.name"), with: "Fien")
+        hideSheetKeyboard()
+        save("edit-after-klaar-ax5")
+        XCTAssertTrue(inView(cancelButton), "Annuleren is still available after Klaar")
+        tap(cancelButton)
+        expectRow("7", containing: "Lotte")
+
+        reveal(edit)
+        tap(edit)
+        replace(field("spelers.sheet.number"), with: "8")
+        expectShown(keyboard)
+        save("edit-number-ax5")
+        XCTAssertTrue(inView(saveButton), "Bewaren is available with the number pad open")
+        tap(saveButton)
+        expectRow("8", containing: "Lotte")
+        expectGone(row("7"))
+    }
+
+    @MainActor
     func testAtAccessibilityLTheEmptyStateAndTheAddSheetAreUsable() throws {
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         launch()

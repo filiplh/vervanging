@@ -1038,7 +1038,11 @@ final class WideLayoutUITests: XCTestCase {
 
         // Adding puts the keyboard up for the name, and the action steps aside; without it the action is back.
         let done = app.buttons["spelers.keyboardDone"]
-        if done.appears(timeout: 3) { tapWhereDrawn(done) }
+        XCTAssertTrue(waitUntil { self.hasFocus(add) }, "+ focuses the new player's name")
+        XCTAssertTrue(done.appearsAndStill(timeout: 5))
+        XCTAssertTrue(shortcut.waitUntilGone())
+        save("inner-spelers-\(name)-plus")
+        tapWhereDrawn(done)
         XCTAssertTrue(shortcut.appears(timeout: 5))
         shortcut.waitUntilStill()
         tapWhereDrawn(shortcut)
@@ -1049,6 +1053,24 @@ final class WideLayoutUITests: XCTestCase {
     /// In the scaled canvas XCUITest reads the app's controls as not hittable, so a tap goes to where one is drawn.
     @MainActor private func tapWhereDrawn(_ element: XCUIElement) {
         element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    /// The + must focus the add field in a normal window as well as in the debug canvas.
+    @MainActor
+    func testPlusFocusesTheNewNameAfterEditingBesideTheRoster() throws {
+        try plantRoster(4)
+        try launchOnWideSpelers()
+        openEditor("4")
+        app.buttons["spelers.add"].tap()
+        let field = app.textFields["spelers.name"]
+        XCTAssertTrue(field.appears(timeout: 5))
+        XCTAssertTrue(waitUntil { self.hasFocus(field) })
+        XCTAssertTrue(app.matchShortcut.waitUntilGone())
+        app.typeText("Roos")
+        XCTAssertEqual(field.value as? String, "Roos")
+        save("wide-spelers-plus")
+        app.buttons["spelers.keyboardDone"].tap()
+        app.expectMatchShortcut("Naar Match", enabled: false)
     }
 
     /// The form beside the list does what the sheets do, on a turned phone with the threshold lowered (a stand-in for

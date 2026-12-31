@@ -13,13 +13,15 @@ struct PlayerColumns {
     /// Whether the rows offer Verwijder beside Wijzig: on the phone layout. Beside the list of the wide layout the edit
     /// form has it (#304), which leaves the narrower rows room for the name.
     var removes = true
+    /// From XXXL the name gets the full width beside the jersey, with minutes and actions below.
+    var stacked = false
     /// The row buttons together, the width the header leaves empty above them.
     var actions: CGFloat { removes ? 2 * Self.button : Self.button }
 }
 
 /// The column labels over the players (#177, plan decision #49): Nr, Naam and Seizoen, the only new copy on this
 /// screen (decision #52). Muted labels on the page. Hidden from VoiceOver: each row's number, name and season time
-/// carry their own labels. At the accessibility sizes the rows stack and this header is left out.
+/// carry their own labels. When the rows stack this header is left out.
 struct PlayerColumnsHeader: View {
     let columns: PlayerColumns
 
@@ -53,17 +55,16 @@ struct PlayerRow: View {
     let onEdit: () -> Void
     let onRemove: () -> Void
 
-    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var barHeight: CGFloat = 4
 
     var body: some View {
-        if typeSize.isAccessibilitySize { stacked } else { inline }
+        if columns.stacked { stacked } else { inline }
     }
 
-    /// The usual sizes: one line of columns, the name wrapping to at most three lines when long (#60).
+    /// The usual sizes keep the columns, letting long names wrap as far as needed.
     private var inline: some View {
         HStack(spacing: PlayerColumns.spacing) {
-            numberAndName(nameLines: 3)
+            numberAndName
             VStack(alignment: .trailing, spacing: 4) {
                 total
                 bar.frame(width: columns.minutes)
@@ -73,11 +74,11 @@ struct PlayerRow: View {
         }
     }
 
-    /// The accessibility sizes: the number and the whole name on the first line, then the season total with its
+    /// From XXXL, the number and the whole name come first, then the season total with its
     /// label and bar, and the buttons, so a long name and the minutes stay readable (#177).
     private var stacked: some View {
         VStack(alignment: .leading, spacing: 6) {
-            numberAndName(nameLines: nil)
+            numberAndName
             HStack(spacing: PlayerColumns.spacing) {
                 VStack(alignment: .leading, spacing: 4) {
                     // One above the other where they do not fit side by side: the largest sizes in the narrower list of
@@ -102,13 +103,12 @@ struct PlayerRow: View {
             .accessibilityHidden(true)
     }
 
-    private func numberAndName(nameLines: Int?) -> some View {
+    private var numberAndName: some View {
         HStack(spacing: PlayerColumns.spacing) {
             JerseyMark(number: player.number, size: columns.number)
             Text(verbatim: player.name)
                 .font(WisselType.name())
-                .lineLimit(nameLines)
-                .fixedSize(horizontal: false, vertical: nameLines == nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .foregroundStyle(WisselColors.ink)
@@ -133,7 +133,7 @@ struct PlayerRow: View {
         let fraction = Self.barFraction(seconds, top: top)
         return Capsule()
             .fill(WisselColors.signalText)
-            .scaleEffect(x: fraction, y: 1, anchor: typeSize.isAccessibilitySize ? .leading : .trailing)
+            .scaleEffect(x: fraction, y: 1, anchor: columns.stacked ? .leading : .trailing)
             .frame(height: barHeight)
             .accessibilityHidden(true)
     }
@@ -150,7 +150,7 @@ struct PlayerRow: View {
     /// Lotte" and "Verwijder #4 Lotte", as the web app does since #205, so no two buttons share a name (#180).
     private var actions: some View {
         let label = "#\(player.number) \(player.name)"
-        return HStack(spacing: typeSize.isAccessibilitySize ? 8 : 0) {
+        return HStack(spacing: columns.stacked ? 8 : 0) {
             Button(action: onEdit) {
                 Label("Wijzig", systemImage: "pencil")
                     .labelStyle(.iconOnly)

@@ -1106,6 +1106,24 @@ final class LiveUITests: XCTestCase {
         }
     }
 
+    /// The accessibility label remains complete even when the row cuts the name. Check the rendered text too.
+    @MainActor
+    func testAtXXXLTheRosterShowsTheWholeLongName() throws {
+        try plantRoster(2, names: ["Mohammed-Abderrahman", "Gwendolyn Wouterssen"])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        app.launch()
+        app.waitUntilOnScreen()
+        for (number, name) in [("4", "Mohammed-Abderrahman"), ("7", "Gwendolyn Wouterssen")] {
+            let row = app.descendants(matching: .any)["spelers.player." + number]
+            reveal(row)
+            row.waitUntilStill()
+            let text = try readText(row)
+            save("roster-xxxl-" + number)
+            XCTAssertTrue(text.lowercased().filter(\.isLetter).contains(name.lowercased().filter(\.isLetter)),
+                          "Expected the full name \(name), read \(text)")
+        }
+    }
+
     /// VoiceOver labels for the drawn parts (#180, plan decision #49), in Dutch with today's terms: each "B" key and
     /// each LED-strip row of the plan on setup; on the live board the time board's sentence, the LED strip, the Eruit
     /// and Erin headings and each of their rows. After every action VoiceOver is asked to read the line under it (the

@@ -47,10 +47,14 @@ struct MatchShortcutBar: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Text(match.title)
-                    .wisselLabel(.headline)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                // At larger sizes give Blok N its own line without a leading separator.
+                ViewThatFits(in: .horizontal) {
+                    Text(match.title).fixedSize()
+                    Text(match.title.replacingOccurrences(of: " · ", with: "\n"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .wisselLabel(.headline)
+                .multilineTextAlignment(.center)
                 Image(systemName: "arrow.right")
                     .font(.headline)
                     .accessibilityHidden(true)

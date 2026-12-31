@@ -16,6 +16,7 @@ struct AddPlayerSheet: View {
     /// Set once the sheet has finished sliding in (``PresentationCompletion``).
     @State private var presented = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -46,6 +47,7 @@ struct AddPlayerSheet: View {
             // ⚠ "Spelers toevoegen" is new copy, to confirm with the owner (decision #52).
             .navigationTitle("Spelers toevoegen")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarVisibility(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Klaar") { dismiss() }
@@ -69,9 +71,8 @@ struct AddPlayerSheet: View {
                 }
             }
         }
-        // ⚠ As the edit sheet: medium first, so the list and the players just added stay in view above it; large when
-        // the coach drags it up or the keyboard needs the room. Sized by the system to each screen.
-        .presentationDetents([.medium, .large])
+        // As in the edit sheet, give the form the full sheet at accessibility sizes.
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         // The coach tapped + to add, so the name field is ready with the keyboard up. Asked once the sheet has
         // finished sliding in, as UIKit reports it: a focus given while it is still appearing brings the keyboard up
         // without the toolbar above it (no Klaar, no Toevoegen on the number pad; seen in the simulator). A fixed
