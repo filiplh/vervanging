@@ -3,7 +3,7 @@ import SwiftUI
 /// The sheet Wijzig opens over the Spelers list (#149): the player's Voornaam and Rugnummer, Bewaren and Annuleren.
 /// The list stays where it was behind it, so the coach can edit one player after another without scrolling back to
 /// the top. Saving uses the model's checks; a refused value shows its message here, and the sheet stays open.
-/// Swiping the sheet down is the same as Annuleren (the screen's binding cancels the edit). At the accessibility sizes
+/// Swiping the sheet down is the same as Annuleren (the screen's binding cancels the edit). From XL up
 /// the title stands over the fields instead of in the bar (#180). What is typed is kept in the model (#304), so it moves
 /// to the form beside the list when the window becomes the Duo's inner screen (``PlayerEditorColumn``).
 struct EditPlayerSheet: View {
@@ -11,6 +11,10 @@ struct EditPlayerSheet: View {
     @FocusState private var focus: PlayerField?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    // On the 17 Pro and Duo outer display, the title fits between Annuleren and Bewaren through Large.
+    // Starting at XL, give it the full width of the form (#180, #304).
+    private var titleAboveFields: Bool { typeSize >= .xLarge }
 
     var body: some View {
         NavigationStack {
@@ -22,7 +26,7 @@ struct EditPlayerSheet: View {
                     PlayerNumberField(number: $model.editNumber, identifier: "spelers.sheet.number")
                         .focused($focus, equals: .number)
                 } header: {
-                    if typeSize.isAccessibilitySize { heading }
+                    if titleAboveFields { heading }
                 } footer: {
                     if !model.editMessage.isEmpty {
                         // Ink on the page with a warning symbol, as in the add sheet (#177).
@@ -42,11 +46,8 @@ struct EditPlayerSheet: View {
             .navigationTitle("Speler wijzigen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // At the accessibility sizes the bar has no room for the title between Annuleren and Bewaren: it was cut
-                // to "Speler w…" on the iPhone 17 Pro and "Speler…" on the Duo's outer screen at Accessibility L (#180).
-                // There the bar shows no title and the form starts with it as a heading (`heading`), which VoiceOver
-                // reads as the sheet's header. ⚠ Moving the title over the fields is the agent's choice.
-                if typeSize.isAccessibilitySize {
+                // Hide the inline copy when the form supplies the heading.
+                if titleAboveFields {
                     ToolbarItem(placement: .principal) {
                         Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
                     }
@@ -75,8 +76,7 @@ struct EditPlayerSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    /// "Speler wijzigen" over the fields, at the accessibility sizes only: whole, wrapping where it must, in ink on the
-    /// page like the form.
+    /// "Speler wijzigen" over the fields, wrapping where it must, in ink on the page like the form.
     private var heading: some View {
         Text("Speler wijzigen")
             .font(.title3.weight(.semibold))

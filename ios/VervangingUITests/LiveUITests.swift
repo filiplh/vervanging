@@ -1090,6 +1090,22 @@ final class LiveUITests: XCTestCase {
 
     // MARK: - The accessibility pass (#180)
 
+    @MainActor
+    func testTheEditSheetShowsItsWholeTitleFromLargeThroughXXXL() throws {
+        try plantRoster(1)
+        for size in ["L", "XL", "XXL", "XXXL"] {
+            app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size]
+            app.launch()
+            app.waitUntilOnScreen()
+            tapReveal(app.buttons["spelers.edit.4"])
+            try assertWholeTitle("Speler wijzigen", bar: sheetBar(holding: "spelers.sheet.save"),
+                                 heading: app.staticTexts["spelers.sheet.title"], expectHeading: size != "L",
+                                 "the edit sheet at \(size)")
+            save("spelers-edit-\(size)")
+            app.terminate()
+        }
+    }
+
     /// VoiceOver labels for the drawn parts (#180, plan decision #49), in Dutch with today's terms: each "B" key and
     /// each LED-strip row of the plan on setup; on the live board the time board's sentence, the LED strip, the Eruit
     /// and Erin headings and each of their rows. After every action VoiceOver is asked to read the line under it (the
@@ -1306,8 +1322,9 @@ final class LiveUITests: XCTestCase {
         tapReveal(app.buttons["spelers.edit.50"])
         let saveEdit = app.buttons["spelers.sheet.save"]
         XCTAssertTrue(saveEdit.appears(timeout: 5), "the edit sheet opens")
+        let category = size == "default" ? UIApplication.shared.preferredContentSizeCategory : UIContentSizeCategory(rawValue: size)
         try assertWholeTitle("Speler wijzigen", bar: sheetBar(holding: "spelers.sheet.save"),
-                             heading: app.staticTexts["spelers.sheet.title"], expectHeading: accessible,
+                             heading: app.staticTexts["spelers.sheet.title"], expectHeading: category >= .extraLarge,
                              "the edit sheet")
         replaceText(app.textFields["spelers.sheet.name"], with: "Kaat")
         save("\(pass)-3-spelers-edit")
@@ -1559,7 +1576,7 @@ final class LiveUITests: XCTestCase {
     }
 
     /// The sheet's title is shown whole, as read from the screen (Vision's text recognition; the accessibility label is
-    /// always whole): in the bar, or, where `expectHeading` (the accessibility sizes of the edit sheet, #180), in the
+    /// always whole): in the bar, or, where `expectHeading` (the edit sheet from XL up, #180 and #304), in the
     /// heading over the fields, with no cut text left in the bar. Fails on "Speler w…" and "Speler…", the cuts of the
     /// edit sheet's title in the bar at Accessibility L.
     @MainActor private func assertWholeTitle(_ title: String, bar: XCUIElement, heading: XCUIElement? = nil,
