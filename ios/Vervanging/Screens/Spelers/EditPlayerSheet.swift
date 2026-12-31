@@ -18,52 +18,25 @@ struct EditPlayerSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    PlayerNameField(name: $model.editName, identifier: "spelers.sheet.name")
-                        .focused($focus, equals: .name)
-                        .onSubmit { focus = .number }
-                    PlayerNumberField(number: $model.editNumber, identifier: "spelers.sheet.number")
-                        .focused($focus, equals: .number)
-                } header: {
-                    if titleAboveFields { heading }
-                } footer: {
-                    if !model.editMessage.isEmpty {
-                        // Ink on the page with a warning symbol, as in the add sheet (#177).
-                        WarningText(text: model.editMessage, identifier: "spelers.sheet.message")
-                    }
-                }
-                .listRowBackground(WisselColors.page)
-                .foregroundStyle(WisselColors.ink)
+            VStack(spacing: 0) {
+                if pinnedActions { actionBar }
+                form
             }
-            // The page of the Wisselbord look behind the form, so its text is on a fill `WisselColors.textPairs`
-            // allows (#177). The fields and the copy stay as they were.
-            .scrollContentBackground(.hidden)
             .background(WisselColors.page)
-            // As on the list (#145): dragging the form down hides the keyboard, and so does Klaar above it.
-            .scrollDismissesKeyboard(.interactively)
             // ⚠ "Speler wijzigen" is new copy, to confirm with the owner.
             .navigationTitle("Speler wijzigen")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarVisibility(.visible, for: .navigationBar)
+            .toolbarVisibility(pinnedActions ? .hidden : .visible, for: .navigationBar)
             .toolbar {
                 // Hide the inline copy when the form supplies the heading.
-                if titleAboveFields {
+                if titleAboveFields && !pinnedActions {
                     ToolbarItem(placement: .principal) {
                         Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
                     }
                 }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Annuleren") {
-                        model.cancelEditing()
-                        dismiss()
-                    }
-                    .accessibilityIdentifier("spelers.sheet.cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Bewaren", action: save)
-                        .buttonStyle(.glassProminent)
-                        .accessibilityIdentifier("spelers.sheet.save")
+                if !pinnedActions {
+                    ToolbarItem(placement: .cancellationAction) { cancelButton }
+                    ToolbarItem(placement: .confirmationAction) { saveButton }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -74,6 +47,69 @@ struct EditPlayerSheet: View {
         }
         // Give the form the full sheet before the keyboard opens at accessibility sizes.
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+    }
+
+    // On the Duo outer screen the system can scroll the navigation bar off the sheet when Rugnummer
+    // gets the keyboard (#304). Keep one pair of actions outside the scrolling content at these sizes.
+    private var pinnedActions: Bool { typeSize >= .accessibility3 }
+
+    private var actionBar: some View {
+        HStack {
+            cancelButton.buttonStyle(.glass)
+            Spacer(minLength: 8)
+            saveButton
+        }
+        .controlSize(.large)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("spelers.sheet.actions")
+    }
+
+    private var cancelButton: some View {
+        Button("Annuleren") {
+            model.cancelEditing()
+            dismiss()
+        }
+        .accessibilityShowsLargeContentViewer()
+        .accessibilityIdentifier("spelers.sheet.cancel")
+    }
+
+    private var saveButton: some View {
+        Button("Bewaren", action: save)
+            .buttonStyle(.glassProminent)
+            .accessibilityShowsLargeContentViewer()
+            .accessibilityIdentifier("spelers.sheet.save")
+    }
+
+    private var form: some View {
+        Form {
+            Section {
+                PlayerNameField(name: $model.editName, identifier: "spelers.sheet.name")
+                    .focused($focus, equals: .name)
+                    .onSubmit { focus = .number }
+                PlayerNumberField(number: $model.editNumber, identifier: "spelers.sheet.number")
+                    .focused($focus, equals: .number)
+            } header: {
+                // On the shortest sheet the large heading can push the number under the keyboard.
+                // Give that space to the fields while typing and restore the heading on dismissal.
+                if titleAboveFields && (!pinnedActions || focus == nil) { heading }
+            } footer: {
+                if !model.editMessage.isEmpty {
+                    // Ink on the page with a warning symbol, as in the add sheet (#177).
+                    WarningText(text: model.editMessage, identifier: "spelers.sheet.message")
+                }
+            }
+            .listRowBackground(WisselColors.page)
+            .foregroundStyle(WisselColors.ink)
+        }
+        // The page of the Wisselbord look behind the form, so its text is on a fill `WisselColors.textPairs`
+        // allows (#177). The fields and the copy stay as they were.
+        .scrollContentBackground(.hidden)
+        .background(WisselColors.page)
+        // As on the list (#145): dragging the form down hides the keyboard, and so does Klaar above it.
+        .scrollDismissesKeyboard(.interactively)
     }
 
     /// "Speler wijzigen" over the fields, wrapping where it must, in ink on the page like the form.
@@ -89,6 +125,10 @@ struct EditPlayerSheet: View {
     }
 
     private func save() {
-        if model.saveTyped() { dismiss() }
+        if model.saveTyped() {
+            dismiss()
+        } else if pinnedActions {
+            focus = nil
+        }
     }
 }

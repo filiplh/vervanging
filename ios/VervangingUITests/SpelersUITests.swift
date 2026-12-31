@@ -843,6 +843,108 @@ final class SpelersUITests: XCTestCase {
     }
 
     @MainActor
+    func testAtAX5EditingTheNumberFirstKeepsBothActions() throws {
+        try editNumberFirst(size: "AccessibilityXXXL", drag: false)
+    }
+
+    @MainActor
+    func testAtAX4DraggingTheEditFormKeepsBothActions() throws {
+        try editNumberFirst(size: "AccessibilityXXL", drag: true)
+    }
+
+    /// The order matters on the short outer display. Open Rugnummer on a fresh sheet, before touching Voornaam.
+    @MainActor private func editNumberFirst(size: String, drag: Bool) throws {
+        try plant(players: [(id: 1, name: "Lotte", number: "7")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size]
+        launch()
+        let edit = app.buttons["spelers.edit.7"]
+        reveal(edit)
+        tap(edit)
+        let number = field("spelers.sheet.number")
+        replace(number, with: "8")
+        let done = app.buttons["spelers.sheet.keyboardDone"]
+        XCTAssertTrue(done.appearsAndStill(timeout: 5))
+        number.waitUntilStill()
+        save("number-first-\(size)")
+        checkNumberAboveKeyboard(number)
+        if drag {
+            // Drag up inside the form, between the header and the keyboard, without touching either.
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let from = origin.withOffset(CGVector(dx: number.frame.midX, dy: done.frame.minY - 30))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -140)))
+            XCTAssertTrue(done.isHittable)
+            save("number-dragged-\(size)")
+        }
+        for button in [cancelButton, saveButton] {
+            XCTAssertTrue(inView(button), "both actions with the number pad")
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.minY, app.frame.minY)
+            XCTAssertLessThanOrEqual(button.frame.maxY, done.frame.minY)
+        }
+        hideSheetKeyboard()
+        save("number-dismissed-\(size)")
+        XCTAssertTrue(inView(cancelButton) && inView(saveButton), "both actions after Klaar")
+        tap(saveButton)
+        expectRow("8", containing: "Lotte")
+        expectGone(row("7"))
+    }
+
+    @MainActor private func checkNumberAboveKeyboard(_ number: XCUIElement) {
+        XCTAssertTrue(keyboard.appearsAndStill(timeout: 5))
+        number.waitUntilStill()
+        XCTAssertGreaterThanOrEqual(number.frame.minY, saveButton.frame.maxY)
+        XCTAssertLessThanOrEqual(number.frame.maxY, keyboard.frame.minY, "the typed number clears the number pad")
+    }
+
+    @MainActor
+    func testAtAX3ARefusedEditKeepsBothFieldsAndCancel() throws {
+        try plant(players: [(id: 1, name: "Lotte", number: "7"), (id: 2, name: "Fien", number: "12")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        launch()
+        let edit = app.buttons["spelers.edit.12"]
+        reveal(edit)
+        tap(edit)
+        let name = field("spelers.sheet.name"), number = field("spelers.sheet.number")
+        replace(name, with: "Mila")
+        hideSheetKeyboard()
+        replace(number, with: "7")
+        checkNumberAboveKeyboard(number)
+        tap(saveButton)
+        expectMessage("Rugnummer 7 is al van Lotte.", in: "spelers.sheet.message")
+        expectGone(keyboard)
+        let message = app.staticTexts["spelers.sheet.message"]
+        message.waitUntilStill()
+        save("edit-refusal-ax3")
+        XCTAssertTrue(app.frame.contains(message.frame), "the refusal is readable without a drag")
+        expectValue(name, "Mila")
+        expectValue(number, "7")
+        expectShown(app.staticTexts["spelers.sheet.title"])
+        tap(cancelButton)
+        expectRow("12", containing: "Fien")
+    }
+
+    @MainActor
+    func testAtAX5TheAddSheetShowsARefusalAboveTheKeyboard() throws {
+        try plant(players: [(id: 1, name: "Lotte", number: "7")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        launch()
+        tap(app.buttons["spelers.add"])
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) })
+        app.typeText("Fien\n")
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.number")) })
+        app.typeText("7")
+        tap(app.buttons["spelers.keyboardSubmit"])
+        expectMessage("Rugnummer 7 is al van Lotte.")
+        let message = app.staticTexts["spelers.message"]
+        expectGone(keyboard, "a refusal makes room for the message")
+        message.waitUntilStill()
+        save("add-refusal-ax5")
+        XCTAssertTrue(app.frame.contains(message.frame), "the refusal is readable without a drag")
+        expectValue(field("spelers.name"), "Fien")
+        expectValue(field("spelers.number"), "7")
+    }
+
+    @MainActor
     func testAtTheLargestSizeEditingKeepsSaveAndCancelAfterTyping() throws {
         try plant(players: [(id: 1, name: "Lotte", number: "7")])
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
@@ -862,6 +964,7 @@ final class SpelersUITests: XCTestCase {
         replace(field("spelers.sheet.number"), with: "8")
         expectShown(keyboard)
         save("edit-number-ax5")
+        checkNumberAboveKeyboard(field("spelers.sheet.number"))
         XCTAssertTrue(inView(saveButton), "Bewaren is available with the number pad open")
         tap(saveButton)
         expectRow("8", containing: "Lotte")
@@ -1134,10 +1237,10 @@ final class SpelersUITests: XCTestCase {
     /// keyboard toolbar carries a button with the same label (#145).
     @MainActor private var submitButton: XCUIElement { app.buttons["spelers.submit"] }
 
-    /// The edit sheet (#149): its navigation bar, found by its Bewaren button. At the accessibility sizes the title stands
-    /// over the fields instead of in the bar (#180), so the bar is not looked up by its title.
+    /// The edit actions live in the navigation bar, or in a fixed row at the largest sizes.
     @MainActor private var sheet: XCUIElement {
-        app.navigationBars.containing(.button, identifier: "spelers.sheet.save").firstMatch
+        let pinned = app.descendants(matching: .any)["spelers.sheet.actions"]
+        return pinned.exists ? pinned : app.navigationBars.containing(.button, identifier: "spelers.sheet.save").firstMatch
     }
     @MainActor private var saveButton: XCUIElement { app.buttons["spelers.sheet.save"] }
     @MainActor private var cancelButton: XCUIElement { app.buttons["spelers.sheet.cancel"] }

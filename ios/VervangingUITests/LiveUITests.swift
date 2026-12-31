@@ -1588,9 +1588,11 @@ final class LiveUITests: XCTestCase {
         }
     }
 
-    /// The navigation bar of the open sheet: the one that holds this button.
+    /// At AX3 and up the edit sheet pins its actions above the form.
     @MainActor private func sheetBar(holding id: String) -> XCUIElement {
-        app.navigationBars.containing(.button, identifier: id).firstMatch
+        let pinned = app.descendants(matching: .any)["spelers.sheet.actions"]
+        if id == "spelers.sheet.save", pinned.exists { return pinned }
+        return app.navigationBars.containing(.button, identifier: id).firstMatch
     }
 
     /// The sheet's title is shown whole, as read from the screen (Vision's text recognition; the accessibility label is
