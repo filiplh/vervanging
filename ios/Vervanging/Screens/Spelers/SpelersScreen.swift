@@ -3,7 +3,7 @@ import VervangingCore
 
 /// The Spelers screen: add, edit and remove players (first name and jersey number, up to 15; plan decision #14), and
 /// the way to Match (#304, the owner's approved proposal). At the top the season summary (``SeasonCard``), then the
-/// players by number, each on a numbered jersey with the season total under the name (decision #26), and pinned to the
+/// players by number, each with a numbered jersey, the name and the season total (decision #26), and pinned to the
 /// bottom the one action that leads to setup, the running match or the result (``MatchShortcutBar``).
 ///
 /// On a phone and the Duo's outer screen adding and editing happen in sheets over the list: the toolbar + opens the add

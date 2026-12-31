@@ -323,8 +323,8 @@ final class SpelersUITests: XCTestCase {
         expectShown(row("11"))
         // The list loads rows as they come into view, so the last one only exists after scrolling.
         let list = app.collectionViews.firstMatch
-        for _ in 0..<8 where !inView(app.buttons["spelers.edit.25"]) { list.swipeUp() }
-        XCTAssertTrue(inView(app.buttons["spelers.edit.25"]), "scrolled down to the last row")
+        for _ in 0..<8 where !isReachable(app.buttons["spelers.edit.25"]) { list.swipeUp() }
+        XCTAssertTrue(isReachable(app.buttons["spelers.edit.25"]), "scrolled down to the last row")
         XCTAssertFalse(inView(app.buttons["spelers.edit.11"]), "the top of the list is scrolled away")
         // Let the scroll settle: the row's place no longer changes between two reads.
         var settled = CGFloat.nan
@@ -756,8 +756,8 @@ final class SpelersUITests: XCTestCase {
         try plant(players: (1...14).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
         launch()
         let list = app.collectionViews.firstMatch
-        for _ in 0..<8 where !inView(app.buttons["spelers.edit.24"]) { list.swipeUp() }
-        XCTAssertTrue(inView(app.buttons["spelers.edit.24"]), "scrolled down to the last row")
+        for _ in 0..<8 where !isReachable(app.buttons["spelers.edit.24"]) { list.swipeUp() }
+        XCTAssertTrue(isReachable(app.buttons["spelers.edit.24"]), "scrolled down to the last row")
         var settled = CGFloat.nan
         _ = waitUntil {
             let now = self.row("24").frame.minY

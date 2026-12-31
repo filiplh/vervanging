@@ -1006,6 +1006,7 @@ final class WideLayoutUITests: XCTestCase {
         let canvas = app.windows["debug.canvas.root"]
         XCTAssertTrue(canvas.appears(timeout: 10), "the canvas opens")
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        if spec == Self.uprightCanvas { try skipWhereTheScreenCutsTheUprightCanvas() }
         canvas.waitUntilStill()
         let edit = app.buttons["spelers.edit.4"], preview = app.descendants(matching: .any)["spelers.preview"]
         let add = app.textFields["spelers.name"], shortcut = app.matchShortcut
@@ -1141,11 +1142,16 @@ final class WideLayoutUITests: XCTestCase {
         try turnToLandscape()
         XCTAssertTrue(editor.appears(timeout: 5), "the form stands beside the list")
         XCTAssertTrue(sheetDone.waitUntilGone(), "without the sheet")
+        // The sheet's own fields are in the tree until it has slid away.
+        XCTAssertTrue(waitUntil { self.app.textFields.matching(identifier: "spelers.name").count == 1 }, "one form")
         XCTAssertEqual(name.value as? String, "Fleur", "with the name typed in the sheet")
         save("fold-spelers-add-wide")
-        type("16", in: number)
+        tapInEditor(number)
+        XCTAssertTrue(waitUntil { self.hasFocus(number) })
+        app.typeText("16")
         turnUpright()
         XCTAssertTrue(sheetDone.appearsAndStill(timeout: 5), "back in the sheet")
+        XCTAssertTrue(editor.waitUntilGone(), "and only there")
         XCTAssertEqual(name.value as? String, "Fleur")
         XCTAssertEqual(number.value as? String, "16")
         save("fold-spelers-add-phone")
@@ -1168,11 +1174,13 @@ final class WideLayoutUITests: XCTestCase {
         type("Lotje", in: editName)
         try turnToLandscape()
         XCTAssertTrue(editor.appears(timeout: 5))
+        XCTAssertTrue(waitUntil { self.app.textFields.matching(identifier: "spelers.sheet.name").count == 1 }, "one form")
         XCTAssertTrue(waitUntil { (editName.value as? String) == "Lotje" }, "the changed name stands in the form")
         XCTAssertEqual(spelersRow("4").label, "#4 Lotte", "not saved yet")
         save("fold-spelers-edit-wide")
         turnUpright()
         XCTAssertTrue(app.buttons["spelers.sheet.save"].appearsAndStill(timeout: 5), "back in the sheet")
+        XCTAssertTrue(editor.waitUntilGone(), "and only there")
         XCTAssertEqual(editName.value as? String, "Lotje")
         app.buttons["spelers.sheet.save"].tap()
         XCTAssertTrue(spelersRow("4").waitUntil(NSPredicate(format: "label == %@", "#4 Lotje")), "saved")
@@ -1197,9 +1205,8 @@ final class WideLayoutUITests: XCTestCase {
 
         turnUpright()
         XCTAssertTrue(waitUntil { !self.app.scrollViews["spelers.editor"].exists }, "the phone layout")
-        XCTAssertFalse(app.buttons["spelers.season"].exists && app.buttons["spelers.season"].isHittable
-                       && !last.exists, "the list did not jump back to the top")
-        XCTAssertTrue(last.exists, "the last player is still there")
+        // The list makes a row only near the screen: from the top, the last of twelve does not exist.
+        XCTAssertTrue(last.exists, "the list did not jump back to the top")
     }
 
     @MainActor private func lowerTheThresholds() {
