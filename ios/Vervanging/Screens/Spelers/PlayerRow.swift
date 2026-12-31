@@ -60,10 +60,10 @@ struct PlayerRow: View {
         if typeSize.isAccessibilitySize { stacked } else { inline }
     }
 
-    /// The usual sizes: one line of columns, the name wrapping to two lines when long (#60).
+    /// The usual sizes: one line of columns, the name wrapping to at most three lines when long (#60).
     private var inline: some View {
         HStack(spacing: PlayerColumns.spacing) {
-            numberAndName(nameLines: 2)
+            numberAndName(nameLines: 3)
             VStack(alignment: .trailing, spacing: 4) {
                 total
                 bar.frame(width: columns.minutes)
@@ -80,12 +80,11 @@ struct PlayerRow: View {
             numberAndName(nameLines: nil)
             HStack(spacing: PlayerColumns.spacing) {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("Seizoen")
-                            .wisselLabel(.caption)
-                            .foregroundStyle(WisselColors.muted)
-                            .accessibilityHidden(true)
-                        total
+                    // One above the other where they do not fit side by side: the largest sizes in the narrower list of
+                    // the wide layout.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) { totalLabel; total.fixedSize() }
+                        VStack(alignment: .leading, spacing: 0) { totalLabel; total.minimumScaleFactor(0.6) }
                     }
                     bar.frame(width: columns.minutes)
                 }
@@ -93,6 +92,14 @@ struct PlayerRow: View {
                 actions
             }
         }
+    }
+
+    private var totalLabel: some View {
+        Text("Seizoen")
+            .wisselLabel(.caption)
+            .lineLimit(1)
+            .foregroundStyle(WisselColors.muted)
+            .accessibilityHidden(true)
     }
 
     private func numberAndName(nameLines: Int?) -> some View {
@@ -143,11 +150,11 @@ struct PlayerRow: View {
     /// Lotte" and "Verwijder #4 Lotte", as the web app does since #205, so no two buttons share a name (#180).
     private var actions: some View {
         let label = "#\(player.number) \(player.name)"
-        return HStack(spacing: 0) {
+        return HStack(spacing: typeSize.isAccessibilitySize ? 8 : 0) {
             Button(action: onEdit) {
                 Label("Wijzig", systemImage: "pencil")
                     .labelStyle(.iconOnly)
-                    .frame(width: PlayerColumns.button, height: PlayerColumns.button)
+                    .frame(minWidth: PlayerColumns.button, minHeight: PlayerColumns.button)
                     .contentShape(.rect)
             }
             .accessibilityLabel(Text("Wijzig \(label)"))
@@ -156,7 +163,7 @@ struct PlayerRow: View {
                 Button(action: onRemove) {
                     Label("Verwijder", systemImage: "trash")
                         .labelStyle(.iconOnly)
-                        .frame(width: PlayerColumns.button, height: PlayerColumns.button)
+                        .frame(minWidth: PlayerColumns.button, minHeight: PlayerColumns.button)
                         .contentShape(.rect)
                 }
                 .accessibilityLabel(Text("Verwijder \(label)"))

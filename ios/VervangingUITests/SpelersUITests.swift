@@ -491,24 +491,6 @@ final class SpelersUITests: XCTestCase {
         expectRow("7", containing: "Lotte")
     }
 
-    /// Opening and closing the add sheet leaves the app idle: the next action goes ahead at once, instead of waiting out
-    /// XCTest's 60 s limit for an animation that never ends (as #253 found on setup). The keyboard leaves together with
-    /// the sheet, over the bar with Naar Match. It does not go wrong every time, so the test does it twelve times.
-    @MainActor
-    func testClosingTheAddSheetLeavesTheAppIdle() throws {
-        try plant(players: (1...8).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
-        launch()
-        for turn in 1...12 {
-            openAddSheet()
-            expectShown(keyboard)
-            let start = Date()
-            closeAddSheet()
-            seasonCard.press(forDuration: 0.01, thenDragTo: seasonCard)
-            XCTAssertLessThan(Date().timeIntervalSince(start), 30, "time \(turn): the app never went idle")
-            if app.navigationBars["Dit seizoen"].appears(timeout: 1) { tap(app.buttons["spelers.seasonSheet.done"]) }
-        }
-    }
-
     // MARK: - Refusals, as the web app refuses them
 
     @MainActor

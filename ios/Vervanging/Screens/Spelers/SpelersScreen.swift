@@ -53,7 +53,10 @@ struct SpelersScreen: View {
     var body: some View {
         columnsView
             .measuresWideLayout($layout)
-            .onChange(of: layout.isWide) { _, isWide in model.layoutChanged(isWide: isWide) }
+            .onChange(of: layout.isWide) { _, isWide in
+                editorFocus = nil
+                model.layoutChanged(isWide: isWide)
+            }
             // A match can end, or the history be cleared, while this tab is not shown: read the totals again each time.
             .onAppear { model.reloadHistory() }
             .navigationTitle("Spelers")

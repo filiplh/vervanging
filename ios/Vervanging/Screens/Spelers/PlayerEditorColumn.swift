@@ -15,6 +15,7 @@ struct PlayerEditorColumn: View {
     /// Asks to remove the player being edited (the screen's own question).
     let onRemove: (Player) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title) private var jersey: CGFloat = 66
 
     var body: some View {
@@ -27,6 +28,8 @@ struct PlayerEditorColumn: View {
             .padding(.vertical, 12)
         }
         .accessibilityIdentifier("spelers.editor")
+        // As the list beside it: what scrolls under the bar with Naar Match does not show through its glass.
+        .scrollEdgeEffectStyle(.hard, for: .bottom)
         .scrollDismissesKeyboard(.interactively)
         .background(WisselColors.page)
         .overlay(alignment: .leading) {
@@ -130,7 +133,10 @@ struct PlayerEditorColumn: View {
         let number = number.trimmingCharacters(in: .whitespacesAndNewlines)
         let valid = RosterStore.isJerseyNumber(number)
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return HStack(spacing: 16) {
+        // At the accessibility sizes the name goes under the jersey, so it keeps the width of the board.
+        let stack = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 16))
+        return stack {
             JerseyMark(number: valid ? number : "–", size: jersey).foregroundStyle(WisselColors.signal)
             VStack(alignment: .leading, spacing: 4) {
                 Group {

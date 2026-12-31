@@ -59,13 +59,17 @@ struct SeasonCard: View {
             }
             .font(.subheadline.weight(.semibold))
         }
+        // Whole at every text size; beside it "Nog geen matchen" wraps where the card is narrow.
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func season(_ alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 2) {
-            Text(verbatim: SpelersModel.matchesText(matches)).font(.body.weight(.semibold))
-            Text("Dit seizoen").font(.footnote)
+            // "Nog geen matchen" may take two lines; a count stays on one, a little smaller where the card is narrow.
+            Text(verbatim: SpelersModel.matchesText(matches)).font(.body.weight(.semibold)).lineLimit(matches == 0 ? 2 : 1)
+            Text("Dit seizoen").font(.footnote).lineLimit(1)
         }
+        .minimumScaleFactor(0.6)
         .multilineTextAlignment(alignment == .leading ? .leading : .trailing)
     }
 
@@ -96,6 +100,7 @@ struct SeasonSheet: View {
                     Button("Wis geschiedenis", systemImage: "trash", role: .destructive) { clearing = true }
                         .foregroundStyle(model.season.matches == 0 ? WisselColors.muted : WisselColors.ink)
                         .disabled(model.season.matches == 0)
+                        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                         .accessibilityIdentifier("spelers.clearHistory")
                 } footer: {
                     if !model.historyMessage.isEmpty {
