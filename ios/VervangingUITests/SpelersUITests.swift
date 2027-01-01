@@ -705,6 +705,50 @@ final class SpelersUITests: XCTestCase {
     // MARK: - A failed save (review of #117)
 
     @MainActor
+    func testAtAX2TheAddSheetUncoversAFailedSaveUntilStorageRecovers() throws {
+        let blocked = storageDir.appendingPathComponent("geen-map")
+        try Data("geen map".utf8).write(to: blocked)
+        app.launchEnvironment["VERVANGING_STORAGE_DIR"] = blocked.path
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        launch()
+        openAddSheet()
+        replace(field("spelers.name"), with: "Lotte")
+        replace(field("spelers.number"), with: "7")
+        tap(app.buttons["spelers.keyboardSubmit"])
+
+        // The player was accepted in memory. The warning is the only sign the write failed.
+        let warning = "Opslaan lukte niet: de telefoon weigert opslag."
+        let message = app.staticTexts["spelers.message"]
+        expectMessage(warning)
+        message.waitUntilStill()
+        save("add-save-failed-ax2")
+        expectGone(keyboard, "the failed save must be readable above the keyboard and its toolbar")
+        XCTAssertTrue(app.frame.contains(message.frame))
+        expectValue(field("spelers.name"), "Voornaam")
+        closeAddSheet()
+        expectRow("7", containing: "Lotte")
+        expectMessage(warning)
+
+        openAddSheet()
+        expectMessage(warning)
+        message.waitUntilStill()
+        save("add-save-reopened-ax2")
+        expectGone(keyboard, "reopening the sheet must leave the storage warning visible")
+        XCTAssertTrue(app.frame.contains(message.frame))
+        try FileManager.default.removeItem(at: blocked)
+        replace(field("spelers.name"), with: "Fien")
+        replace(field("spelers.number"), with: "12")
+        tap(app.buttons["spelers.keyboardSubmit"])
+        expectGone(message)
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) })
+        expectShown(keyboard, "quick entry resumes after a successful write")
+        save("add-save-recovered-ax2")
+        closeAddSheet()
+        expectRow("12", containing: "Fien")
+        expectGone(message)
+    }
+
+    @MainActor
     func testFailedSaveShowsTheStorageMessage() throws {
         // The storage folder's path is a regular file, so the folder cannot be made and every write fails.
         let blocked = storageDir.appendingPathComponent("geen-map")

@@ -79,12 +79,18 @@ struct AddPlayerSheet: View {
         // delay was the first try; the review of #248 asked for the presentation's own end instead.
         .background(PresentationCompletion { presented = true })
         .onChange(of: presented) { _, done in
-            if done && focus == nil && !model.isFull { focus = .name }
+            if done && focus == nil && canFocusNextName { focus = .name }
         }
     }
 
     /// The refusal, or else the failed save, for the line under the form.
     private var footerMessage: String { model.message.isEmpty ? model.saveFailure : model.message }
+
+    // An accepted entry can still fail to save. Leave either warning clear of the keyboard,
+    // including when the coach reopens the sheet before a successful write.
+    private var canFocusNextName: Bool {
+        !model.isFull && (footerMessage.isEmpty || !typeSize.isAccessibilitySize)
+    }
 
     @ViewBuilder
     private var fields: some View {
@@ -106,12 +112,11 @@ struct AddPlayerSheet: View {
     }
 
     private func submit() {
-        if model.submitTyped() {
-            // Quick entry: the next player's name. On a full roster the fields are gone and the focus with them.
-            focus = model.isFull ? nil : .name
-        } else if typeSize.isAccessibilitySize {
-            // Even the keyboard toolbar can cover the end of a long warning. Keep the draft in the sheet.
+        let accepted = model.submitTyped()
+        if !canFocusNextName {
             focus = nil
+        } else if accepted {
+            focus = .name
         }
     }
 }
