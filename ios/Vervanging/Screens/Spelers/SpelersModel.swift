@@ -2,8 +2,9 @@ import Foundation
 import Observation
 import VervangingCore
 
-/// The Spelers screen's state: the roster, the player being edited in the sheet (#149) with its own message, the
-/// add sheet's refusal (#241) and the last failed save, plus the season
+/// The Spelers screen's state: the roster, the player being edited (#149) with its own message, the add form's refusal
+/// (#241), what is typed in either form (#304: it outlives the form, so a fold that moves the form from a sheet to the
+/// column beside the list keeps it) and the last failed save, plus the season
 /// totals from the team history (decision #26) and "Wis geschiedenis" (decision #10, #104). Every change is written to
 /// the store at once (plan decision #38). The totals are the engine's `seasonSummary`; the screen only formats them.
 ///
@@ -17,8 +18,18 @@ final class SpelersModel {
     static let maxNumber = 2
 
     private(set) var roster: Roster
-    /// The player open in the edit sheet (#149); nil while the sheet is closed. The add sheet never edits.
+    /// The player open in the edit form (#149); nil while nobody is edited. The add form never edits.
     private(set) var editingId: Int?
+    /// What is typed in the edit form (#304), set from the player when it opens. Left as it is when the form closes, so
+    /// a sheet on its way out does not change under the coach's eyes.
+    var editName = ""
+    var editNumber = ""
+    /// Whether the add sheet is open (#241). Only the phone layout has that sheet; the wide layout shows the add form
+    /// beside the list for as long as nobody is edited (#304).
+    private(set) var adding = false
+    /// What is typed in the add form (#304).
+    var addName = ""
+    var addNumber = ""
     /// The add sheet's line (#241): why an entry was refused. It belongs to the sheet: the screen clears it when the
     /// sheet opens and closes.
     var message = ""
@@ -80,7 +91,22 @@ final class SpelersModel {
         }
     }
 
-    /// The line above the roster that says what the totals behind each name are (`seasonNote` in setup.js).
+    /// The number of saved matches as the season summary says it (#304): "Nog geen matchen", "1 match", "6 matchen".
+    static func matchesText(_ matches: Int) -> String {
+        switch matches {
+        case 0: String(localized: "Nog geen matchen")
+        case 1: String(localized: "1 match")
+        default: String(localized: "\(matches) matchen")
+        }
+    }
+
+    /// Opens Dit seizoen (#304) without the line a "Wis geschiedenis" left there before.
+    func openSeason() {
+        historyMessage = ""
+        historyFailed = false
+    }
+
+    /// The line in Dit seizoen that says what the totals behind each name are (`seasonNote` in setup.js).
     static func seasonNote(_ matches: Int) -> String {
         switch matches {
         case 0: String(localized: "Speeltijd dit seizoen: nog geen matchen bewaard.")
@@ -155,8 +181,50 @@ final class SpelersModel {
         return true
     }
 
+    // MARK: - The two forms (#304)
+
+    /// Adds what is typed in the add form; the fields clear for the next player when it was accepted.
+    @discardableResult
+    func submitTyped() -> Bool {
+        guard submit(name: addName, number: addNumber) else { return false }
+        addName = ""
+        addNumber = ""
+        return true
+    }
+
+    /// Saves what is typed in the edit form.
+    @discardableResult
+    func saveTyped() -> Bool { saveEditing(name: editName, number: editNumber) }
+
+    /// Opens the add sheet with no refusal left from before (a failed save stays, see ``saveFailure``).
+    func startAdding() {
+        message = ""
+        adding = true
+    }
+
+    /// The coach closed the add sheet: what was typed but not added goes with it, as does a refusal; a failed save stays.
+    func stopAdding() {
+        adding = false
+        addName = ""
+        addNumber = ""
+        message = ""
+    }
+
+    /// The window changed between the phone layout, with its sheets, and the wide layout, with the form beside the list
+    /// (a fold, an unfold, a turn). What is typed stays, in either form. Back on the phone the add sheet opens only when
+    /// something was typed in it; the edit sheet opens by itself while a player is edited.
+    func layoutChanged(isWide: Bool) {
+        if isWide {
+            adding = false
+        } else {
+            adding = editingId == nil && !(addName.isEmpty && addNumber.isEmpty)
+        }
+    }
+
     func startEditing(_ player: Player) {
         editingId = player.id
+        editName = player.name
+        editNumber = player.number
         editMessage = ""
     }
 

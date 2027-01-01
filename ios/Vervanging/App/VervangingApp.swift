@@ -28,6 +28,10 @@ struct VervangingApp: App {
 /// back through Match to the same play. Match has one navigation stack (setup, then live, which shows the result after
 /// the end); a tab only shows its stack as it was, so switching tabs never goes back within Match, and the live
 /// screen's back button never switches tabs. Only a sheet or an alert covers the tabs for a while.
+///
+/// Spelers also has one action of its own that leads to Match (#304, ``MatchShortcut``): to setup, to the running match
+/// at its block, or to the result. Unlike the Match tab, which shows its stack as it was, it opens the live screen also
+/// when the coach went back to setup in between.
 struct RootView: View {
     private enum MatchRoute: Hashable { case live }
 
@@ -36,6 +40,10 @@ struct RootView: View {
     @State private var screen: AppTab
     @State private var matchPath: [MatchRoute]
     @State private var live: LiveModel?
+    /// Whether an ended match's result is still offered on Spelers (#304): from its start in this session until Nieuwe
+    /// match. Going back to setup keeps it. ⚠ An ended match found on launch is not offered again, as in the approved
+    /// proposal: its minutes are in the season totals, and the app opens for the next match.
+    @State private var keepsResult: Bool
     @State private var placement = TabPlacement.tabBar
     /// The window's safe area on the right: the column the rail sits in.
     @State private var measuredTrailing: CGFloat = 0
@@ -49,6 +57,7 @@ struct RootView: View {
         let model = stored.map { LiveModel(match: $0, store: MatchStore.standard()) }
         let running = model?.isRunning == true
         _live = State(initialValue: model)
+        _keepsResult = State(initialValue: running)
         _screen = State(initialValue: running ? .match : .spelers)
         _matchPath = State(initialValue: running ? [.live] : [])
     }
@@ -107,8 +116,9 @@ struct RootView: View {
         TabView(selection: $screen) {
             Tab(value: AppTab.spelers) {
                 NavigationStack {
-                    SpelersScreen(store: .standard())
-                        .modifier(TabContent(placement: placement))
+                    SpelersScreen(store: .standard(), match: shortcut, onOpenMatch: openMatch,
+                                  tabBarRoom: placement == .tabBar ? MatchTabs.barHeight : 0)
+                        .modifier(TabContent(placement: placement, leavesRoom: false))
                 }
             } label: {
                 tabLabel(.spelers)
@@ -122,7 +132,7 @@ struct RootView: View {
                         .modifier(TabContent(placement: placement))
                         .navigationDestination(for: MatchRoute.self) { _ in
                             if let live {
-                                LiveScreen(model: live, onNewMatch: { matchPath = [] })
+                                LiveScreen(model: live, onNewMatch: newMatch)
                                     .modifier(TabContent(placement: placement))
                             }
                         }
@@ -141,7 +151,31 @@ struct RootView: View {
     /// A started match replaces the one before (setup asked first when it was still running) and opens live.
     private func startMatch(_ started: StartedMatch) {
         live = LiveModel.start(started, store: matchStore)
+        keepsResult = true
         matchPath = [.live]
+    }
+
+    /// Nieuwe match on the result: back to setup, and the result is no longer offered on Spelers.
+    private func newMatch() {
+        keepsResult = false
+        matchPath = []
+    }
+
+    /// Where Spelers' own action leads (#304).
+    private var shortcut: MatchShortcut {
+        guard let live else { return .setup }
+        return MatchShortcut(isRunning: live.isRunning, block: live.state.block, keepsResult: keepsResult)
+    }
+
+    /// Spelers' action: Match with the live screen or the result on top, or with setup when there is neither. Without
+    /// the push animation, so the coach never sees setup on the way to the match.
+    private func openMatch() {
+        var direct = Transaction()
+        direct.disablesAnimations = true
+        withTransaction(direct) {
+            matchPath = shortcut == .setup ? [] : [.live]
+            screen = .match
+        }
     }
 }
 
@@ -149,14 +183,19 @@ struct RootView: View {
 /// in for it), and on the phone room at the bottom for the bar, as the system tab bar left, so the screens' own bars
 /// (setup's Start, live's Ongedaan maken and Wissel, #303) sit above it and lists end above it. On each screen, not on
 /// the navigation stack, as each screen's own bar is.
+///
+/// Spelers leaves that room itself, inside its sheets' modifiers (`leavesRoom` false, #304): room given from outside
+/// them is lost for a moment when a sheet closes together with its keyboard, and a list scrolled to its end then jumps
+/// up by that much (seen in the simulator, iOS 27.2).
 private struct TabContent: ViewModifier {
     let placement: TabPlacement
+    var leavesRoom = true
 
     func body(content: Content) -> some View {
         content
             .toolbarVisibility(.hidden, for: .tabBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if placement == .tabBar { Color.clear.frame(height: MatchTabs.barHeight) }
+                if leavesRoom && placement == .tabBar { Color.clear.frame(height: MatchTabs.barHeight) }
             }
     }
 }

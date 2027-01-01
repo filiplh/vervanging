@@ -948,15 +948,17 @@ final class LiveUITests: XCTestCase {
 
         app.openTab("Spelers")
         for (number, name) in [("12", "Anna"), ("4", "Lotte")] {
-            let remove = app.buttons["spelers.remove.\(number)"]
-            XCTAssertTrue(remove.appears(timeout: 5))
-            remove.waitUntilStill()
-            remove.tap()
+            tapReveal(app.buttons["spelers.remove.\(number)"])
             let alert = app.alerts["#\(number) \(name) verwijderen?"]
             XCTAssertTrue(alert.appears(timeout: 5))
             alert.buttons["Verwijder"].tap()
             XCTAssertTrue(app.descendants(matching: .any)["spelers.player.\(number)"].waitUntilGone(), "#\(number) removed")
         }
+        // Four players are left: the way back to the running match stays open (#304).
+        app.tapMatchShortcut("Terug naar de match · Blok 3")
+        XCTAssertTrue(showsBlock("Blok 3 van 12"), "Spelers' own action leads back to the block")
+        XCTAssertEqual(labels("live.court."), court, "the match keeps its players")
+        app.openTab("Spelers")
         returnToMatch(expecting: "Blok 3 van 12")
         XCTAssertEqual(labels("live.court."), court, "the match keeps its players")
 
@@ -969,6 +971,53 @@ final class LiveUITests: XCTestCase {
         back.tap()
         XCTAssertTrue(app.staticTexts["Blok 3 van 12"].appears(timeout: 5), "back to the same block")
         XCTAssertEqual(labels("live.court."), court)
+    }
+
+    /// Spelers' own way back to the running match (#304): the action names the block, under the note that changes count
+    /// from the next match. It opens the same play directly: from Spelers, after a change of a player's name, and after
+    /// Back to setup, where the Match tab would show setup. The block in its words follows the match.
+    @MainActor
+    func testSpelersLeadsStraightBackToTheRunningBlock() throws {
+        try plantRoster(8)
+        try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
+        for block in 2...5 { tapWissel(expecting: "Blok \(block) van 12") }
+        let court = labels("live.court.")
+        XCTAssertEqual(court.count, 5)
+
+        app.openTab("Spelers")
+        let note = app.staticTexts["spelers.runningNote"]
+        XCTAssertTrue(note.appears(timeout: 5), "the note about changes")
+        XCTAssertEqual(note.label, "Wijzigingen gelden vanaf de volgende match.")
+        save("spelers-running")
+        app.tapMatchShortcut("Terug naar de match · Blok 5")
+        XCTAssertTrue(showsBlock("Blok 5 van 12"), "straight back to block 5")
+        XCTAssertEqual(labels("live.court."), court)
+
+        // After a changed name, and through setup.
+        goBackToSetup()
+        app.openTab("Spelers")
+        tapReveal(app.buttons["spelers.edit.4"])
+        let field = app.textFields["spelers.sheet.name"]
+        XCTAssertTrue(field.appearsAndStill(timeout: 5))
+        replaceText(field, with: "Lotje")
+        app.buttons["spelers.sheet.save"].tap()
+        XCTAssertTrue(field.waitUntilGone(), "Bewaren closes the sheet")
+        app.tapMatchShortcut("Terug naar de match · Blok 5")
+        XCTAssertTrue(showsBlock("Blok 5 van 12"), "straight to block 5, not to setup")
+        XCTAssertEqual(labels("live.court."), court, "the match keeps its own names")
+        XCTAssertTrue(waitFor(awakeProbe(), value: "on"), "the screen stays on again back on the match")
+
+        // The tab on its own still shows what Match showed last: here setup.
+        goBackToSetup()
+        app.openTab("Spelers")
+        app.openTab("Match")
+        XCTAssertTrue(app.buttons["setup.backToMatch"].appears(timeout: 5), "the Match tab shows setup, as it was")
+
+        app.openTab("Spelers")
+        app.tapMatchShortcut("Terug naar de match · Blok 5")
+        tapWissel(expecting: "Blok 6 van 12")
+        app.openTab("Spelers")
+        app.expectMatchShortcut("Terug naar de match · Blok 6")
     }
 
     /// Back to the running match through the Match tab, from Spelers: the live screen at `title` (#303).
@@ -1040,6 +1089,40 @@ final class LiveUITests: XCTestCase {
     }
 
     // MARK: - The accessibility pass (#180)
+
+    @MainActor
+    func testTheEditSheetShowsItsWholeTitleFromLargeThroughXXXL() throws {
+        try plantRoster(1)
+        for size in ["L", "XL", "XXL", "XXXL"] {
+            app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size]
+            app.launch()
+            app.waitUntilOnScreen()
+            tapReveal(app.buttons["spelers.edit.4"])
+            try assertWholeTitle("Speler wijzigen", bar: sheetBar(holding: "spelers.sheet.save"),
+                                 heading: app.staticTexts["spelers.sheet.title"], expectHeading: size != "L",
+                                 "the edit sheet at \(size)")
+            save("spelers-edit-\(size)")
+            app.terminate()
+        }
+    }
+
+    /// The accessibility label remains complete even when the row cuts the name. Check the rendered text too.
+    @MainActor
+    func testAtXXXLTheRosterShowsTheWholeLongName() throws {
+        try plantRoster(2, names: ["Mohammed-Abderrahman", "Gwendolyn Wouterssen"])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        app.launch()
+        app.waitUntilOnScreen()
+        for (number, name) in [("4", "Mohammed-Abderrahman"), ("7", "Gwendolyn Wouterssen")] {
+            let row = app.descendants(matching: .any)["spelers.player." + number]
+            reveal(row)
+            row.waitUntilStill()
+            let text = try readText(row)
+            save("roster-xxxl-" + number)
+            XCTAssertTrue(text.lowercased().filter(\.isLetter).contains(name.lowercased().filter(\.isLetter)),
+                          "Expected the full name \(name), read \(text)")
+        }
+    }
 
     /// VoiceOver labels for the drawn parts (#180, plan decision #49), in Dutch with today's terms: each "B" key and
     /// each LED-strip row of the plan on setup; on the live board the time board's sentence, the LED strip, the Eruit
@@ -1257,8 +1340,9 @@ final class LiveUITests: XCTestCase {
         tapReveal(app.buttons["spelers.edit.50"])
         let saveEdit = app.buttons["spelers.sheet.save"]
         XCTAssertTrue(saveEdit.appears(timeout: 5), "the edit sheet opens")
+        let category = size == "default" ? UIApplication.shared.preferredContentSizeCategory : UIContentSizeCategory(rawValue: size)
         try assertWholeTitle("Speler wijzigen", bar: sheetBar(holding: "spelers.sheet.save"),
-                             heading: app.staticTexts["spelers.sheet.title"], expectHeading: accessible,
+                             heading: app.staticTexts["spelers.sheet.title"], expectHeading: category >= .extraLarge,
                              "the edit sheet")
         replaceText(app.textFields["spelers.sheet.name"], with: "Kaat")
         save("\(pass)-3-spelers-edit")
@@ -1504,13 +1588,15 @@ final class LiveUITests: XCTestCase {
         }
     }
 
-    /// The navigation bar of the open sheet: the one that holds this button.
+    /// At AX3 and up the edit sheet pins its actions above the form.
     @MainActor private func sheetBar(holding id: String) -> XCUIElement {
-        app.navigationBars.containing(.button, identifier: id).firstMatch
+        let pinned = app.descendants(matching: .any)["spelers.sheet.actions"]
+        if id == "spelers.sheet.save", pinned.exists { return pinned }
+        return app.navigationBars.containing(.button, identifier: id).firstMatch
     }
 
     /// The sheet's title is shown whole, as read from the screen (Vision's text recognition; the accessibility label is
-    /// always whole): in the bar, or, where `expectHeading` (the accessibility sizes of the edit sheet, #180), in the
+    /// always whole): in the bar, or, where `expectHeading` (the edit sheet from XL up, #180 and #304), in the
     /// heading over the fields, with no cut text left in the bar. Fails on "Speler w…" and "Speler…", the cuts of the
     /// edit sheet's title in the bar at Accessibility L.
     @MainActor private func assertWholeTitle(_ title: String, bar: XCUIElement, heading: XCUIElement? = nil,
@@ -1907,6 +1993,7 @@ final class LiveUITests: XCTestCase {
         let bars: [(bar: XCUIElement, own: Set<String>)] = [
             (app.descendants(matching: .any)["live.actions"], ["live.undo", "live.wissel", "live.newMatch"]),
             (app.descendants(matching: .any)["setup.actions"], ["setup.start", "setup.anotherPlan"]),
+            (app.matchShortcut, ["spelers.match"]),
             (app.tabBars.firstMatch, []),
         ]
         for (bar, own) in bars where !own.contains(identifier) && bar.exists {
