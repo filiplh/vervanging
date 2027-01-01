@@ -11,15 +11,15 @@ done: handed over
 stopped: stopped
 # Came into the record together with State: a record that has it and no State is damaged, not old.
 with_state: ["New lead's home"]
-# A thread is a whole T3 id (mcp:launch:..., or a UUID), alone or at the end of a t3-thread:// link. A cut-off id, a
-# link without one, and a scheduled task's id that has mcp: inside it are none. A colon after an id ends it only before a
-# space, a * or the end: any other colon is part of a longer id. The group `id` is the id without its link.
+# A thread is a whole T3 id (mcp:launch:..., mcp:<UUID>, or a UUID), alone or at the end of a t3-thread:// link. A
+# cut-off id, a link without one, and a scheduled task's id that has mcp: inside it are none. A colon after an id ends it
+# only before a space, a * or the end: any other colon is part of a longer id. The group `id` is the id without its link.
 fields:
   - name: Outgoing lead
     hint: "your thread's link and id, and your title as it stands; at handed over, the title with its end date"
     needs:
       - say: "a whole thread link or id"
-        match: '(?:\bt3-thread://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/|(?<![A-Za-z0-9_%:/.-]))(?P<id>mcp(?::[A-Za-z0-9_%-]+){2,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![A-Za-z0-9_%/…-]|:(?![\s*]|\Z)|\.[A-Za-z0-9_.])'
+        match: '(?:\bt3-thread://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/|(?<![A-Za-z0-9_%:/.-]))(?P<id>mcp(?::[A-Za-z0-9_%-]+){2,}|(?:mcp:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![A-Za-z0-9_%/…-]|:(?![\s*]|\Z)|\.[A-Za-z0-9_.])'
   - name: New lead
     text: "planned title `{title}`, clientRequestId `{repo}-lead-{n}`"
     hint: "keep the title first; after it any note, and at handed over the thread's link and id"
@@ -27,7 +27,7 @@ fields:
       - say: "clientRequestId and the id between backticks"
         match: '\bclientRequestId:? *`[A-Za-z0-9][A-Za-z0-9._-]*`(?!`)'
       - say: "a whole thread link or id"
-        match: '(?:\bt3-thread://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/|(?<![A-Za-z0-9_%:/.-]))(?P<id>mcp(?::[A-Za-z0-9_%-]+){2,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![A-Za-z0-9_%/…-]|:(?![\s*]|\Z)|\.[A-Za-z0-9_.])'
+        match: '(?:\bt3-thread://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/|(?<![A-Za-z0-9_%:/.-]))(?P<id>mcp(?::[A-Za-z0-9_%-]+){2,}|(?:mcp:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![A-Za-z0-9_%/…-]|:(?![\s*]|\Z)|\.[A-Za-z0-9_.])'
         from: handed over
   - name: State
     text: checking

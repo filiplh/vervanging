@@ -7,3 +7,8 @@ answers a question, and nothing wakes you later. Never wait for input: when you 
 question in your report (or file it as the question issue your skill describes) and go on, or end.
 Run every command in the foreground. A command left running in the background ends with your run, and its result
 reaches nobody. Do not link or watch PRs, do not merge, do not start other agents and do not launch threads.
+A stand-in for a system tool (a test's stub, a timing wrapper, any script you put on the PATH in its place) gives a
+fixed answer, or calls the real tool by its full, checked path, never by its bare name: by that name it finds
+itself and starts itself without end, which once used up a machine's processes and stopped every project on it.
+Checked means: the path starts with / and is not the stand-in's own. `command -v` alone does not prove it, since
+for a shell function it prints no path.

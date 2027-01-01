@@ -42,8 +42,8 @@ which case applies:
   fails rules 4 and 5 in the tool for that alone, and the install pull request's tip on a new repository has no
   `factory.yaml` and no release checker, so the tool refuses it
   ([The install and plan pull requests](#the-install-and-plan-pull-requests));
-- with `ci.nightly` empty, the next pull request after one of those merged without its records
-  ([the same section](#merged-without-the-records)).
+- with `ci.nightly` empty, the next pull request after any pull request whose merge does not prove, whatever the reason
+  ([Merged without the records](#merged-without-the-records)).
 
 A failed read (exit 1 for another reason) is fixed and run again, not gated by hand.
 
@@ -103,9 +103,9 @@ which starts the real checks.
   output means it proves.
 
 Nothing else shows the tip green; no record of local evidence on the tip counts. A tip that no pull request merged
-(a new repository's first commit, a direct push), and one merged without the records of step 6, are not shown green:
-rule 1 then fails for every pull request until a nightly passes on the tip or a merge leaves a tip that proves. So
-every merge carries those records, the install and plan pull requests included
+(a new repository's first commit, a direct push), and one whose merge does not prove, are not shown green: rule 1
+then fails for every pull request until a nightly passes on the tip or a merge leaves a tip that proves. So every merge
+carries the records of step 6, the install and plan pull requests included
 ([The install and plan pull requests](#the-install-and-plan-pull-requests)).
 
 With `ci.external` set, the default branch is green only if, in addition, no listed job is red in the latest finished
@@ -170,7 +170,8 @@ to date with it, and a squash of an up-to-date head leaves exactly the tested tr
 the default branch after every merge. With `ci.nightly` empty, or while CI is refused, the tip's own merge, proved
 under the release checker, is the green signal. That proof sets no deploy job aside: a deploy recipe's job on the
 merged pull request's head that was still running at its gate record or merge, or failed after the gate record,
-leaves the tip not shown green until a nightly passes on it.
+leaves the tip not shown green until a nightly passes on it or, with `ci.nightly` empty, until the way out of
+[Merged without the records](#merged-without-the-records) is taken.
 
 ### The install and plan pull requests
 
@@ -201,9 +202,9 @@ Either way, read the labels again right before the gate record: an H1 label set 
 request or on an issue it closes, blocks the merge.
 
 **Rule 1 by hand where no tip can show the default branch green.** Two cases below name this rule: the install
-pull request on a new repository, and, with `ci.nightly` empty, the next pull request after an install or plan pull
-request merged without its records. In place of "default branch green", rule 1 by hand then holds only when all of
-these hold: the head is up to date with the tip; every check the head's `factory.yaml` defines (`verify`, and every
+pull request on a new repository, and, with `ci.nightly` empty, the next pull request after any pull request
+whose merge does not prove, whatever the reason. In place of "default branch green", rule 1 by hand then holds only
+when all of these hold: the head is up to date with the tip; every check the head's `factory.yaml` defines (`verify`, and every
 `commands.checks` entry whose `gate` is not `false`, whatever its `when` selects) passed on the head, in CI or locally
 on the head's tree, with each command and its real output on the pull request; and the rest of rule 1 holds, each
 part judged on its own: the latest finished nightly on the default branch, if there is one, is not red, and every
@@ -229,10 +230,26 @@ refuses while a rule fails), then prove the merge as step 6 says.
 
 #### Merged without the records
 
-An install or plan pull request merged before its records were written leaves a tip that does not prove, and
-`factory gate` fails rule 1 for every pull request ("its own merge does not prove under factory-release-check", with
-the missing link). The records cannot be added afterwards: one written after the merge never proves. With
-`ci.nightly` set, start the nightly on the default branch (`gh workflow run factory-nightly.yml -R <repo> --ref
+This is the way out for every tip whose own merge does not prove, whatever the reason and whatever the pull request was
+(an install, a plan, an update by `factory-update` or any other). `factory gate` then fails rule 1 for every pull
+request ("its own merge does not prove under factory-release-check", with the reason). Either the merge is without its
+records, or it has them and they do not hold: a check failed after the gate record, say, the default branch moved
+before the merge, or a later marker contradicts a record. The records cannot be added afterwards: one written
+after the merge never proves. Nor does a gate record for another head than the one merged, or a record edited after it
+was posted: such a merge is without its records too ([step 6](#6-the-records-then-the-merge)). What follows is for a tip
+that is already there, never leave to merge without the records or on records that no longer hold.
+
+Some reasons can still clear, and the tip then proves after all: a check started after the merge finishes green, the
+pull request's commits can be fetched again, or a marker that is not a real result is edited or deleted
+([deploy contract](deploy-contract.md), rule 2). Gate again then.
+
+**An open problem is never passed over.** A problem that the merge left on the default branch, or that showed up after
+it (a check that failed, a review finding or a human gate still open), is dealt with first, or by the pull request that
+goes through: the cause of the failure is fixed or shown to be gone, the finding is fixed or shown not to hold, the
+human gate is approved or its change is undone. This holds on both routes below, and also for a problem you know of
+that the reason does not name: the checker prints only the first reason it meets.
+
+With `ci.nightly` set, start the nightly on the default branch (`gh workflow run factory-nightly.yml -R <repo> --ref
 <default>`) and gate again once it has passed on the tip. With `ci.nightly` empty, the next pull request goes through
 the hand gate, only when `factory gate <P>` passes every rule but rule 1 and rule 1 fails only because the tip does
 not prove. When rule 1's output also says that a job `ci.external` lists is red, or that whether one is red cannot
@@ -837,7 +854,8 @@ with `checks=ci evidence=-` instead when step 4 says so. Then read it back and s
 command of item 4 where the tool cannot run (the gate's status is bound to `<H>`, so a hand gate of any head sets it). Right after the merge `<M>`, prove it as rule 1 and the
 release will, with `<B>`'s checker run as "Which checker judges" says (`python3 -I <that copy> check --from <B> --to <M>
 --repo <repo> --branch <default> --prove`): no output means the merge proves. A `not-gated:` line names the link that
-fails; the records cannot be edited, so tell the person, who decides how to go on.
+fails; the records cannot be edited, so tell the person, who decides how to go on, with the way out in
+[Merged without the records](#merged-without-the-records).
 
 **If anything moved between the gate record and the merge**, do not merge on that record. A new push or a branch
 update (a new head), a move of `<default>` (update the branch: a new head again), or a check that started and is

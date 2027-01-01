@@ -23,9 +23,8 @@ project can add gates but never remove one.
 | H9 | An outward action | The change sends or publishes anything outside the repo (mail, messages, posts, contact with a third party). Agents only draft. |
 | H10 | The project's own gates | Each sentence in `factory.yaml` › `human_gates` whose situation applies. |
 
-The `factory:paused` label on the status issue is not a gate but an emergency stop: everything stops. Only a stopping
-child's paused report and the lead's status update are still written: `factory status` posts it with the **Paused** line
-first, and posts nothing when the pause cannot be read ([board.md › Pause](board.md#pause)).
+The `factory:paused` label on the status issue is not a gate but an emergency stop: everything stops. The few
+reports still written while paused are listed in one place, [board.md › Pause](board.md#pause).
 
 **The owner's OK for the top model** is asked like a gate, though it is not on the list and a project cannot turn it
 off: the step onto the ladder's first `claude-fable-5-2` entry ([model-policy.md](model-policy.md), rules 3 and 4) waits

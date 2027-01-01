@@ -41,7 +41,8 @@
 # Needs: a POSIX shell, awk, sed, df, sha256sum or shasum; python3 (standard library only) for the factory.yaml,
 # verify, hooks, machine and label-list parts and for the output; gh for the GitHub checks. It calls only
 # `gh auth status` (output discarded), `gh label list`, `gh repo view --json visibility` and, through factory-pause,
-# `gh issue list` (or the broker's issue-list). It never reads, asks for or prints a credential.
+# `gh issue list` (or the broker's issue-list), and git reads of the checkout, its own and through factory-install
+# local-install. It never reads, asks for or prints a credential.
 #
 # What reaches the terminal. The whole check runs in a subshell whose stdout and stderr go to /dev/null, so no
 # command's own output or error message (mktemp, cd, git, gh, df, python3, factory-pause, the broker, anything) ever
@@ -107,11 +108,20 @@ main() {
   clean() { printf '%s' "$1" | tr '\t\n\r' '   ' | tr -d '\000-\037\177'; }
   result() { printf 'R\t%s\t%s\t%s\t%s\n' "$1" "$2" "$(clean "$3")" "$(clean "${4:-}")" >> "$REC"; }
   detail() { printf 'D\t%s\t%s\n' "$1" "$(clean "$2")" >> "$REC"; }
+  # shell_word TEXT: TEXT as one word to paste into a shell: itself when it is plain, else in single quotes.
+  shell_word() {
+    case $1 in
+      '' | *[!A-Za-z0-9_./:@%+,-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+      *) printf '%s' "$1" ;;
+    esac
+  }
   first_line() { sed -n '/[^[:space:]]/{p;q;}' "$1"; }   # shortened only after redaction, in the output step
 
-  # How to name this folder of scripts in a hint: relative to the checkout when it is inside it.
+  # How to name this folder of scripts in a hint: relative to the checkout when it is inside it. BIN, INSTALL and SRC are
+  # used only in commands to paste, so each is quoted for a shell.
   case $here in "$TARGET"/*) BIN=${here#"$TARGET"/} ;; *) BIN=$here ;; esac
-  if [ -n "$SOURCE" ]; then INSTALL="sh $SOURCE/core/bin/factory-install"; SRC=$SOURCE
+  BIN=$(shell_word "$BIN")
+  if [ -n "$SOURCE" ]; then INSTALL="sh $(shell_word "$SOURCE/core/bin/factory-install")"; SRC=$(shell_word "$SOURCE")
   else INSTALL="sh <factory source>/core/bin/factory-install"; SRC='<factory source>'; fi
 
   hash_file() {
@@ -207,7 +217,7 @@ main() {
   _mnt=$(awk 'NR == 2 { print $6 }' "$W/df")
   [ -z "$MINGB_NOTE" ] || detail disk "$MINGB_NOTE"
   case $_kb in
-    '' | *[!0-9]*) result disk warn "could not read the free space (df gave no number)" "check the volume by hand: df -h $TARGET" ;;
+    '' | *[!0-9]*) result disk warn "could not read the free space (df gave no number)" "check the volume by hand: df -h $(shell_word "$TARGET")" ;;
     *)
       _gb=$((_kb / 1048576))
       if [ "$_gb" -lt "$MINGB" ]; then
@@ -340,7 +350,15 @@ main() {
            "the emergency stop is on; only a person lifts it, with sh $BIN/factory-pause off" ;;
       *)
         case $_msg in
-          *"no open issue"*) _fix="create it: $INSTALL status-issue --repo $REPO (or re-run /factory-init); if a closed one exists, a person reopens it" ;;
+          *"no open issue"*)
+            # The local half of the check with which factory-install refuses to create one (a lost status issue may have
+            # carried the pause). It sees no sign: only GitHub can still show an install, and factory-install asks it.
+            _rc=0; _fix=$(sh "$here/factory-install" local-install --target "$TARGET" 2> /dev/null < /dev/null) || _rc=$?
+            case $_rc in
+              0) _fix="only if this project never had the factory, create it$([ "$MODE" = off ] || echo ", with agent-token mode set to off first"): sh $(shell_word "$here/factory-install") status-issue --repo ${REPO:-OWNER/NAME} (or run /factory-init). It refuses when GitHub shows an install, and says what a person does then" ;;
+              3) ;;
+              *) _fix="a person reopens the status issue on GitHub, or puts the label factory:status on the one open issue that is to be it; /factory-init creates one only in a project that never had the factory" ;;
+            esac ;;
           *several*) _fix="a person closes all but one open issue labelled factory:status" ;;
           *) if [ "$MODE" = off ]; then _fix="check that gh can read the issues of $REPO (gh auth status, network)"
              else _fix="check that factory-github check passes and jq is installed; the message names what failed"; fi ;;
