@@ -127,7 +127,8 @@ struct EditPlayerSheet: View {
     private func save() {
         if model.saveTyped() {
             dismiss()
-        } else if pinnedActions {
+        } else if typeSize.isAccessibilitySize {
+            // The warning needs the keyboard space even at sizes that still use the navigation bar.
             focus = nil
         }
     }

@@ -897,9 +897,31 @@ final class SpelersUITests: XCTestCase {
     }
 
     @MainActor
+    func testAtAX1ACorrectedEditCanBeSavedAfterARefusal() throws {
+        try checkRefusedEdit(size: "M", owner: "Marie-Charlotte Anne", shot: "edit-refusal-ax1")
+        replace(field("spelers.sheet.number"), with: "8")
+        tap(saveButton)
+        expectRow("8", containing: "Mila")
+        expectGone(row("12"))
+    }
+
+    @MainActor
+    func testAtAX2TheEditSheetRevealsTheWholeWarningAndKeepsTheDraft() throws {
+        try checkRefusedEdit(size: "L", owner: "Marie-Charlotte Anne", shot: "edit-refusal-ax2")
+        tap(cancelButton)
+        expectRow("12", containing: "Fien")
+    }
+
+    @MainActor
     func testAtAX3ARefusedEditKeepsBothFieldsAndCancel() throws {
-        try plant(players: [(id: 1, name: "Lotte", number: "7"), (id: 2, name: "Fien", number: "12")])
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        try checkRefusedEdit(size: "XL", owner: "Lotte", shot: "edit-refusal-ax3")
+        tap(cancelButton)
+        expectRow("12", containing: "Fien")
+    }
+
+    @MainActor private func checkRefusedEdit(size: String, owner: String, shot: String) throws {
+        try plant(players: [(id: 1, name: owner, number: "7"), (id: 2, name: "Fien", number: "12")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibility\(size)"]
         launch()
         let edit = app.buttons["spelers.edit.12"]
         reveal(edit)
@@ -910,23 +932,38 @@ final class SpelersUITests: XCTestCase {
         replace(number, with: "7")
         checkNumberAboveKeyboard(number)
         tap(saveButton)
-        expectMessage("Rugnummer 7 is al van Lotte.", in: "spelers.sheet.message")
-        expectGone(keyboard)
+        expectMessage("Rugnummer 7 is al van \(owner).", in: "spelers.sheet.message")
+        expectGone(keyboard, "a refusal makes room for the message")
         let message = app.staticTexts["spelers.sheet.message"]
         message.waitUntilStill()
-        save("edit-refusal-ax3")
+        save(shot)
         XCTAssertTrue(app.frame.contains(message.frame), "the refusal is readable without a drag")
         expectValue(name, "Mila")
         expectValue(number, "7")
         expectShown(app.staticTexts["spelers.sheet.title"])
-        tap(cancelButton)
-        expectRow("12", containing: "Fien")
+    }
+
+    @MainActor
+    func testAtAX1TheAddSheetRevealsTheWholeWarningAndKeepsTheDraft() throws {
+        try checkRefusedAdd(size: "M", owner: "Marie-Charlotte Anne", shot: "add-refusal-ax1")
+        replace(field("spelers.number"), with: "8")
+        tap(app.buttons["spelers.keyboardSubmit"])
+        expectGone(app.staticTexts["spelers.message"])
+        expectValue(field("spelers.name"), "Voornaam")
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) })
+        expectShown(keyboard, "correcting the number resumes quick entry")
+        closeAddSheet()
+        expectRow("8", containing: "Fien")
     }
 
     @MainActor
     func testAtAX5TheAddSheetShowsARefusalAboveTheKeyboard() throws {
-        try plant(players: [(id: 1, name: "Lotte", number: "7")])
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try checkRefusedAdd(size: "XXXL", owner: "Lotte", shot: "add-refusal-ax5")
+    }
+
+    @MainActor private func checkRefusedAdd(size: String, owner: String, shot: String) throws {
+        try plant(players: [(id: 1, name: owner, number: "7")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibility\(size)"]
         launch()
         tap(app.buttons["spelers.add"])
         XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) })
@@ -934,11 +971,11 @@ final class SpelersUITests: XCTestCase {
         XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.number")) })
         app.typeText("7")
         tap(app.buttons["spelers.keyboardSubmit"])
-        expectMessage("Rugnummer 7 is al van Lotte.")
+        expectMessage("Rugnummer 7 is al van \(owner).")
         let message = app.staticTexts["spelers.message"]
         expectGone(keyboard, "a refusal makes room for the message")
         message.waitUntilStill()
-        save("add-refusal-ax5")
+        save(shot)
         XCTAssertTrue(app.frame.contains(message.frame), "the refusal is readable without a drag")
         expectValue(field("spelers.name"), "Fien")
         expectValue(field("spelers.number"), "7")
@@ -999,8 +1036,12 @@ final class SpelersUITests: XCTestCase {
         tap(add)
         expectMessage("Rugnummer 88 is al van Marie-Charlotte Anne.")
         let message = app.staticTexts["spelers.message"]
-        XCTAssertLessThanOrEqual(message.frame.maxX, app.frame.maxX, "the message fits the width")
+        expectGone(keyboard, "the number pad and its toolbar must clear the warning")
+        message.waitUntilStill()
         save("spelers-add-sheet-message-axl")
+        XCTAssertTrue(app.frame.contains(message.frame), "the refusal is readable without a drag")
+        expectValue(field("spelers.name"), "Fien")
+        expectValue(field("spelers.number"), "88")
         let done = app.buttons["spelers.addSheet.done"]
         XCTAssertTrue(done.isHittable, "Klaar is in reach")
         tap(done)

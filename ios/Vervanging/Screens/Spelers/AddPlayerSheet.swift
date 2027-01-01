@@ -109,8 +109,8 @@ struct AddPlayerSheet: View {
         if model.submitTyped() {
             // Quick entry: the next player's name. On a full roster the fields are gone and the focus with them.
             focus = model.isFull ? nil : .name
-        } else if typeSize >= .accessibility3 {
-            // At these sizes the number pad can cover the entire refusal. Keep the draft and uncover the message.
+        } else if typeSize.isAccessibilitySize {
+            // Even the keyboard toolbar can cover the end of a long warning. Keep the draft in the sheet.
             focus = nil
         }
     }
