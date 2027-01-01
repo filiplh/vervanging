@@ -31,8 +31,11 @@
 #           4. summary: <state>/summary.md, with the version change, the changed, added and removed core files and
 #              their line counts (as `git diff --numstat` gives them), new and removed factory.yaml keys with their
 #              defaults (read through the doctor's YAML reader, so a default is a value, never its comment; machine
-#              settings in a table of their own), the human-gate list's diff,
-#              the proposals, and the installer's notes.
+#              settings in a table of their own), the human-gate list's diff, the rule texts that change (one row per
+#              file, with a cell the author fills in), the proposals, and the installer's notes.
+#              The rule texts come from the files of the two versions, never from commit titles: every core file that
+#              is changed, added or removed has a row, also one whose old copy cannot be read. The one exception is a
+#              changed tool (a script that is not a hook) whose header is the same: it is named below the table.
 #           Right before phase 3 it asks factory-install's pause-check whether the factory is paused
 #           (reference/board.md, How a pause check guards a step), and writes nothing in the target when it is, or when
 #           that cannot be told. The commit is one step: a pause set during it does not stop it half-way. In
@@ -106,7 +109,7 @@ case $cmd in
       esac
       shift
     done ;;
-  -h | --help) sed -n '2,76p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,79p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "$prog: unknown command $cmd" >&2; usage ;;
 esac
 
@@ -128,7 +131,7 @@ fi
 # file and rename(2) in the folder that was checked).
 engine() {
   python3 -I -B - "$@" <<'PY'
-import difflib, hashlib, json, os, re, secrets, shutil, stat, subprocess, sys
+import difflib, hashlib, io, json, os, re, secrets, shutil, stat, subprocess, sys, tokenize
 
 PROG = "factory-update"
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -913,7 +916,81 @@ def default_text(value):
     return "required; no default" if value == REQUIRED_MARK else code(value)
 
 
-PROCESS = (".claude/skills/", ".claude/agents/", ".factory/hooks/", ".factory/reference/", ".factory/bin/")
+PROCESS = (".claude/skills/", ".claude/agents/", ".factory/hooks/", ".factory/reference/", ".factory/bin/",
+           ".factory/runtime/", ".factory/packs/")
+
+
+TO_FILL = "**TO FILL IN**"   # the cell of a rule text nobody has described yet
+HOOK = re.compile(r"\.factory/(?:packs/[^/]+/)?hooks/")
+
+
+def is_tool(rel, data):
+    """A script. A hook is not counted as one: its code decides what an agent may do, so any change has a row."""
+    return not HOOK.match(rel) and (rel.endswith((".py", ".sh")) or data.startswith(b"#!"))
+
+
+def header(rel, data):
+    """The text at the top of a script, where it says what it does (the printed help often is this text): the comments
+    and strings before the first statement in Python, the comment lines before the first command in anything else. None
+    when it cannot be read or holds no text, so nobody takes it for unchanged."""
+    first = data.split(b"\n", 1)[0]
+    if rel.endswith(".py") or (first.startswith(b"#!") and b"python" in first):
+        found = []
+        try:
+            for tok in tokenize.tokenize(io.BytesIO(data).readline):
+                if tok.type in (tokenize.COMMENT, tokenize.STRING):
+                    found.append(tok.string)
+                elif tok.type != tokenize.ENCODING and tok.string.strip():   # line ends pass, a statement stops it
+                    break
+        except (tokenize.TokenError, SyntaxError, UnicodeDecodeError):
+            return None
+    else:
+        found = []
+        for line in lines_of(data) or []:
+            if line.strip() and not line.startswith("#"):
+                break
+            found.append(line.rstrip())
+    text = "\n".join(x for x in found if not x.startswith("#!")).strip()
+    return text or None
+
+
+def rule_texts(target, old_entries, new_entries, keep, old_data):
+    """(rows, same_header, kept): the rule texts that change for the project's people and agents, as (path, what
+    happened); the changed tools whose header is the same; and the kept edits whose text the core changed."""
+    rows, same_header, kept = [], [], []
+    for rel in sorted(set(old_entries) | set(new_entries)):
+        o, n = old_entries.get(rel), new_entries.get(rel)
+        if rel in keep:
+            if n is not None and o != n:
+                kept.append(rel)
+            continue
+        if o is None:
+            rows.append((rel, "added"))
+            continue
+        old = old_data(rel)
+        if old is None:
+            lost = "the old copy cannot be read (missing or a symlink here)"
+        elif sha(old) != o:
+            lost = "a local edit was here and is dropped, so the old core's copy cannot be read"
+        else:
+            lost = None
+        if n is None:
+            rows.append((rel, "removed" + ("; " + lost if lost else "")))
+        elif lost:
+            rows.append((rel, ("changed" if o != n else "the core's text is back") + "; " + lost))
+        elif o != n:
+            new = read(target, rel)[0]
+            if not is_tool(rel, new):
+                rows.append((rel, "changed"))
+                continue
+            a, b = header(rel, old), header(rel, new)
+            if a is None or b is None:
+                rows.append((rel, "changed; a tool whose header cannot be compared"))
+            elif a != b:
+                rows.append((rel, "changed; a tool: its header changed"))
+            else:
+                same_header.append(rel)
+    return rows, same_header, kept
 
 
 def summary(source, target, state, report, check_out, commit_sha):
@@ -961,6 +1038,7 @@ def summary(source, target, state, report, check_out, commit_sha):
             rows.append((rel, "changed", numstat(target, state, rel)))
         if rel.startswith(PROCESS):
             process.append(rel)
+    rules, same_header, kept_rules = rule_texts(target, old_entries, new_entries, keep, old_data)
 
     md = []
     sha_note = " Source commit `%s`." % commit_sha if re.fullmatch(r"[0-9a-f]{40,64}", commit_sha) else ""
@@ -1046,8 +1124,25 @@ def summary(source, target, state, report, check_out, commit_sha):
                                        ".factory/reference/human-gates.md (%s)" % new_version, lineterm="", n=1))
         md.append("```")
     if process:
-        md += ["", "This update changes how agents work (%d skill, agent, hook, gate or shared-rule files above): a "
-               "process change, so the project's owner approves it (H4)." % len(process)]
+        md += ["", "This update changes how agents work (%d skill, agent, hook, gate, shared-rule, runtime or pack "
+               "files above): a process change, so the project's owner approves it (H4)." % len(process)]
+    md.append("")
+
+    md += ["## Rule texts that change", ""]
+    if rules:
+        md += ["Every core file whose text for people and agents differs between the two versions, read from the files "
+               "themselves. A row nobody has described yet says so in its third cell.", "",
+               "| File | Change | What it asks of people and agents now | The owner's answer |",
+               "| --- | --- | --- | --- |"]
+        md += ["| %s | %s | %s | none yet |" % (code(rel), what, TO_FILL) for rel, what in rules]
+    else:
+        md.append("None.")
+    if same_header:
+        md += ["", "Tools that changed under the same header: %s. A message or help text further down can still say "
+               "something new; if one does, it gets a row." % ", ".join(code(r) for r in same_header)]
+    if kept_rules:
+        md += ["", "Kept local edits whose text the core changed: %s. The project's own text stays, so there is no row; "
+               "taking the proposal into this PR adds one." % ", ".join(code(r) for r in kept_rules)]
     md.append("")
 
     md += ["## Proposed, not written", ""]

@@ -170,6 +170,12 @@ again with a new state folder. A private or internal repo (`gh repo view --json 
    an answer you derived differently: read its diff. A hunk the core did not cause means a wrong answer; fix the
    values and run again (new worktree, new state folder).
 5. `sh <source>/core/bin/factory-install check --target <target>` prints `ok`, apart from files you kept.
+6. **Rule texts.** The summary's "Rule texts that change" has a row for each core file whose text for people and agents
+   changed, with `TO FILL IN` in it. Fill in every row from the file's diff, `git -C <target> diff HEAD -- <path>` (an
+   added file: read it whole), never from the commit titles, as [references/pr-body.md](references/pr-body.md) › Rule
+   texts says. Read the diff of each tool named below the table too, and add a row for one whose message or help text
+   says something new. The list is complete when no `TO FILL IN` is left; before that, never tick its acceptance
+   criterion.
 
 ## 5. Labels
 
@@ -219,11 +225,17 @@ a person names that label.
    gets each only when it has no `type:*` or `tier:*` label of its own.
 4. Open the PR against the default branch with that title and the body from
    [references/pr-body.md](references/pr-body.md), with `Closes #<that issue>` and the "Acceptance criteria" list
-   exactly as it shows them. It goes through the repo's normal review, and a person merges it. Every criterion has a
+   exactly as it shows them. It goes through the repo's normal review and merge gate, and a person merges it. **The
+   records come before the merge**, as for any other PR and also when the owner merges it: the review, the evidence
+   record when a check did not run in CI, then the gate record, as
+   [merge-gate.md › 6](../../../.factory/reference/merge-gate.md#6-the-records-then-the-merge) says. The owner's
+   approval stands in for none of them, and one written after the merge proves nothing. Every criterion has a
    step that produces its evidence (the `factory-install check` of the update, the doctor and verify item above, and
    the proposals): you tick one only when that step ran and its output is in "Checks run". A person ticks the proposals criterion; with no proposals you tick it and write
-   "None." under "Proposals". A criterion left open follows the one rule in references/pr-body.md: after the PR is
-   open, create an issue for its gap and link it from that criterion.
+   "None." under "Proposals". The rule-text criterion has its own rule in references/pr-body.md › Rule texts: it stays
+   open, with no issue linked, while a row waits for its description or its answer. Any other criterion left open
+   follows the one rule in references/pr-body.md: after the PR is open, create an issue for its gap and link it from
+   that criterion.
 5. Remove the worktree (`git worktree remove <target>`) and any clone you made. Keep the state folder until the PR is
    open: it holds the proposals the body links.
 
@@ -231,6 +243,15 @@ a person names that label.
 
 In a few lines: the PR link, the version change, what waits for them (kept edits, proposals, labels that differ, new
 keys, the own-workflows warning with its `ci.external` fix, the hosted-CI warning with its `ci.hosted: manual` fix, a human-gate or process change that needs the owner's OK), and the upstream drafts waiting for H9, if any.
+Say that the PR is not to be merged until its records are on it, also when the person merges it themselves
+(step 6, item 4).
+**The question that asks for the merge** is asked once the list of rule texts is complete (step 4, item 6). It names
+the PR, says "these are the rule texts that change", and shows that list: every row that asks something of people or
+agents, in the PR's words. The subjects of the update ("clean-up", "checks") do not stand in for the list: a yes to
+subjects left it open which rules it covered, and stopped the merges. Then record the question as shown and the answer
+word for word in a comment on the PR or its issue, put the link to it in each row it covers, and tick the rule-text
+criterion once references/pr-body.md › Rule texts allows it. Ask this also when the person gave a standing approval to
+merge updates: it covers no rule text they were not shown.
 When the PR body's "Before you merge: agent-token mode" asks for the token's Commit statuses permission and the new
 broker, say so first: both are the owner's steps, and they come before the merge.
 

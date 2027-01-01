@@ -289,7 +289,9 @@ because nothing wakes a headless run and nobody answers it:
 
 The runner posts its own short report on the status issue for every run (`report: status-issue`): the status, the
 caps, the ledger id, the worktree, the gate's verdict, and, when the run did not end with its own report, the run's
-final message. `report: none` keeps it to the local files.
+final message. `report: none` keeps it to the local files. It posts while the factory is paused too, for a run it refused
+or that ended during the pause: this report is one of the few things
+[still written while paused](../reference/board.md#pause).
 
 ## `back-off`
 
@@ -378,9 +380,11 @@ listed in the record. Nothing else is cleaned.
 1. **The emergency stop.** Its `factory-pause status`: exit 3 (paused) skips the repository; exit 1 (cannot tell),
    twice, skips it too and counts as an error.
 2. **Quarantine:** `factory-gc --apply --remove-worktrees --include-detached --min-age 4320`. Worktrees idle for 3
-   days move into `<git dir>/factory-gc-quarantine/`; nothing is deleted.
+   days move into `<git dir>/factory-gc-quarantine/`; nothing is deleted. A worktree that is there already without a
+   record is judged from scratch in the same step (see "When a run is stopped" below).
 3. **Purge:** `factory-gc --purge-quarantine --apply --min-age 10080`. What has rested 7 days untouched in quarantine
-   is deleted. It runs after a failed quarantine too: it only deletes what rested its time unchanged.
+   is deleted. The rest starts when the worktree is in quarantine and all checks there are done, never earlier; noting
+   that time in its record is the last step of the move. It runs after a failed quarantine too: it only deletes what rested its time unchanged.
 
 **What "unchanged" means.** Every file is compared by inode, size and change time with the record made when the worktree
 was quarantined, and so are its git dir, HEAD, branch and git status (the header of `core/bin/factory-gc` has the full
@@ -403,18 +407,82 @@ rule and what it does not see). Three cases a person meets:
   every folder without leaving out `.git` can write into quarantined worktrees. These are real changes, and kept.
 
 To free a kept worktree: look at it, then move it back with `git worktree move <its place in quarantine> <its old
-path>` (the `from` line of its `.info` record). A later run judges it from scratch, quarantines it with a new record and
-deletes it after its rest. Never edit a record by hand.
+path>` (the `from` line of its `.info` record). Do that only when nothing is at the old path: git moves it into a folder
+that is there. A later run judges it from scratch, quarantines it with a new record and deletes it after its rest. Never
+edit a record by hand; one that cannot be read may be moved away once its worktree was.
 
 `factory-gc` is the repository's installed `.factory/bin/factory-gc`, or `core/bin/factory-gc` for the core. It judges
 every worktree itself (clean, not in use, every commit on GitHub, its PR merged or closed; detached ones included) and
-never touches the main checkout or the checkout it runs from. A missing tool, a failed call or a summary line the
-script cannot read is an error for that repository; the others run on. Each `factory-gc` call is stopped after
-`--timeout-minutes` (default 180): SIGTERM to its process group, then, after `--grace-seconds` (default 60, 1 to
-300), SIGKILL to every member still there, even when the group's first process has already ended. Its last output
-is read for at most 10 seconds more, so a process outside the group that holds the output open cannot hold the run;
-the repository records the time-out as an error and the next one starts. One run at a time: a second
-`run` while one holds `~/.factory/gc-nightly/run.lock` exits 3.
+never touches the main checkout or the checkout it runs from.
+
+Another git repository in the worktree, also in a folder that git ignores, keeps the worktree when that repository has
+uncommitted work, commits that are on none of its remotes, or no commit yet, or git cannot tell. A clone with nothing of
+its own keeps nothing, and neither does a repository inside an ignored dependency folder. A folder that cannot be read
+keeps the worktree too. The log names each worktree that is kept for one of these reasons.
+
+A missing tool, a failed call or a summary line the script cannot read is an error for that repository; the others run on.
+One run at a time: a second `run` while one holds `~/.factory/gc-nightly/run.lock` exits 3.
+
+**The time limit.** Each `factory-gc` call gets `--timeout-minutes` (default 180). The clock stands still while the
+machine sleeps: it limits the work, not the hour of the day, so a machine that sleeps for half the night still does its
+180 minutes, and ends later.
+
+- **Shortly before the limit** (15 minutes, or a quarter of a limit shorter than an hour) the call is asked to stop: the
+  script makes a file that it named in `FACTORY_GC_STOP_FILE`, and `factory-gc` looks for it between two worktrees,
+  never in the middle of one. It then ends as usual, with its counts and how many worktrees are left. This is no error;
+  the next night goes on. `factory-gc` looks at every worktree before it moves the first, and that is not cut short.
+- **At the limit** a call that still runs is stopped: SIGTERM to its process group, then, after `--grace-seconds`
+  (default 60, 1 to 300), SIGKILL to every member still there, even when the group's first process has already ended.
+  Its last output is read for at most 10 seconds more, so a process outside the group that holds the output open cannot
+  hold the run. This is an error without counts, and the next repository starts. It happens when one worktree takes
+  longer than those 15 minutes, or when a repository's installed `factory-gc` is older than this rule and does not look
+  for the file: run `factory update` there.
+
+**When a run is stopped** by the limit, a signal, a restart or a machine that can start no more processes, whatever
+could not be checked is kept, and the next run clears up what was left halfway.
+
+| Left behind | What the next run does |
+| --- | --- |
+| A worktree in quarantine with its record, stopped before its rest was noted (the record is written just before the move, and says `rest pending` until all checks there are done) | the purge starts its rest, 7 full days from then, and later judges it like any other |
+| A record without a worktree, because the move had not begun | drops the record |
+| A worktree in quarantine without a record (an older version could leave one, and so can a move that git refuses to undo, because the worktree was locked meanwhile or another one is registered at its old path) | the quarantine step judges it from scratch where it is, by the rules for any worktree. When it qualifies, it gets a record and rests 7 days from then; its old path is not known. Otherwise the log says why, and what to do |
+| A deleted worktree whose git dir, branch or record is still there, and whose record says `gone worktree` (the run writes that line as soon as the worktree is removed) | the purge deletes the rest: the git dir when it is the recorded one, whole, and its HEAD and branch did not change, the branch when it still points at the recorded commit and no worktree uses it, then the record. When the git dir is only half there, or something changed, nothing more is deleted: the log says so once, git dir and branch are left alone, and the record goes: no error |
+| A record whose worktree is gone, without that line (somebody moved or removed the folder, or a run was cut off at that very moment) | the same: nothing is deleted, the log says so once, git dir and branch are left alone, and the record goes: no error. A folder that was moved by hand is found again by git after `git worktree repair`, run inside it |
+| A worktree whose deletion had begun (`.factory-gc-trash.<number>`) | the purge puts it back under its name and judges it again. Untouched, it rests 7 full days again, from then on, and is then deleted. Partly deleted, it is kept, and the log says each night that its deletion did not finish and what is seen now |
+| A part of a dependency folder, inside its worktree (`.factory-gc-trash.<number>`; only `factory-gc --apply` without `--remove-worktrees` frees such folders, so not this job) | nothing is done with it, since files of somebody else may be in it by now. git mostly shows it as untracked work, and then its worktree is kept, and the log names both each night, with what to do. Where git ignores it, it goes with its worktree, like any ignored file |
+| Lock files of the stopped run | released when they are over an hour old and a list of processes that could be read in full does not hold that run |
+| A worktree that git looks for elsewhere, because its own move was cut off | kept, and the log names that other place |
+
+`git gc` clears the git dir of a worktree that is gone, by default after three months.
+
+**When `lsof` fails**, twice in a row, its list of running processes may be cut short. `factory-gc` then changes nothing and
+ends with an error, since it cannot tell what is in use; when that happens in the middle of a run, the worktree at hand is
+kept.
+
+**What the log says about a worktree or a record that stays:** where it is, what this run read, and in words what a
+person can do. It holds no command, because it is read later, when things may have changed. The words are one of these:
+
+- **Look at it and move it to a folder of your own:** it changed, git or `factory-gc` cannot judge it there, or its
+  record does not fit. git moves a worktree that it still knows (`git worktree move`); one that was moved by hand is
+  found again after `git worktree repair`, run inside it. Then the next purge is done with it.
+- **Leave it where it is:** it has submodules. git cannot move such a worktree, and a move by hand can lose work: what
+  was never pushed from a submodule is kept in the worktree's git dir, which `git gc` clears once the worktree is not
+  at its place. Push it first.
+- **Push from there what you want to keep, or move that repository to a folder of your own:** the worktree is not in
+  quarantine, and holds another git repository, which the log names, with something that may be nowhere else.
+- **Make a folder or file readable:** the log names it. This comes before every other answer, since nothing else can be
+  told until then. Move nothing.
+- **Wait until no git and no `factory-gc` is at work:** a lock file is there, or a private name of a run that did not
+  finish. What is still there afterwards was left behind, and can be moved away.
+- **The next run looks again:** it is in use, locked with `git worktree lock`, or changed during the check, or git
+  could not say what it tracks in it, or the disk's own id could not be read just then. When that last one comes back
+  every night, treat it as a record that does not fit.
+
+When the whole repository was moved to another path, git no longer finds its quarantined worktrees. `git worktree
+repair <its place in quarantine>` links one again, and the next purge judges it.
+
+A second signal does not break off the cleaning up of a stopped run (its locks, its temporary folder, the commands it
+started).
 
 `--dry-run` makes the same calls without `--apply`, changes nothing and writes its own record (`last-dry-run.json`),
 so the last real run's record stays.
@@ -429,7 +497,7 @@ so the last real run's record stays.
 
 | Key | What |
 | --- | --- |
-| `schema` | `1`; a change of shape raises it |
+| `schema` | `1`; a change that an older reader cannot read raises it, a new key does not |
 | `dry_run` | `false` (`true` in `last-dry-run.json`) |
 | `started`, `finished` | ISO 8601 local time with offset, to the second |
 | `status` | `ok`, or `errors` when the run or any repository had an error |
@@ -448,7 +516,9 @@ Each entry of `repos`:
 | `started`, `finished` | as above |
 | `status` | `done`, `paused`, `pause-unknown` or `error` |
 | `quarantined`, `quarantine_refused` | worktrees moved into quarantine, and those `factory-gc` refused at its last check |
+| `quarantine_left` | eligible worktrees the quarantine step did not come to because its time was up; `0` when it came to all. Not in records from before this key |
 | `purged`, `purge_waiting`, `purge_kept` | quarantined worktrees deleted, still resting, kept because they changed |
+| `purge_left` | the same as `quarantine_left`, for the purge: quarantined worktrees it did not look at |
 | `free_mb_before`, `free_mb_after`, `freed_mb` | the disk's free space around the purge as `factory-gc` reports it, and the difference. Other writes to the disk move it too, so it can be below zero; `null` when nothing was deleted or in a dry run |
 | `errors` | one line per error, from the step and `factory-gc`'s last output line; `[]` when none |
 
@@ -559,7 +629,7 @@ On 17 Nov 2026, on the owner's Mac, with Claude Code 2.1.322 and codex-cli 0.167
 - `runtime/headless/factory-gc-nightly.test.sh` (the nightly clean-up, with a fake `factory-gc`, a fake
   `factory-pause` and stub `launchctl` and `plutil`): which repositories, the flags and their order, the root checkout
   as the place each call runs from, the pause and a pause that cannot be read, an error or a time-out in one
-  repository while the others run, the record and the log, one run at a time, a dry run, the launchd job, install
+  repository while the others run, a call that stops in time with its counts, the record and the log, one run at a time, a dry run, the launchd job, install
   (refused from a linked worktree) and uninstall. Not yet run for real on a machine (the check before the first real
   run above);
 - `core/bin/factory-gc.test.sh`: a worktree made as the runner makes it, outside the repository, is kept while locked

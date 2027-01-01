@@ -27,7 +27,9 @@
 #     `factory-github issue-list`, and judges its JSON by the same rules (needs jq). The broker refuses a call made
 #     from inside the sandbox, which includes this script's own call, so a sandboxed agent runs the read itself,
 #     as a plain command, and passes the file it printed:
-#         <bin>/factory-github issue-list --label factory:status --state open --limit 2 --out pause.json
+#         <bin>/factory-github issue-list --label factory:status --state open --limit 2 --out pause-1.json
+#     The broker writes no file twice, so each check reads into a new name: pause-2.json, pause-3.json, and so on. A
+#     name it refuses as taken only needs the next number. Then:
 #         factory-pause status --from <the path it printed>
 #     The file must sit directly in this checkout's own broker export folder, which this script works out as the
 #     broker does (no broker verb prints it): the machine list github.json next to the broker's bin/ folder, its
@@ -56,6 +58,13 @@ FRESH_MINUTES=5
 
 usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; }
 die() { echo "factory-pause: $*" >&2; exit 1; }
+# shell_word TEXT: TEXT as one word to paste into a shell: itself when it is plain, else in single quotes.
+shell_word() {
+  case $1 in
+    '' | *[!A-Za-z0-9_./:@%+,-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 
 # Progress lines on stderr (factory-progress.sh next to this file: on for a terminal; FACTORY_PROGRESS=1/0 forces them).
 here=$(cd -P "$(dirname "$0")" 2> /dev/null && pwd -P) || here=.
@@ -184,13 +193,13 @@ export_dir() {
 
 # --- mode on or staged ---------------------------------------------------------------------------------------------
 if [ "$mode" != off ]; then
-  bin=${fg%/*}
+  broker=$(shell_word "${fg%/*}/factory-github")   # as printed in a command to paste
   if [ "$cmd" != status ]; then
     die "refused: agent-token mode is $mode here, so plain gh carries no login and nothing was changed. A person runs
   factory-pause $cmd --repo OWNER/NAME
 from their own terminal, outside every checkout of this project (there plain gh uses their login), or, from the
 project's root checkout,
-  $bin/factory-github issue-labels <N> $([ "$cmd" = on ] && echo --add || echo --remove) $PAUSED
+  $broker issue-labels <N> $([ "$cmd" = on ] && echo --add || echo --remove) $PAUSED
 with <N> the status issue, and then checks with factory-pause status"
   fi
   [ -z "$repo" ] || die "--repo does not work in agent-token mode: the broker reads only this checkout's repository"
@@ -215,7 +224,8 @@ agent-token mode the broker reads only the checkout's own repository. Run factor
 checkout"
       die "could not read the status issue \
 (factory-github failed). Inside the sandbox it refuses calls from scripts; run it yourself as a plain command:
-  $bin/factory-github issue-list --label $STATUS --state open --limit 2 --out pause.json
+  $broker issue-list --label $STATUS --state open --limit 2 --out pause-1.json
+(the broker writes no file twice: a name it refuses as taken needs the next number, pause-2.json and so on),
 then: factory-pause status --from <the path it printed>"
     }
   fi

@@ -249,8 +249,12 @@ Not paused only when the query succeeded and the file holds **exactly one line**
 failed query, an empty file (no status issue), two lines (several status issues; a person keeps one), or a line
 that is not a number, one space and exactly `true` or `false`. Only the user sets or clears the label.
 
-**What is still written while paused**, and nothing else: a stopping child's paused report, and the lead's status
-update. `factory status` posts it with the **Paused** line first; when the pause cannot be read, it posts nothing.
+**What is still written while paused**, and nothing else:
+
+- a stopping child's paused report;
+- the headless runner's own short report on the status issue, for a run it refused or that ended while paused;
+- the lead's status update. `factory status` posts it with the **Paused** line first; when the pause cannot be read, it
+  posts nothing.
 
 ### How a pause check guards a step
 
