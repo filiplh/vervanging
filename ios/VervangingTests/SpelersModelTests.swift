@@ -149,6 +149,95 @@ struct SpelersModelTests {
         }
     }
 
+    // MARK: - The way to Match (#304)
+
+    @Test(arguments: [
+        (true, true, MatchShortcut.running(block: 5), "Terug naar de match · Blok 5"),
+        (true, false, .running(block: 5), "Terug naar de match · Blok 5"),
+        (false, true, .result, "Bekijk resultaat"),
+        (false, false, .setup, "Naar Match"),
+    ])
+    func theShortcutFollowsTheMatch(isRunning: Bool, keepsResult: Bool, expected: MatchShortcut, title: String) {
+        let shortcut = MatchShortcut(isRunning: isRunning, block: 5, keepsResult: keepsResult)
+        #expect(shortcut == expected)
+        #expect(shortcut.title == title)
+    }
+
+    /// Setup needs five players; a match that runs or has ended keeps its own.
+    @Test func onlyNaarMatchNeedsFivePlayers() {
+        #expect((0...6).map { MatchShortcut.setup.isAvailable(players: $0) } == [false, false, false, false, false, true, true])
+        #expect(MatchShortcut.running(block: 3).isAvailable(players: 0))
+        #expect(MatchShortcut.result.isAvailable(players: 0))
+    }
+
+    @Test(arguments: [(0, "Nog geen matchen"), (1, "1 match"), (6, "6 matchen")])
+    func theSummaryCountsTheMatches(count: Int, text: String) {
+        #expect(SpelersModel.matchesText(count) == text)
+    }
+
+    // MARK: - What is typed through a fold (#304)
+
+    @Test func aTypedPlayerMovesFromTheAddSheetToTheFormAndBack() {
+        let model = model([("Gwen", "7")])
+        model.startAdding()
+        model.addName = "Lotte"
+        model.layoutChanged(isWide: true)
+        #expect(!model.adding, "the wide layout has no add sheet")
+        #expect(model.addName == "Lotte")
+        model.addNumber = "12"
+        model.layoutChanged(isWide: false)
+        #expect(model.adding, "back on the phone the sheet opens with what was typed")
+        #expect(model.submitTyped())
+        #expect(model.roster.players.map(\.name) == ["Gwen", "Lotte"])
+        #expect(model.addName.isEmpty && model.addNumber.isEmpty, "ready for the next player")
+        #expect(model.adding, "the sheet stays open for the next player")
+    }
+
+    @Test func anUntouchedFormOpensNoSheetAfterAFold() {
+        let model = model([("Gwen", "7")])
+        model.layoutChanged(isWide: true)
+        model.layoutChanged(isWide: false)
+        #expect(!model.adding)
+    }
+
+    @Test func aRefusedEntryAndItsReasonStayThroughAFold() {
+        let model = model([("Gwen", "7")])
+        model.layoutChanged(isWide: true)
+        model.addName = "Lotte"
+        model.addNumber = "07"
+        #expect(!model.submitTyped())
+        model.layoutChanged(isWide: false)
+        #expect(model.addName == "Lotte" && model.addNumber == "07")
+        #expect(model.message == "Rugnummer 07 is al van Gwen.")
+    }
+
+    @Test func aChangedNameStaysThroughAFoldAndClosingTheAddSheetDropsItsEntry() {
+        let model = model([("Gwen", "7"), ("Lotte", "12")])
+        model.startAdding()
+        model.addName = "Mi"
+        model.stopAdding()
+        #expect(!model.adding && model.addName.isEmpty, "closing the sheet drops what was not added")
+
+        model.startEditing(model.roster.players[1])
+        #expect(model.editName == "Lotte" && model.editNumber == "12")
+        model.editName = "Lotje"
+        model.layoutChanged(isWide: true)
+        model.layoutChanged(isWide: false)
+        #expect(model.editing?.name == "Lotte", "still being edited, not saved")
+        #expect(model.editName == "Lotje")
+        #expect(!model.adding, "only the edit sheet opens")
+        #expect(model.saveTyped())
+        #expect(model.roster.players[1] == Player(id: 2, name: "Lotje", number: "12"))
+    }
+
+    @Test func removingThePlayerBeingEditedClosesTheForm() {
+        let model = model([("Gwen", "7"), ("Lotte", "12")])
+        model.startEditing(model.roster.players[1])
+        model.remove(model.roster.players[1])
+        #expect(model.editing == nil)
+        #expect(model.roster.players.map(\.name) == ["Gwen"])
+    }
+
     // MARK: - The season bar's length (#177)
 
     /// `PlayerRow.barFraction`: the share of the Seizoen column a player's bar fills, the player's total over the

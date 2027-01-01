@@ -98,6 +98,30 @@ extension XCUIApplication {
     }
 }
 
+/// Spelers' own way to Match (#304): the one action at the bottom of the screen.
+extension XCUIApplication {
+    /// The button: "Naar Match", "Terug naar de match · Blok 5" or "Bekijk resultaat".
+    @MainActor var matchShortcut: XCUIElement { buttons["spelers.match"] }
+
+    /// Waits until the button reads `title`, can be tapped (or not, with `enabled` false) and is on screen.
+    @MainActor func expectMatchShortcut(_ title: String, enabled: Bool = true, file: StaticString = #filePath,
+                                        line: UInt = #line) {
+        let button = matchShortcut
+        XCTAssertTrue(button.waitUntil(NSPredicate(format: "label == %@", title)),
+                      "Spelers' action reads \(button.exists ? button.label : "nothing"), not \(title)", file: file, line: line)
+        XCTAssertEqual(button.isEnabled, enabled, "\(title) can\(enabled ? "" : "not") be tapped", file: file, line: line)
+    }
+
+    /// Checks the button's words and taps it. The Match tab is selected afterwards; the caller checks which screen came.
+    @MainActor func tapMatchShortcut(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        expectMatchShortcut(title, file: file, line: line)
+        matchShortcut.waitUntilStill()
+        matchShortcut.tap()
+        XCTAssertTrue(tabButton("Match").waitUntil(NSPredicate(format: "isSelected == true")),
+                      "\(title) selects the Match tab", file: file, line: line)
+    }
+}
+
 /// Waits that answer at once when the thing is already there (#287).
 ///
 /// `waitForExistence(timeout:)` and `XCTNSPredicateExpectation` do their first check a full second after they start,

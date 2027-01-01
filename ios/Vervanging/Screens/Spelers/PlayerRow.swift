@@ -10,13 +10,18 @@ struct PlayerColumns {
     static let spacing: CGFloat = 8
     /// One row button (Wijzig, Verwijder): a 44 pt tap target (#167).
     static let button: CGFloat = 44
-    /// The two row buttons together, the width the header leaves empty above them.
-    static let actions: CGFloat = 2 * button
+    /// Whether the rows offer Verwijder beside Wijzig: on the phone layout. Beside the list of the wide layout the edit
+    /// form has it (#304), which leaves the narrower rows room for the name.
+    var removes = true
+    /// From XXXL the name gets the full width beside the jersey, with minutes and actions below.
+    var stacked = false
+    /// The row buttons together, the width the header leaves empty above them.
+    var actions: CGFloat { removes ? 2 * Self.button : Self.button }
 }
 
 /// The column labels over the players (#177, plan decision #49): Nr, Naam and Seizoen, the only new copy on this
 /// screen (decision #52). Muted labels on the page. Hidden from VoiceOver: each row's number, name and season time
-/// carry their own labels. At the accessibility sizes the rows stack and this header is left out.
+/// carry their own labels. When the rows stack this header is left out.
 struct PlayerColumnsHeader: View {
     let columns: PlayerColumns
 
@@ -25,7 +30,7 @@ struct PlayerColumnsHeader: View {
             Text("Nr").frame(width: columns.number, alignment: .leading)
             Text("Naam").frame(maxWidth: .infinity, alignment: .leading)
             Text("Seizoen").frame(width: columns.minutes, alignment: .trailing)
-            Color.clear.frame(width: PlayerColumns.actions, height: 1)
+            Color.clear.frame(width: columns.actions, height: 1)
         }
         .wisselLabel(.caption)
         .foregroundStyle(WisselColors.muted)
@@ -34,7 +39,7 @@ struct PlayerColumnsHeader: View {
     }
 }
 
-/// One player in the Wisselbord look (#177, plan decision #49): the jersey number big in Compressed Black, the name,
+/// One player in the Wisselbord look (#177, plan decision #49): the number on a jersey (#304, ``JerseyMark``), the name,
 /// the season total with a bar, and Wijzig and Verwijder as visible buttons (not only a swipe, spike W5). Ink and
 /// muted on the page, the bar in the amber text tint (it shows time). No glass: glass stays in the bars (decision #37).
 ///
@@ -50,17 +55,16 @@ struct PlayerRow: View {
     let onEdit: () -> Void
     let onRemove: () -> Void
 
-    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var barHeight: CGFloat = 4
 
     var body: some View {
-        if typeSize.isAccessibilitySize { stacked } else { inline }
+        if columns.stacked { stacked } else { inline }
     }
 
-    /// The usual sizes: one line of columns, the name wrapping to two lines when long (#60).
+    /// The usual sizes keep the columns, letting long names wrap as far as needed.
     private var inline: some View {
         HStack(spacing: PlayerColumns.spacing) {
-            numberAndName(nameLines: 2)
+            numberAndName
             VStack(alignment: .trailing, spacing: 4) {
                 total
                 bar.frame(width: columns.minutes)
@@ -70,19 +74,18 @@ struct PlayerRow: View {
         }
     }
 
-    /// The accessibility sizes: the number and the whole name on the first line, then the season total with its
+    /// From XXXL, the number and the whole name come first, then the season total with its
     /// label and bar, and the buttons, so a long name and the minutes stay readable (#177).
     private var stacked: some View {
         VStack(alignment: .leading, spacing: 6) {
-            numberAndName(nameLines: nil)
+            numberAndName
             HStack(spacing: PlayerColumns.spacing) {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("Seizoen")
-                            .wisselLabel(.caption)
-                            .foregroundStyle(WisselColors.muted)
-                            .accessibilityHidden(true)
-                        total
+                    // One above the other where they do not fit side by side: the largest sizes in the narrower list of
+                    // the wide layout.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) { totalLabel; total.fixedSize() }
+                        VStack(alignment: .leading, spacing: 0) { totalLabel; total.minimumScaleFactor(0.6) }
                     }
                     bar.frame(width: columns.minutes)
                 }
@@ -92,16 +95,20 @@ struct PlayerRow: View {
         }
     }
 
-    private func numberAndName(nameLines: Int?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: PlayerColumns.spacing) {
-            Text(verbatim: player.number)
-                .font(WisselType.number(.largeTitle))
-                .lineLimit(1)
-                .frame(minWidth: nameLines == nil ? nil : columns.number, alignment: .leading)
+    private var totalLabel: some View {
+        Text("Seizoen")
+            .wisselLabel(.caption)
+            .lineLimit(1)
+            .foregroundStyle(WisselColors.muted)
+            .accessibilityHidden(true)
+    }
+
+    private var numberAndName: some View {
+        HStack(spacing: PlayerColumns.spacing) {
+            JerseyMark(number: player.number, size: columns.number)
             Text(verbatim: player.name)
                 .font(WisselType.name())
-                .lineLimit(nameLines)
-                .fixedSize(horizontal: false, vertical: nameLines == nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .foregroundStyle(WisselColors.ink)
@@ -126,7 +133,7 @@ struct PlayerRow: View {
         let fraction = Self.barFraction(seconds, top: top)
         return Capsule()
             .fill(WisselColors.signalText)
-            .scaleEffect(x: fraction, y: 1, anchor: typeSize.isAccessibilitySize ? .leading : .trailing)
+            .scaleEffect(x: fraction, y: 1, anchor: columns.stacked ? .leading : .trailing)
             .frame(height: barHeight)
             .accessibilityHidden(true)
     }
@@ -143,23 +150,25 @@ struct PlayerRow: View {
     /// Lotte" and "Verwijder #4 Lotte", as the web app does since #205, so no two buttons share a name (#180).
     private var actions: some View {
         let label = "#\(player.number) \(player.name)"
-        return HStack(spacing: 0) {
+        return HStack(spacing: columns.stacked ? 8 : 0) {
             Button(action: onEdit) {
                 Label("Wijzig", systemImage: "pencil")
                     .labelStyle(.iconOnly)
-                    .frame(width: PlayerColumns.button, height: PlayerColumns.button)
+                    .frame(minWidth: PlayerColumns.button, minHeight: PlayerColumns.button)
                     .contentShape(.rect)
             }
             .accessibilityLabel(Text("Wijzig \(label)"))
             .accessibilityIdentifier("spelers.edit.\(player.number)")
-            Button(action: onRemove) {
-                Label("Verwijder", systemImage: "trash")
-                    .labelStyle(.iconOnly)
-                    .frame(width: PlayerColumns.button, height: PlayerColumns.button)
-                    .contentShape(.rect)
+            if columns.removes {
+                Button(action: onRemove) {
+                    Label("Verwijder", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: PlayerColumns.button, minHeight: PlayerColumns.button)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel(Text("Verwijder \(label)"))
+                .accessibilityIdentifier("spelers.remove.\(player.number)")
             }
-            .accessibilityLabel(Text("Verwijder \(label)"))
-            .accessibilityIdentifier("spelers.remove.\(player.number)")
         }
         .buttonStyle(.borderless)
         .foregroundStyle(WisselColors.ink)

@@ -980,6 +980,321 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertTrue(waitUntil { !canvas.exists }, "\(name): the setup's canvas closes")
     }
 
+    // MARK: - Spelers in the wide layout (#304)
+
+    /// ⚠ The inner screen upright and turned, in the whole-app debug canvas (a stand-in, not an unfolded Duo): the season
+    /// summary and the players stand beside the form, with Naar Match under both and clear of the tabs. A tap on a
+    /// pencil puts the player in the form, with the number and the name on the preview; + goes back to adding; Naar
+    /// Match opens the setup.
+    @MainActor
+    func testTheUprightInnerScreenShowsTheFormBesideThePlayers() throws {
+        try checkInnerSpelers(Self.uprightCanvas, name: "upright")
+    }
+
+    @MainActor
+    func testTheTurnedInnerScreenShowsTheFormBesideThePlayers() throws {
+        try skipWhereTheScreenDoesNotTurn()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        try checkInnerSpelers(Self.turnedCanvas, name: "turned")
+    }
+
+    @MainActor private func checkInnerSpelers(_ spec: String, name: String) throws {
+        try plantRoster(12)
+        app.launchEnvironment["VERVANGING_CANVAS"] = spec
+        app.launchEnvironment["VERVANGING_CANVAS_ROOT"] = "1"
+        app.launch()
+        let canvas = app.windows["debug.canvas.root"]
+        XCTAssertTrue(canvas.appears(timeout: 10), "the canvas opens")
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        if spec == Self.uprightCanvas { try skipWhereTheScreenCutsTheUprightCanvas() }
+        canvas.waitUntilStill()
+        let edit = app.buttons["spelers.edit.4"], preview = app.descendants(matching: .any)["spelers.preview"]
+        let add = app.textFields["spelers.name"], shortcut = app.matchShortcut
+        XCTAssertTrue(add.appears(timeout: 5), "the add form is there without a sheet")
+        XCTAssertTrue(edit.appears(timeout: 5))
+        XCTAssertGreaterThanOrEqual(add.frame.minX, edit.frame.maxX, "\(name): the form stands beside the players")
+        XCTAssertFalse(app.buttons["spelers.remove.4"].exists, "Verwijder is in the form")
+        app.expectMatchShortcut("Naar Match")
+        save("inner-spelers-\(name)-add")
+        for element in [app.buttons["spelers.season"], preview, add, app.buttons["spelers.submit"], shortcut] {
+            XCTAssertTrue(canvas.frame.insetBy(dx: -0.5, dy: -0.5).contains(element.frame),
+                          "\(name): \(element) is in view: \(element.frame) in \(canvas.frame)")
+        }
+        XCTAssertLessThanOrEqual(app.buttons["spelers.submit"].frame.maxY, shortcut.frame.minY, "the form ends above it")
+        for title in ["Spelers", "Match"] {
+            XCTAssertFalse(shortcut.frame.intersects(app.tabButton(title).frame), "\(name): clear of \(title)")
+        }
+
+        tapWhereDrawn(edit)
+        let field = app.textFields["spelers.sheet.name"]
+        XCTAssertTrue(field.appears(timeout: 5), "the pencil opens the edit form")
+        XCTAssertEqual(field.value as? String, "Lotte")
+        XCTAssertEqual(preview.label, "#4 Lotte")
+        XCTAssertGreaterThanOrEqual(field.frame.minX, edit.frame.maxX, "beside the players")
+        XCTAssertTrue(app.buttons["spelers.sheet.remove"].exists)
+        save("inner-spelers-\(name)-edit")
+        tapWhereDrawn(app.buttons["spelers.add"])
+        XCTAssertTrue(add.appears(timeout: 5), "+ goes back to adding")
+
+        // Adding puts the keyboard up for the name, and the action steps aside; without it the action is back.
+        let done = app.buttons["spelers.keyboardDone"]
+        XCTAssertTrue(waitUntil { self.hasFocus(add) }, "+ focuses the new player's name")
+        XCTAssertTrue(done.appearsAndStill(timeout: 5))
+        XCTAssertTrue(shortcut.waitUntilGone())
+        save("inner-spelers-\(name)-plus")
+        tapWhereDrawn(done)
+        XCTAssertTrue(shortcut.appears(timeout: 5))
+        shortcut.waitUntilStill()
+        tapWhereDrawn(shortcut)
+        XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5), "\(name): Naar Match opens the setup")
+        XCTAssertTrue(app.buttons["setup.start"].appears(timeout: 5))
+    }
+
+    /// In the scaled canvas XCUITest reads the app's controls as not hittable, so a tap goes to where one is drawn.
+    @MainActor private func tapWhereDrawn(_ element: XCUIElement) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    /// The + must focus the add field in a normal window as well as in the debug canvas.
+    @MainActor
+    func testPlusFocusesTheNewNameAfterEditingBesideTheRoster() throws {
+        try plantRoster(4)
+        try launchOnWideSpelers()
+        openEditor("4")
+        app.buttons["spelers.add"].tap()
+        let field = app.textFields["spelers.name"]
+        XCTAssertTrue(field.appears(timeout: 5))
+        XCTAssertTrue(waitUntil { self.hasFocus(field) })
+        XCTAssertTrue(app.matchShortcut.waitUntilGone())
+        app.typeText("Roos")
+        XCTAssertEqual(field.value as? String, "Roos")
+        save("wide-spelers-plus")
+        app.buttons["spelers.keyboardDone"].tap()
+        app.expectMatchShortcut("Naar Match", enabled: false)
+    }
+
+    /// The form beside the list does what the sheets do, on a turned phone with the threshold lowered (a stand-in for
+    /// the inner screen): one player after another with the focus back on the name, the refusals, Annuleren, Bewaren, a
+    /// removal that asks first, and Klaar that takes the keyboard down. Naar Match steps aside while typing.
+    @MainActor
+    func testTheFormBesideThePlayersAddsEditsAndRemoves() throws {
+        try plantRoster(4)
+        try launchOnWideSpelers()
+        app.expectMatchShortcut("Naar Match", enabled: false)
+        let name = app.textFields["spelers.name"], number = app.textFields["spelers.number"]
+        let keyboard = app.keyboards.firstMatch
+
+        type("Fleur", in: name)
+        XCTAssertTrue(app.matchShortcut.waitUntilGone(), "the action steps aside while typing")
+        // The return key goes on to the number: on a turned phone, lower than the inner screen, the bar over the keyboard
+        // covers the field below the one being typed in.
+        app.typeText("\n")
+        XCTAssertTrue(waitUntil { self.hasFocus(number) }, "the return key goes on to the number")
+        app.typeText("2")
+        app.buttons["spelers.keyboardSubmit"].tap()
+        XCTAssertTrue(waitUntil { (name.value as? String) == "Voornaam" }, "the form is empty for the next player")
+        XCTAssertTrue(waitUntil { self.hasFocus(name) }, "with the focus on the name")
+        XCTAssertTrue(spelersRow("2").waitUntil(NSPredicate(format: "label == %@", "#2 Fleur")))
+
+        // A taken number is refused, and what was typed stays.
+        let refusal = app.staticTexts["spelers.entryMessage"]
+        app.typeText("Saar\n")
+        XCTAssertTrue(waitUntil { self.hasFocus(number) })
+        app.typeText("2")
+        app.buttons["spelers.keyboardSubmit"].tap()
+        XCTAssertTrue(refusal.waitUntil(NSPredicate(format: "label == %@", "Rugnummer 2 is al van Fleur.")), "refused")
+        XCTAssertEqual(name.value as? String, "Saar")
+        XCTAssertEqual(number.value as? String, "2")
+        app.buttons["spelers.keyboardDone"].tap()
+        XCTAssertTrue(keyboard.waitUntilGone(), "Klaar takes the keyboard down")
+        app.expectMatchShortcut("Naar Match")
+
+        // Annuleren drops a change; Bewaren keeps it; the typed new player waits all the while.
+        openEditor("2")
+        let editName = app.textFields["spelers.sheet.name"]
+        type("Iemand", in: editName)
+        XCTAssertEqual(app.descendants(matching: .any)["spelers.preview"].label, "#2 Iemand", "the preview follows")
+        app.buttons["spelers.sheet.keyboardDone"].tap()
+        XCTAssertTrue(keyboard.waitUntilGone())
+        tapInEditor(app.buttons["spelers.sheet.cancel"])
+        XCTAssertTrue(editName.waitUntilGone())
+        XCTAssertEqual(spelersRow("2").label, "#2 Fleur")
+        XCTAssertEqual(name.value as? String, "Saar", "the new player's name is still there")
+        openEditor("2")
+        type("Fleurtje", in: editName)
+        app.buttons["spelers.sheet.keyboardDone"].tap()
+        XCTAssertTrue(keyboard.waitUntilGone())
+        tapInEditor(app.buttons["spelers.sheet.save"])
+        XCTAssertTrue(spelersRow("2").waitUntil(NSPredicate(format: "label == %@", "#2 Fleurtje")))
+
+        // A removal asks first.
+        openEditor("2")
+        tapInEditor(app.buttons["spelers.sheet.remove"])
+        let alert = app.alerts["#2 Fleurtje verwijderen?"]
+        XCTAssertTrue(alert.appears(timeout: 5))
+        alert.buttons["Annuleren"].tap()
+        XCTAssertTrue(alert.waitUntilGone())
+        XCTAssertTrue(editName.exists, "Annuleren keeps the player and the form")
+        tapInEditor(app.buttons["spelers.sheet.remove"])
+        XCTAssertTrue(alert.appears(timeout: 5))
+        alert.buttons["Verwijder"].tap()
+        XCTAssertTrue(spelersRow("2").waitUntilGone(), "removed")
+        XCTAssertTrue(name.appears(timeout: 5), "the add form is back")
+    }
+
+    /// What is typed survives a fold (#304), with the thresholds lowered so a turn changes the layout as a fold does (a
+    /// stand-in): a new player typed in the sheet stands in the form beside the list, is completed there, and is back in
+    /// the sheet on the phone layout, where it can be added. The same for a player being edited. An untouched form opens
+    /// no sheet, and the action to Match stays.
+    @MainActor
+    func testAFoldKeepsWhatIsTypedOnSpelers() throws {
+        try plantRoster(12)
+        lowerTheThresholds()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        app.waitUntilOnScreen()
+        try skipWhereTheScreenDoesNotTurn()
+        let sheetDone = app.buttons["spelers.addSheet.done"], editor = app.scrollViews["spelers.editor"]
+        let name = app.textFields["spelers.name"], number = app.textFields["spelers.number"]
+
+        // Adding.
+        app.buttons["spelers.add"].tap()
+        XCTAssertTrue(sheetDone.appearsAndStill(timeout: 5))
+        type("Fleur", in: name)
+        try turnToLandscape()
+        XCTAssertTrue(editor.appears(timeout: 5), "the form stands beside the list")
+        XCTAssertTrue(sheetDone.waitUntilGone(), "without the sheet")
+        // The sheet's own fields are in the tree until it has slid away.
+        XCTAssertTrue(waitUntil { self.app.textFields.matching(identifier: "spelers.name").count == 1 }, "one form")
+        XCTAssertEqual(name.value as? String, "Fleur", "with the name typed in the sheet")
+        save("fold-spelers-add-wide")
+        tapInEditor(number)
+        XCTAssertTrue(waitUntil { self.hasFocus(number) })
+        app.typeText("16")
+        turnUpright()
+        XCTAssertTrue(sheetDone.appearsAndStill(timeout: 5), "back in the sheet")
+        XCTAssertTrue(editor.waitUntilGone(), "and only there")
+        XCTAssertEqual(name.value as? String, "Fleur")
+        XCTAssertEqual(number.value as? String, "16")
+        save("fold-spelers-add-phone")
+        app.buttons["spelers.submit"].tap()
+        XCTAssertTrue(waitUntil { (name.value as? String) == "Voornaam" }, "added")
+        sheetDone.tap()
+        XCTAssertTrue(sheetDone.waitUntilGone())
+
+        // Nothing typed: no sheet after a fold and back.
+        try turnToLandscape()
+        XCTAssertTrue(name.appears(timeout: 5))
+        turnUpright()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(sheetDone.exists, "an untouched form opens no sheet")
+        XCTAssertTrue(app.matchShortcut.isHittable, "Naar Match is there")
+
+        // Editing.
+        openEditor("4")
+        let editName = app.textFields["spelers.sheet.name"]
+        type("Lotje", in: editName)
+        try turnToLandscape()
+        XCTAssertTrue(editor.appears(timeout: 5))
+        XCTAssertTrue(waitUntil { self.app.textFields.matching(identifier: "spelers.sheet.name").count == 1 }, "one form")
+        XCTAssertTrue(waitUntil { (editName.value as? String) == "Lotje" }, "the changed name stands in the form")
+        XCTAssertEqual(spelersRow("4").label, "#4 Lotte", "not saved yet")
+        save("fold-spelers-edit-wide")
+        turnUpright()
+        XCTAssertTrue(app.buttons["spelers.sheet.save"].appearsAndStill(timeout: 5), "back in the sheet")
+        XCTAssertTrue(editor.waitUntilGone(), "and only there")
+        XCTAssertEqual(editName.value as? String, "Lotje")
+        app.buttons["spelers.sheet.save"].tap()
+        XCTAssertTrue(spelersRow("4").waitUntil(NSPredicate(format: "label == %@", "#4 Lotje")), "saved")
+    }
+
+    /// Editing a row far down the list beside the form leaves the list where it was, and a turn to the phone layout and
+    /// back keeps the coach far down the list too.
+    @MainActor
+    func testTheListKeepsItsPlaceBesideTheFormAndThroughAFold() throws {
+        try plantRoster(12)
+        try launchOnWideSpelers()
+        let list = app.collectionViews.firstMatch
+        let last = app.buttons["spelers.edit.23"]
+        reveal(last, in: list)
+        settle(last)
+        let before = last.frame.minY
+        last.tap()
+        XCTAssertTrue(app.textFields["spelers.sheet.name"].appears(timeout: 5))
+        tapInEditor(app.buttons["spelers.sheet.cancel"])
+        XCTAssertTrue(app.textFields["spelers.name"].appears(timeout: 5))
+        XCTAssertEqual(last.frame.minY, before, accuracy: 1, "the list is where it was")
+
+        turnUpright()
+        XCTAssertTrue(waitUntil { !self.app.scrollViews["spelers.editor"].exists }, "the phone layout")
+        // The list makes a row only near the screen: from the top, the last of twelve does not exist.
+        XCTAssertTrue(last.exists, "the list did not jump back to the top")
+    }
+
+    @MainActor private func lowerTheThresholds() {
+        app.launchEnvironment["VERVANGING_WIDE_LAYOUT_MIN"] = "500x0"
+        app.launchEnvironment["VERVANGING_TABS_INNER_MIN"] = "500x0"
+    }
+
+    /// Opens Spelers on a turned phone with the inner screen's thresholds lowered: the form beside the list.
+    @MainActor private func launchOnWideSpelers() throws {
+        lowerTheThresholds()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        app.waitUntilOnScreen()
+        try turnToLandscape()
+        XCTAssertTrue(app.scrollViews["spelers.editor"].appears(timeout: 5), "the form stands beside the list")
+        app.tabButton("Spelers").waitUntilStill()
+    }
+
+    @MainActor private func turnUpright() {
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitUntil { self.window().frame.height > self.window().frame.width }, "the phone turns upright")
+    }
+
+    @MainActor private func spelersRow(_ number: String) -> XCUIElement {
+        app.descendants(matching: .any)["spelers.player.\(number)"].firstMatch
+    }
+
+    /// Taps a player's pencil, brought into view in the list first.
+    @MainActor private func openEditor(_ number: String) {
+        let edit = app.buttons["spelers.edit.\(number)"]
+        reveal(edit, in: app.collectionViews.firstMatch)
+        edit.tap()
+        XCTAssertTrue(app.textFields["spelers.sheet.name"].appearsAndStill(timeout: 5), "the edit form for #\(number)")
+    }
+
+    /// Taps a control of the form beside the list, scrolled into view where a turned phone is too low for the whole form.
+    @MainActor private func tapInEditor(_ element: XCUIElement) {
+        let editor = app.scrollViews["spelers.editor"]
+        XCTAssertTrue(element.appears(timeout: 5))
+        let clear = { () -> Bool in
+            let bar = self.app.matchShortcut
+            return element.isHittable && element.frame.minY >= self.app.navigationBars.firstMatch.frame.maxY - 1
+                && (!bar.exists || element.frame.maxY <= bar.frame.minY + 1)
+        }
+        for _ in 0..<6 where !clear() { editor.swipeUp(velocity: .slow) }
+        for _ in 0..<6 where !clear() { editor.swipeDown(velocity: .slow) }
+        element.waitUntilStill()
+        XCTAssertTrue(clear(), "\(element) can be tapped: \(element.frame)")
+        element.tap()
+    }
+
+    /// Clears a text field and types the new text.
+    @MainActor private func type(_ text: String, in field: XCUIElement) {
+        XCTAssertTrue(field.appears(timeout: 5))
+        field.waitUntilStill(timeout: 2)
+        if !hasFocus(field) { field.tap() }
+        if let current = field.value as? String, !current.isEmpty, current != field.placeholderValue {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        field.typeText(text)
+    }
+
+    @MainActor private func hasFocus(_ element: XCUIElement) -> Bool {
+        (element.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
+    }
+
     // MARK: - The Duo's inner screen
 
     /// ⚠ On the Duo's inner screen itself (669 × 951 pt), the whole 12 × 12 plan grid and Start are in view at once,
@@ -1434,6 +1749,7 @@ final class WideLayoutUITests: XCTestCase {
         let bars: [(bar: XCUIElement, own: Set<String>)] = [
             (app.descendants(matching: .any)["setup.actions"], ["setup.start", "setup.anotherPlan"]),
             (app.descendants(matching: .any)["live.actions"], ["live.undo", "live.wissel", "live.newMatch"]),
+            (app.matchShortcut, ["spelers.match"]),
             (app.tabBars.firstMatch, []),
         ]
         for (bar, own) in bars where !own.contains(identifier) && bar.exists {

@@ -32,7 +32,7 @@ final class SpelersUITests: XCTestCase {
     func testAddedPlayerIsShownAndStillThereAfterForceQuit() throws {
         launch()
         expectShown(app.staticTexts["spelers.empty"])
-        expectShown(app.staticTexts["0 van 15"])
+        expectCount(0)
 
         add("Lotte", "7")
         expectValue(field("spelers.name"), "Voornaam", "the form is cleared after adding")
@@ -40,7 +40,7 @@ final class SpelersUITests: XCTestCase {
 
         expectRow("7", containing: "Lotte")
         expectGone(app.staticTexts["spelers.empty"])
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
 
         // Written at once, with a version field.
         let stored = try storedRoster()
@@ -54,7 +54,7 @@ final class SpelersUITests: XCTestCase {
         app.terminate()
         launch()
         expectRow("7", containing: "Lotte")
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
     }
 
     @MainActor
@@ -82,7 +82,7 @@ final class SpelersUITests: XCTestCase {
         expectGone(addSheet, "Klaar closes the add sheet")
         expectGone(keyboard, "and the keyboard with it")
         for (name, number) in [("Lotte", "7"), ("Fien", "12"), ("Mila", "4")] { expectRow(number, containing: name) }
-        expectShown(app.staticTexts["3 van 15"])
+        expectCount(3)
         let players = try XCTUnwrap(try storedRoster()["players"] as? [[String: Any]])
         XCTAssertEqual(players.count, 3, "each Toevoegen was saved at once")
     }
@@ -114,8 +114,83 @@ final class SpelersUITests: XCTestCase {
         expectRow("7", containing: "Lotte")
         expectGone(empty, "the empty state leaves with the first player")
         expectGone(open)
-        expectShown(app.staticTexts["spelers.season"], "the table starts at the top")
+        expectShown(seasonCard, "the season summary stands over the table")
         save("spelers-list")
+    }
+
+    // MARK: - The season summary and the way to Match (#304)
+
+    /// A clean install: 0 of 15 players, no matches, the empty state, and Naar Match that cannot be tapped yet, with the
+    /// Match tab and Toevoegen still there.
+    @MainActor
+    func testAnEmptyRosterCountsNobodyAndNaarMatchWaitsForFivePlayers() throws {
+        launch()
+        expectCount(0)
+        XCTAssertEqual(seasonCard.value as? String, "Nog geen matchen dit seizoen")
+        expectShown(app.buttons["spelers.emptyAdd"])
+        app.expectMatchShortcut("Naar Match", enabled: false)
+        XCTAssertFalse(app.staticTexts["spelers.runningNote"].exists, "no match is running")
+        XCTAssertFalse(app.buttons["spelers.emptyAdd"].frame.intersects(app.matchShortcut.frame))
+
+        // The tab does not depend on the action: it opens setup, which asks for more players.
+        app.openTab("Match")
+        expectShown(app.staticTexts["setup.tooFew"])
+        app.openTab("Spelers")
+        app.expectMatchShortcut("Naar Match", enabled: false)
+    }
+
+    /// Four players are not enough; the fifth turns Naar Match on. It opens the setup and starts nothing; the Match tab
+    /// opens the same setup, and removing a player turns it off again.
+    @MainActor
+    func testNaarMatchOpensTheSetupFromTheFifthPlayerOn() throws {
+        try plant(players: (1...4).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
+        launch()
+        app.expectMatchShortcut("Naar Match", enabled: false)
+        XCTAssertTrue(addButton.isHittable, "the + stays available")
+        XCTAssertTrue(app.tabButton("Match").isEnabled)
+        XCTAssertGreaterThanOrEqual(app.matchShortcut.frame.height, 44, "a 44 pt tap target")
+
+        addPlayer("Lotte", "7")
+        expectCount(5)
+        app.tapMatchShortcut("Naar Match")
+        expectShown(app.navigationBars["Match"], "the setup opens")
+        expectShown(app.buttons["setup.start"])
+        XCTAssertFalse(app.buttons["live.wissel"].exists, "no match is started")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storageDir.appendingPathComponent("match.json").path),
+                       "nothing is played yet")
+
+        app.openTab("Spelers")
+        app.openTab("Match")
+        expectShown(app.buttons["setup.start"], "the Match tab opens the same setup")
+        app.openTab("Spelers")
+        tapInRow(app.buttons["spelers.remove.7"])
+        tap(app.alerts["#7 Lotte verwijderen?"].buttons["Verwijder"])
+        app.expectMatchShortcut("Naar Match", enabled: false)
+    }
+
+    /// The summary counts the matches and opens Dit seizoen, which has Wis geschiedenis; closing it changes nothing.
+    @MainActor
+    func testTheSeasonSummaryOpensDitSeizoen() throws {
+        try plant(players: [(id: 1, name: "Lotte", number: "7"), (id: 2, name: "Fien", number: "12")])
+        let match = { (day: Int) in ["id": "2026-11-0\(day)T10:00:00.000Z", "seconds": ["1": 1000]] as [String: Any] }
+        try JSONSerialization.data(withJSONObject: ["version": 1, "useHistory": false, "clearedAt": NSNull(),
+                                                    "matches": [match(1), match(2)]] as [String: Any])
+            .write(to: storageDir.appendingPathComponent("history.json"))
+        launch()
+        expectCount(2)
+        XCTAssertEqual(seasonCard.value as? String, "2 matchen dit seizoen")
+        XCTAssertFalse(app.buttons["spelers.clearHistory"].exists, "Wis geschiedenis is not on the list itself")
+
+        tap(seasonCard)
+        expectShown(app.navigationBars["Dit seizoen"])
+        let note = app.staticTexts["spelers.seasonNote"]
+        expectShown(note)
+        XCTAssertEqual(note.label, "Speeltijd dit seizoen, over 2 bewaarde matchen.")
+        expectShown(app.buttons["spelers.clearHistory"])
+        save("spelers-season")
+        tap(app.buttons["spelers.seasonSheet.done"])
+        expectGone(app.navigationBars["Dit seizoen"])
+        XCTAssertEqual(app.staticTexts["spelers.total.7"].label, "speeltijd 33:20 min", "nothing was cleared")
     }
 
     @MainActor
@@ -163,7 +238,7 @@ final class SpelersUITests: XCTestCase {
         expectRow("8", containing: "Fien")
         expectGone(row("7"))
         expectShown(app.buttons["Toevoegen"])
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
 
         app.terminate()
         launch()
@@ -248,8 +323,8 @@ final class SpelersUITests: XCTestCase {
         expectShown(row("11"))
         // The list loads rows as they come into view, so the last one only exists after scrolling.
         let list = app.collectionViews.firstMatch
-        for _ in 0..<8 where !inView(app.buttons["spelers.edit.25"]) { list.swipeUp() }
-        XCTAssertTrue(inView(app.buttons["spelers.edit.25"]), "scrolled down to the last row")
+        for _ in 0..<8 where !isReachable(app.buttons["spelers.edit.25"]) { list.swipeUp() }
+        XCTAssertTrue(isReachable(app.buttons["spelers.edit.25"]), "scrolled down to the last row")
         XCTAssertFalse(inView(app.buttons["spelers.edit.11"]), "the top of the list is scrolled away")
         // Let the scroll settle: the row's place no longer changes between two reads.
         var settled = CGFloat.nan
@@ -315,7 +390,7 @@ final class SpelersUITests: XCTestCase {
         tap(alert.buttons["Annuleren"])
         expectGone(alert)
         expectShown(row("7"))
-        expectShown(app.staticTexts["2 van 15"])
+        expectCount(2)
 
         // "Verwijder" removes her.
         tapInRow(app.buttons["spelers.remove.7"])
@@ -323,7 +398,7 @@ final class SpelersUITests: XCTestCase {
         tap(alert.buttons["Verwijder"])
         expectGone(row("7"))
         expectShown(row("12"))
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
 
         app.terminate()
         launch()
@@ -446,7 +521,7 @@ final class SpelersUITests: XCTestCase {
         expectMessage("Vul een rugnummer van 0 tot 99 in.")
 
         closeAddSheet()
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
         expectGone(row("8"))
         let players = try XCTUnwrap(try storedRoster()["players"] as? [[String: Any]])
         XCTAssertEqual(players.count, 1, "nothing refused was saved")
@@ -478,7 +553,7 @@ final class SpelersUITests: XCTestCase {
     func testFifteenthPlayerFillsTheRosterAndASixteenthCannotBeAdded() throws {
         try plant(players: (1...14).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
         launch()
-        expectShown(app.staticTexts["14 van 15"])
+        expectCount(14)
 
         add("Lotte", "7")
 
@@ -493,13 +568,13 @@ final class SpelersUITests: XCTestCase {
         save("spelers-add-sheet-full")
         closeAddSheet()
         expectShown(row("7"))
-        expectShown(app.staticTexts["15 van 15"])
+        expectCount(15)
         expectGone(app.buttons["Toevoegen"], "the + leaves while the roster is full")
 
         // Still full after a restart.
         app.terminate()
         launch()
-        expectShown(app.staticTexts["15 van 15"])
+        expectCount(15)
         expectGone(addButton)
         expectGone(field("spelers.name"))
 
@@ -510,7 +585,7 @@ final class SpelersUITests: XCTestCase {
         tap(saveButton)
         expectGone(sheet)
         expectRow("7", containing: "Lotje")
-        expectShown(app.staticTexts["15 van 15"])
+        expectCount(15)
         expectGone(addButton)
         expectGone(field("spelers.name"))
 
@@ -518,7 +593,7 @@ final class SpelersUITests: XCTestCase {
         tapInRow(app.buttons["spelers.remove.7"])
         tap(app.alerts["#7 Lotje verwijderen?"].buttons["Verwijder"])
         expectShown(addButton)
-        expectShown(app.staticTexts["14 van 15"])
+        expectCount(14)
         openAddSheet()
         expectShown(field("spelers.name"), "the sheet has its form back")
     }
@@ -530,7 +605,7 @@ final class SpelersUITests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: rosterFile.path))
         launch()
         expectShown(app.staticTexts["spelers.empty"])
-        expectShown(app.staticTexts["0 van 15"])
+        expectCount(0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: rosterFile.path), "nothing is written before a change")
     }
 
@@ -539,7 +614,7 @@ final class SpelersUITests: XCTestCase {
         try Data("{ dit is geen JSON".utf8).write(to: rosterFile)
         launch()
         expectShown(app.staticTexts["spelers.empty"])
-        expectShown(app.staticTexts["0 van 15"])
+        expectCount(0)
 
         addPlayer("Lotte", "7")
         XCTAssertEqual(try storedRoster()["version"] as? Int, 1)
@@ -568,7 +643,7 @@ final class SpelersUITests: XCTestCase {
         expectShown(row("7"))
         expectGone(row("8"))
         expectGone(row("123"))
-        expectShown(app.staticTexts["1 van 15"])
+        expectCount(1)
     }
 
     // MARK: - Damaged or extreme ids (review of #117)
@@ -630,6 +705,50 @@ final class SpelersUITests: XCTestCase {
     // MARK: - A failed save (review of #117)
 
     @MainActor
+    func testAtAX2TheAddSheetUncoversAFailedSaveUntilStorageRecovers() throws {
+        let blocked = storageDir.appendingPathComponent("geen-map")
+        try Data("geen map".utf8).write(to: blocked)
+        app.launchEnvironment["VERVANGING_STORAGE_DIR"] = blocked.path
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        launch()
+        openAddSheet()
+        replace(field("spelers.name"), with: "Lotte")
+        replace(field("spelers.number"), with: "7")
+        tap(app.buttons["spelers.keyboardSubmit"])
+
+        // The player was accepted in memory. The warning is the only sign the write failed.
+        let warning = "Opslaan lukte niet: de telefoon weigert opslag."
+        let message = app.staticTexts["spelers.message"]
+        expectMessage(warning)
+        message.waitUntilStill()
+        save("add-save-failed-ax2")
+        expectGone(keyboard, "the failed save must be readable above the keyboard and its toolbar")
+        XCTAssertTrue(app.frame.contains(message.frame))
+        expectValue(field("spelers.name"), "Voornaam")
+        closeAddSheet()
+        expectRow("7", containing: "Lotte")
+        expectMessage(warning)
+
+        openAddSheet()
+        expectMessage(warning)
+        message.waitUntilStill()
+        save("add-save-reopened-ax2")
+        expectGone(keyboard, "reopening the sheet must leave the storage warning visible")
+        XCTAssertTrue(app.frame.contains(message.frame))
+        try FileManager.default.removeItem(at: blocked)
+        replace(field("spelers.name"), with: "Fien")
+        replace(field("spelers.number"), with: "12")
+        tap(app.buttons["spelers.keyboardSubmit"])
+        expectGone(message)
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) })
+        expectShown(keyboard, "quick entry resumes after a successful write")
+        save("add-save-recovered-ax2")
+        closeAddSheet()
+        expectRow("12", containing: "Fien")
+        expectGone(message)
+    }
+
+    @MainActor
     func testFailedSaveShowsTheStorageMessage() throws {
         // The storage folder's path is a regular file, so the folder cannot be made and every write fails.
         let blocked = storageDir.appendingPathComponent("geen-map")
@@ -681,8 +800,8 @@ final class SpelersUITests: XCTestCase {
         try plant(players: (1...14).map { (id: $0, name: "Speler\($0)", number: String($0 + 10)) })
         launch()
         let list = app.collectionViews.firstMatch
-        for _ in 0..<8 where !inView(app.buttons["spelers.edit.24"]) { list.swipeUp() }
-        XCTAssertTrue(inView(app.buttons["spelers.edit.24"]), "scrolled down to the last row")
+        for _ in 0..<8 where !isReachable(app.buttons["spelers.edit.24"]) { list.swipeUp() }
+        XCTAssertTrue(isReachable(app.buttons["spelers.edit.24"]), "scrolled down to the last row")
         var settled = CGFloat.nan
         _ = waitUntil {
             let now = self.row("24").frame.minY
@@ -757,12 +876,189 @@ final class SpelersUITests: XCTestCase {
     }
 
     @MainActor
+    func testAtTheLargestSizeToevoegenIsClearOfTheMatchBarOnLaunch() {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        launch()
+        let add = app.buttons["spelers.emptyAdd"]
+        expectShown(add)
+        add.waitUntilStill()
+        save("spelers-empty-ax5")
+        XCTAssertTrue(isReachable(add), placeDescription(add))
+    }
+
+    @MainActor
+    func testAtAX5EditingTheNumberFirstKeepsBothActions() throws {
+        try editNumberFirst(size: "AccessibilityXXXL", drag: false)
+    }
+
+    @MainActor
+    func testAtAX4DraggingTheEditFormKeepsBothActions() throws {
+        try editNumberFirst(size: "AccessibilityXXL", drag: true)
+    }
+
+    /// The order matters on the short outer display. Open Rugnummer on a fresh sheet, before touching Voornaam.
+    @MainActor private func editNumberFirst(size: String, drag: Bool) throws {
+        try plant(players: [(id: 1, name: "Lotte", number: "7")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size]
+        launch()
+        let edit = app.buttons["spelers.edit.7"]
+        reveal(edit)
+        tap(edit)
+        let number = field("spelers.sheet.number")
+        replace(number, with: "8")
+        let done = app.buttons["spelers.sheet.keyboardDone"]
+        XCTAssertTrue(done.appearsAndStill(timeout: 5))
+        number.waitUntilStill()
+        save("number-first-\(size)")
+        checkNumberAboveKeyboard(number)
+        if drag {
+            // Drag up inside the form, between the header and the keyboard, without touching either.
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let from = origin.withOffset(CGVector(dx: number.frame.midX, dy: done.frame.minY - 30))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -140)))
+            XCTAssertTrue(done.isHittable)
+            save("number-dragged-\(size)")
+        }
+        for button in [cancelButton, saveButton] {
+            XCTAssertTrue(inView(button), "both actions with the number pad")
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.minY, app.frame.minY)
+            XCTAssertLessThanOrEqual(button.frame.maxY, done.frame.minY)
+        }
+        hideSheetKeyboard()
+        save("number-dismissed-\(size)")
+        XCTAssertTrue(inView(cancelButton) && inView(saveButton), "both actions after Klaar")
+        tap(saveButton)
+        expectRow("8", containing: "Lotte")
+        expectGone(row("7"))
+    }
+
+    @MainActor private func checkNumberAboveKeyboard(_ number: XCUIElement) {
+        XCTAssertTrue(keyboard.appearsAndStill(timeout: 5))
+        number.waitUntilStill()
+        XCTAssertGreaterThanOrEqual(number.frame.minY, saveButton.frame.maxY)
+        XCTAssertLessThanOrEqual(number.frame.maxY, keyboard.frame.minY, "the typed number clears the number pad")
+    }
+
+    @MainActor
+    func testAtAX1ACorrectedEditCanBeSavedAfterARefusal() throws {
+        try checkRefusedEdit(size: "M", owner: "Marie-Charlotte Anne", shot: "edit-refusal-ax1")
+        replace(field("spelers.sheet.number"), with: "8")
+        tap(saveButton)
+        expectRow("8", containing: "Mila")
+        expectGone(row("12"))
+    }
+
+    @MainActor
+    func testAtAX2TheEditSheetRevealsTheWholeWarningAndKeepsTheDraft() throws {
+        try checkRefusedEdit(size: "L", owner: "Marie-Charlotte Anne", shot: "edit-refusal-ax2")
+        tap(cancelButton)
+        expectRow("12", containing: "Fien")
+    }
+
+    @MainActor
+    func testAtAX3ARefusedEditKeepsBothFieldsAndCancel() throws {
+        try checkRefusedEdit(size: "XL", owner: "Lotte", shot: "edit-refusal-ax3")
+        tap(cancelButton)
+        expectRow("12", containing: "Fien")
+    }
+
+    @MainActor private func checkRefusedEdit(size: String, owner: String, shot: String) throws {
+        try plant(players: [(id: 1, name: owner, number: "7"), (id: 2, name: "Fien", number: "12")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibility\(size)"]
+        launch()
+        let edit = app.buttons["spelers.edit.12"]
+        reveal(edit)
+        tap(edit)
+        let name = field("spelers.sheet.name"), number = field("spelers.sheet.number")
+        replace(name, with: "Mila")
+        hideSheetKeyboard()
+        replace(number, with: "7")
+        checkNumberAboveKeyboard(number)
+        tap(saveButton)
+        expectMessage("Rugnummer 7 is al van \(owner).", in: "spelers.sheet.message")
+        expectGone(keyboard, "a refusal makes room for the message")
+        let message = app.staticTexts["spelers.sheet.message"]
+        message.waitUntilStill()
+        save(shot)
+        XCTAssertTrue(app.frame.contains(message.frame), "the refusal is readable without a drag")
+        expectValue(name, "Mila")
+        expectValue(number, "7")
+        expectShown(app.staticTexts["spelers.sheet.title"])
+    }
+
+    @MainActor
+    func testAtAX1TheAddSheetRevealsTheWholeWarningAndKeepsTheDraft() throws {
+        try checkRefusedAdd(size: "M", owner: "Marie-Charlotte Anne", shot: "add-refusal-ax1")
+        replace(field("spelers.number"), with: "8")
+        tap(app.buttons["spelers.keyboardSubmit"])
+        expectGone(app.staticTexts["spelers.message"])
+        expectValue(field("spelers.name"), "Voornaam")
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) })
+        expectShown(keyboard, "correcting the number resumes quick entry")
+        closeAddSheet()
+        expectRow("8", containing: "Fien")
+    }
+
+    @MainActor
+    func testAtAX5TheAddSheetShowsARefusalAboveTheKeyboard() throws {
+        try checkRefusedAdd(size: "XXXL", owner: "Lotte", shot: "add-refusal-ax5")
+    }
+
+    @MainActor private func checkRefusedAdd(size: String, owner: String, shot: String) throws {
+        try plant(players: [(id: 1, name: owner, number: "7")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibility\(size)"]
+        launch()
+        tap(app.buttons["spelers.add"])
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.name")) })
+        app.typeText("Fien\n")
+        XCTAssertTrue(waitUntil { self.hasFocus(self.field("spelers.number")) })
+        app.typeText("7")
+        tap(app.buttons["spelers.keyboardSubmit"])
+        expectMessage("Rugnummer 7 is al van \(owner).")
+        let message = app.staticTexts["spelers.message"]
+        expectGone(keyboard, "a refusal makes room for the message")
+        message.waitUntilStill()
+        save(shot)
+        XCTAssertTrue(app.frame.contains(message.frame), "the refusal is readable without a drag")
+        expectValue(field("spelers.name"), "Fien")
+        expectValue(field("spelers.number"), "7")
+    }
+
+    @MainActor
+    func testAtTheLargestSizeEditingKeepsSaveAndCancelAfterTyping() throws {
+        try plant(players: [(id: 1, name: "Lotte", number: "7")])
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        launch()
+        let edit = app.buttons["spelers.edit.7"]
+        reveal(edit)
+        tap(edit)
+        replace(field("spelers.sheet.name"), with: "Fien")
+        hideSheetKeyboard()
+        save("edit-after-klaar-ax5")
+        XCTAssertTrue(inView(cancelButton), "Annuleren is still available after Klaar")
+        tap(cancelButton)
+        expectRow("7", containing: "Lotte")
+
+        reveal(edit)
+        tap(edit)
+        replace(field("spelers.sheet.number"), with: "8")
+        expectShown(keyboard)
+        save("edit-number-ax5")
+        checkNumberAboveKeyboard(field("spelers.sheet.number"))
+        XCTAssertTrue(inView(saveButton), "Bewaren is available with the number pad open")
+        tap(saveButton)
+        expectRow("8", containing: "Lotte")
+        expectGone(row("7"))
+    }
+
+    @MainActor
     func testAtAccessibilityLTheEmptyStateAndTheAddSheetAreUsable() throws {
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         launch()
         let empty = app.staticTexts["spelers.empty"], open = app.buttons["spelers.emptyAdd"]
         expectShown(empty)
-        XCTAssertTrue(open.appears(timeout: Self.timeout) && open.isHittable, "the button is on screen")
+        XCTAssertTrue(open.appears(timeout: Self.timeout) && isReachable(open), "the button is on screen, clear of the bars")
         XCTAssertLessThanOrEqual(empty.frame.maxX, app.frame.maxX, "the sentence is not pushed off the screen")
         XCTAssertGreaterThanOrEqual(empty.frame.minX, app.frame.minX)
         save("spelers-empty-axl")
@@ -784,8 +1080,12 @@ final class SpelersUITests: XCTestCase {
         tap(add)
         expectMessage("Rugnummer 88 is al van Marie-Charlotte Anne.")
         let message = app.staticTexts["spelers.message"]
-        XCTAssertLessThanOrEqual(message.frame.maxX, app.frame.maxX, "the message fits the width")
+        expectGone(keyboard, "the number pad and its toolbar must clear the warning")
+        message.waitUntilStill()
         save("spelers-add-sheet-message-axl")
+        XCTAssertTrue(app.frame.contains(message.frame), "the refusal is readable without a drag")
+        expectValue(field("spelers.name"), "Fien")
+        expectValue(field("spelers.number"), "88")
         let done = app.buttons["spelers.addSheet.done"]
         XCTAssertTrue(done.isHittable, "Klaar is in reach")
         tap(done)
@@ -822,17 +1122,19 @@ final class SpelersUITests: XCTestCase {
         return element.frame.minY >= top && element.frame.maxY <= bottom
     }
 
-    /// Between the navigation bar and the tab bar where it floats over the element (or the screen's bottom).
+    /// Between the navigation bar and the bars that float over the element (or the screen's bottom).
     @MainActor private func clearSpace(for element: XCUIElement) -> (top: CGFloat, bottom: CGFloat) {
         let screen = app.frame
         let navigationBar = app.navigationBars["Spelers"]
         let top = navigationBar.exists ? navigationBar.frame.maxY : screen.minY
-        let tabBar = app.tabBars.firstMatch
         let frame = element.exists ? element.frame : screen
-        guard tabBar.exists, tabBar.frame.minX < frame.maxX, tabBar.frame.maxX > frame.minX else {
-            return (top, screen.maxY)
+        var bottom = screen.maxY
+        // The action to Match (#304) floats over the rows, as the tab bar under it does.
+        for bar in [app.matchShortcut, app.tabBars.firstMatch] where bar.exists {
+            let barFrame = bar.frame
+            if barFrame.minX < frame.maxX, barFrame.maxX > frame.minX { bottom = min(bottom, barFrame.minY) }
         }
-        return (top, min(screen.maxY, tabBar.frame.minY))
+        return (top, bottom)
     }
 
     /// Where the element is, against the clear space, for a failure message.
@@ -1020,16 +1322,27 @@ final class SpelersUITests: XCTestCase {
     /// keyboard toolbar carries a button with the same label (#145).
     @MainActor private var submitButton: XCUIElement { app.buttons["spelers.submit"] }
 
-    /// The edit sheet (#149): its navigation bar, found by its Bewaren button. At the accessibility sizes the title stands
-    /// over the fields instead of in the bar (#180), so the bar is not looked up by its title.
+    /// The edit actions live in the navigation bar, or in a fixed row at the largest sizes.
     @MainActor private var sheet: XCUIElement {
-        app.navigationBars.containing(.button, identifier: "spelers.sheet.save").firstMatch
+        let pinned = app.descendants(matching: .any)["spelers.sheet.actions"]
+        return pinned.exists ? pinned : app.navigationBars.containing(.button, identifier: "spelers.sheet.save").firstMatch
     }
     @MainActor private var saveButton: XCUIElement { app.buttons["spelers.sheet.save"] }
     @MainActor private var cancelButton: XCUIElement { app.buttons["spelers.sheet.cancel"] }
 
     /// Whether the element is on screen and can be tapped; false when the list has unloaded it.
     @MainActor private func inView(_ element: XCUIElement) -> Bool { element.exists && element.isHittable }
+
+    /// The season summary over the table (#304).
+    @MainActor private var seasonCard: XCUIElement { app.buttons["spelers.season"] }
+
+    /// Waits for the season summary to count this many players, then asserts it.
+    @MainActor private func expectCount(_ count: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let label = "\(count) van 15 spelers"
+        _ = waitUntil { self.seasonCard.exists && self.seasonCard.label == label }
+        XCTAssertTrue(seasonCard.exists, "the season summary is shown", file: file, line: line)
+        XCTAssertEqual(seasonCard.label, label, file: file, line: line)
+    }
 
     /// Hides the keyboard in the sheet with its Klaar button, when the keyboard is up.
     @MainActor private func hideSheetKeyboard(file: StaticString = #filePath, line: UInt = #line) {
