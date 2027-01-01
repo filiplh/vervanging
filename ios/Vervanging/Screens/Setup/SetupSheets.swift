@@ -27,17 +27,17 @@ enum SetupEditor: Identifiable {
 struct AttendanceSheet: View {
     let model: SetupModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Text(model.missing ?? String(localized: "Tik op een naam voor aanwezigheid of op B voor de basisvijf."))
-                        .font(.subheadline)
-                        .foregroundStyle(WisselColors.muted)
-                        .accessibilityIdentifier("setup.attendance.note")
+                    // At the accessibility sizes the note and the column labels would fill the sheet before the first player:
+                    // the counts say how many are missing, and the note comes after the players.
+                    if !typeSize.isAccessibilitySize { note }
                     tools
-                    AttendanceHeader()
+                    if !typeSize.isAccessibilitySize { AttendanceHeader() }
                     ForEach(model.players) { player in
                         AttendanceRow(player: player,
                                       isPresent: model.isPresent(player.id),
@@ -46,6 +46,7 @@ struct AttendanceSheet: View {
                                       onTogglePresent: { model.togglePresent(player.id) },
                                       onToggleStart: { model.toggleStart(player.id) })
                     }
+                    if typeSize.isAccessibilitySize { note }
                 }
                 // The rows set their own height (the 44 pt "B" key), so the list adds no room above or below them.
                 .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
@@ -76,6 +77,13 @@ struct AttendanceSheet: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
             .setupBar()
+    }
+
+    private var note: some View {
+        Text(model.missing ?? String(localized: "Tik op een naam voor aanwezigheid of op B voor de basisvijf."))
+            .font(.subheadline)
+            .foregroundStyle(WisselColors.muted)
+            .accessibilityIdentifier("setup.attendance.note")
     }
 
     /// The counts, and Iedereen or Niemand: Niemand once everyone is ticked.

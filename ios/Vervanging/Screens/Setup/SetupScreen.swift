@@ -104,6 +104,8 @@ private struct SetupContent: View {
     /// The text's height in Terug naar de match and Naar Spelers: with the bordered style's own padding each button is
     /// a 44 pt tap target (#167).
     static let buttonLabelHeight: CGFloat = 30
+    /// The height Klaar over the keyboard takes, with a margin.
+    private static let keyboardDoneRoom: CGFloat = 56
     /// The margins of text in the list: the boards take the list's whole width, and text starts just inside their edge.
     private static let textInsets = EdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4)
 
@@ -330,10 +332,8 @@ private struct SetupContent: View {
 
     /// "Terug naar de match", while a match is running (P1-2 in docs/spikes/2026-ui-review.md).
     private func backToMatch(_ action: @escaping () -> Void) -> some View {
-        // Not glass: glass is for the bars, not for screen content (#167).
-        Button(action: action) { Text("Terug naar de match").frame(minHeight: Self.buttonLabelHeight) }
-            .buttonStyle(.borderedProminent)
-            .frame(maxWidth: .infinity)
+        // The other page buttons' look: white on the system blue, as before, is under 4.5:1 in both modes.
+        pageButton("Terug naar de match", fillsWidth: true, action: action)
             .accessibilityIdentifier("setup.backToMatch")
     }
 
@@ -355,10 +355,16 @@ private struct SetupContent: View {
     }
 
     /// A button in the page that leads on: outlined ink, as amber is for the one action at the bottom; not glass (#167).
-    private func pageButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(title).foregroundStyle(WisselColors.ink).frame(minHeight: Self.buttonLabelHeight) }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
+    private func pageButton(_ title: LocalizedStringKey, fillsWidth: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .fontWeight(fillsWidth ? .semibold : .regular)
+                .foregroundStyle(WisselColors.ink)
+                .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: Self.buttonLabelHeight)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 22))
     }
 
     // MARK: - Schema and history
@@ -513,7 +519,11 @@ private struct SetupContent: View {
     /// choice.
     @ViewBuilder
     private var startBar: some View {
-        if !opponentFocused {
+        if opponentFocused {
+            // Room for Klaar over the keyboard: on the Duo's outer screen it floats over the page, so the list brings
+            // Tegenstander above it, not only above the keyboard (round 1 of #322).
+            Color.clear.frame(height: Self.keyboardDoneRoom).accessibilityHidden(true)
+        } else {
             HStack {
                 // The shuffle symbol only at the usual text sizes: at the accessibility sizes it would cut the label.
                 Button(action: model.anotherPlan) {

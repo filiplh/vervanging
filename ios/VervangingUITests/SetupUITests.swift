@@ -648,6 +648,143 @@ final class SetupUITests: XCTestCase {
         XCTAssertEqual(gridRows().count, 15, "the plan is shown")
     }
 
+    // MARK: - Names, contrast and the keyboard (round 1 of #322)
+
+    private static let sizes = ["L", "XXXL", "AccessibilityM", "AccessibilityXXXL"]
+
+    /// Every name within the app's limit of 20 letters can be read whole, under its jersey on the board and in Aanwezig, at
+    /// the default text size, XXXL, AX1 and AX5: Marie-Louise and Marie-Claire once both showed "Marie…". Read from each
+    /// element's picture, as its label is always whole.
+    @MainActor
+    func testEveryNameWithinTheLimitIsReadable() throws {
+        let long = [("4", "Charlotte"), ("7", "Elisabeth"), ("8", "Marie-Louise"), ("10", "Marie-Claire"),
+                    ("11", "Anne-Sophie Vermeule"), ("12", "Josephine"), ("13", "Maximiliaan-Theodoor"), ("14", "Alexandra")]
+        let players = long.enumerated().map { ["id": $0 + 1, "name": $1.1, "number": $1.0] as [String: Any] }
+        let roster: [String: Any] = ["version": 1, "nextId": long.count + 1, "players": players]
+        let arguments = app.launchArguments
+        for size in Self.sizes {
+            try JSONSerialization.data(withJSONObject: roster).write(to: storageDir.appendingPathComponent("roster.json"))
+            app.launchArguments = arguments + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"]
+            openSetup()
+            app.openAttendance()
+            save("names-\(size)-attendance")
+            for (number, name) in long {
+                app.revealInAttendance(present(number))
+                let (shown, read) = try present(number).showsWhole(name)
+                XCTAssertTrue(shown, "\(size): Aanwezig shows \(name) whole, read \(read)")
+            }
+            for (number, _) in long.prefix(5) { app.toggleInAttendance(basis(number)) }
+            app.closeAttendance()
+            reveal(app.buttons["setup.starter.4"])
+            save("names-\(size)-board")
+            for (number, name) in long.prefix(5) {
+                let jersey = app.buttons["setup.starter.\(number)"]
+                reveal(jersey)
+                let (shown, read) = try jersey.showsWhole(name)
+                XCTAssertTrue(shown, "\(size): the board shows \(name) whole, read \(read)")
+            }
+            // Two that were not on the board yet.
+            app.tapBasis(["4", "7", "12", "13"])
+            reveal(app.buttons["setup.starter.13"])
+            for (number, name) in [long[5], long[6]] {
+                let (shown, read) = try app.buttons["setup.starter.\(number)"].showsWhole(name)
+                XCTAssertTrue(shown, "\(size): the board shows \(name) whole, read \(read)")
+            }
+            app.terminate()
+        }
+    }
+
+    /// At the largest text size Aanwezig opens with the first player in view.
+    @MainActor
+    func testAanwezigOpensOnAPlayerAtTheLargestTextSize() throws {
+        try plantRoster(12)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        openSetup()
+        app.openAttendance()
+        let first = present("4")
+        XCTAssertTrue(first.appears(timeout: 5))
+        XCTAssertLessThanOrEqual(first.frame.maxY, app.attendanceArea.maxY + 1, "the first player is in view")
+    }
+
+    /// With a long opponent typed, Klaar over the keyboard lies clear of the field. On the Duo's outer screen it floats over
+    /// the page and once hid the end of the text. That showed only with the keys on screen: a simulator that types from the
+    /// Mac's keyboard keeps them below the screen, and Klaar lower, so the Duo needs its software keyboard for this.
+    @MainActor
+    func testKlaarLiesClearOfTheOpponentWhileTyping() throws {
+        try plantRoster(9)
+        let arguments = app.launchArguments
+        for size in Self.sizes {
+            app.launchArguments = arguments + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"]
+            openSetup()
+            // With the plan above it, so the field is at the end of a long list.
+            pickBasisvijf(["4", "7", "8", "10", "11"])
+            let field = app.textFields["setup.opponent"], done = app.buttons["setup.keyboardDone"]
+            tapReveal(field)
+            field.typeText("Koninklijke Basketbalclub Oostende Dames")
+            XCTAssertTrue(done.appearsAndStill(timeout: 5))
+            field.waitUntilStill()
+            save("opponent-\(size)")
+            XCTAssertFalse(field.frame.intersects(done.frame), "\(size): the field \(field.frame) is clear of Klaar \(done.frame)")
+            XCTAssertTrue(field.isHittable, "\(size): the field is in view")
+            done.tap()
+            XCTAssertTrue(app.buttons["setup.start"].appears(timeout: 5), "the Start bar is back")
+            app.terminate()
+        }
+    }
+
+    /// The words on Terug naar de match reach WCAG's 4.5:1 on their button, in light and dark mode. White on the system's
+    /// blue was 3.5:1 and 3.2:1.
+    @MainActor
+    func testTerugNaarDeMatchHasEnoughContrast() throws {
+        try plantRoster(6)
+        openSetup()
+        pickBasisvijf(["4", "7", "8", "10", "11"])
+        tapReveal(app.buttons["setup.start"])
+        openSetupFromTheRunningMatch()
+        let button = app.buttons["setup.backToMatch"]
+        for (mode, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            XCUIDevice.shared.appearance = mode
+            reveal(button)
+            Thread.sleep(forTimeInterval: 1)
+            save("running-\(name)")
+            let ratio = try textContrast(button.screenshot())
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(name): the contrast is \(ratio)")
+        }
+    }
+
+    /// The WCAG contrast of the text in a picture of a button: between the colour most of the middle band has (the
+    /// button) and the colour furthest from it there (the middle of a letter's stroke).
+    @MainActor private func textContrast(_ shot: XCUIScreenshot) throws -> Double {
+        let image = try XCTUnwrap(shot.image.cgImage)
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        func luminance(_ i: Int) -> Double {
+            let linear = (0..<3).map { c -> Double in
+                let v = Double(pixels[i + c]) / 255
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        var counts: [Int: Int] = [:], values: [Double] = []
+        // Inside the button's rounded ends and edges.
+        for y in stride(from: height / 4, to: height * 3 / 4, by: 1) {
+            for x in stride(from: width / 8, to: width * 7 / 8, by: 1) {
+                let value = luminance((y * width + x) * 4)
+                values.append(value)
+                counts[Int(value * 1000), default: 0] += 1
+            }
+        }
+        let fill = Double(try XCTUnwrap(counts.max { $0.value < $1.value }).key) / 1000
+        return values.map { (max($0, fill) + 0.05) / (min($0, fill) + 0.05) }.max() ?? 1
+    }
+
     /// Scrolls down until the plan's rows are there: at these sizes the grid is taller than the screen, which `reveal`
     /// cannot judge.
     @MainActor private func scrollToPlan() {

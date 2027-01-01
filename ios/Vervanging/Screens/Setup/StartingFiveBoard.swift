@@ -10,7 +10,8 @@ import VervangingCore
 /// on the season summary (#304): the pairs `WisselColors.textPairs` allows on the board. ⚠ Amber for the count follows
 /// the proposal.
 ///
-/// At the accessibility text sizes five names do not fit side by side, so the spots stand under each other.
+/// A name is never cut (round 1 of #322). Side by side it takes a line per word ("Marie-" over "Louise"), a size smaller
+/// where that is what it takes; where five names still do not fit, and from XXL, the spots stand under each other.
 struct StartingFiveBoard: View {
     /// The starters so far, by number.
     let starters: [Player]
@@ -23,34 +24,20 @@ struct StartingFiveBoard: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var stacked: Bool { typeSize.isAccessibilitySize }
     private var isComplete: Bool { starters.count >= SetupModel.onCourt }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             heading
-            let spots = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
-            spots {
-                ForEach(starters) { player in
-                    Button { onReplace(player) } label: {
-                        spot(name: player.name) { JerseyMark(number: player.number, size: jersey) }
-                    }
-                    .disabled(!canReplace)
-                    .accessibilityLabel(Text(verbatim: "#\(player.number) \(player.name)"))
-                    .accessibilityHint(canReplace ? Text("Kies een andere speler voor deze plek.") : Text(verbatim: ""))
-                    .accessibilityIdentifier("setup.starter.\(player.number)")
-                }
-                ForEach(starters.count..<max(starters.count, SetupModel.onCourt), id: \.self) { index in
-                    Button(action: onFill) {
-                        spot(name: String(localized: "Vrij")) { OpenSpotMark(size: jersey) }
-                    }
-                    .disabled(!canFill)
-                    .accessibilityLabel(Text("Vrije plek in de basisvijf"))
-                    .accessibilityIdentifier("setup.vacancy.\(index + 1)")
+            if AttendanceTable.stacks(typeSize) {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    sideBySide(.footnote)
+                    sideBySide(.caption2)
+                    stacked
                 }
             }
-            .buttonStyle(SpotButtonStyle())
         }
         .foregroundStyle(WisselColors.boardText)
         .padding(.horizontal, 12)
@@ -66,8 +53,71 @@ struct StartingFiveBoard: View {
 
     private var shape: some InsettableShape { RoundedRectangle(cornerRadius: 20, style: .continuous) }
 
-    /// The jersey's side: five fit beside each other from the inner screen's narrow column on.
-    private var jersey: CGFloat { stacked ? 56 : 46 }
+    private func sideBySide(_ style: Font.TextStyle) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            spots(jersey: 46) { name, mark in
+                VStack(spacing: 4) {
+                    mark
+                    VStack(spacing: 0) {
+                        ForEach(Array(Self.words(name).enumerated()), id: \.offset) { _, word in
+                            Text(verbatim: word).font(WisselType.name(style)).lineLimit(1).fixedSize()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            spots(jersey: 44) { name, mark in
+                HStack(spacing: 12) {
+                    mark
+                    Text(verbatim: name)
+                        .font(WisselType.name(.footnote))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    /// The five spots, the taken ones first: each a button around what `content` makes of its name and its jersey.
+    private func spots(jersey: CGFloat, @ViewBuilder content: @escaping (String, AnyView) -> some View) -> some View {
+        Group {
+            ForEach(starters) { player in
+                Button { onReplace(player) } label: {
+                    spot(content(player.name, AnyView(JerseyMark(number: player.number, size: jersey))))
+                }
+                .disabled(!canReplace)
+                .accessibilityLabel(Text(verbatim: "#\(player.number) \(player.name)"))
+                .accessibilityHint(canReplace ? Text("Kies een andere speler voor deze plek.") : Text(verbatim: ""))
+                .accessibilityIdentifier("setup.starter.\(player.number)")
+            }
+            ForEach(starters.count..<max(starters.count, SetupModel.onCourt), id: \.self) { index in
+                Button(action: onFill) {
+                    spot(content(String(localized: "Vrij"), AnyView(OpenSpotMark(size: jersey))))
+                }
+                .disabled(!canFill)
+                .accessibilityLabel(Text("Vrije plek in de basisvijf"))
+                .accessibilityIdentifier("setup.vacancy.\(index + 1)")
+            }
+        }
+        .buttonStyle(SpotButtonStyle())
+    }
+
+    private func spot(_ content: some View) -> some View {
+        content
+            .padding(.horizontal, 1)
+            .frame(maxWidth: .infinity, minHeight: AttendanceTable.target)
+            .contentShape(.rect)
+    }
+
+    /// The name's parts a line may end after: at each space, and after each hyphen, which stays with its word.
+    static func words(_ name: String) -> [String] {
+        name.replacingOccurrences(of: "-", with: "- ").split(separator: " ").map(String.init)
+    }
 
     private var heading: some View {
         ViewThatFits(in: .horizontal) {
@@ -99,22 +149,6 @@ struct StartingFiveBoard: View {
         }
         .font(.subheadline)
         .accessibilityIdentifier("setup.five.status")
-    }
-
-    private func spot(name: String, @ViewBuilder mark: () -> some View) -> some View {
-        let layout = stacked ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 4))
-        return layout {
-            mark()
-            // One line: the name cut with … where the spot is narrower (#152); VoiceOver reads it whole.
-            Text(verbatim: name)
-                .font(WisselType.name(.footnote))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
-        }
-        .padding(.horizontal, 2)
-        .frame(maxWidth: .infinity, minHeight: AttendanceTable.target)
-        .contentShape(.rect)
     }
 }
 
@@ -178,14 +212,14 @@ struct BenchGrid: View {
                 Text(verbatim: String(players.count)).font(WisselType.number(.subheadline)).foregroundStyle(WisselColors.muted)
                     .accessibilityHidden(true)
             }
-            let perRow = typeSize.isAccessibilitySize ? 1 : 2
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(Array(stride(from: 0, to: players.count, by: perRow)), id: \.self) { first in
-                    GridRow {
-                        ForEach(players[first..<min(first + perRow, players.count)]) { key($0) }
-                        if first + perRow > players.count { Color.clear.gridCellUnsizedAxes(.vertical) }
-                    }
+            let perRow = AttendanceTable.stacks(typeSize) ? 1 : 2
+            ForEach(Array(stride(from: 0, to: players.count, by: perRow)), id: \.self) { first in
+                HStack(spacing: 8) {
+                    ForEach(players[first..<min(first + perRow, players.count)]) { key($0) }
+                    if first + perRow > players.count { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
                 }
+                // Both keys of a row as tall as the taller one.
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .contain)
@@ -196,13 +230,15 @@ struct BenchGrid: View {
         Button { onPick(player) } label: {
             HStack(spacing: 8) {
                 Text(verbatim: player.number).font(WisselType.number(.title3)).fixedSize()
-                Text(verbatim: player.name).font(WisselType.name(.subheadline)).lineLimit(1).truncationMode(.tail)
+                Text(verbatim: player.name).font(WisselType.name(.subheadline))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .foregroundStyle(WisselColors.ink)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .frame(minHeight: AttendanceTable.target)
+            .frame(maxWidth: .infinity, minHeight: AttendanceTable.target, maxHeight: .infinity)
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(WisselColors.muted.opacity(0.45), lineWidth: 1))
             .contentShape(.rect)

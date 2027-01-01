@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 /// Opening a tab the same way in every UI test file (#254).
@@ -183,10 +184,14 @@ extension XCUIApplication {
     @MainActor func revealInAttendance(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let list = attendanceList
         XCTAssertTrue(list.appears(timeout: 5), "Aanwezig is open", file: file, line: line)
+        let rows = buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.present.'"))
+        // A row the list has not made yet lies further down, or, once the end is reached, further up.
+        var lookingUp = false
         for _ in 0..<40 {
             let area = attendanceArea, top = area.minY, bottom = area.maxY
-            var shift = -(bottom - top) / 2
-            if element.exists {
+            let exists = element.exists, before = rows.firstMatch.exists ? rows.firstMatch.frame : .null
+            var shift = (lookingUp ? 1 : -1) * (bottom - top) / 2
+            if exists {
                 let frame = element.frame
                 if frame.minY >= top, frame.maxY <= bottom { return }
                 shift = frame.minY < top ? top - frame.minY + 24 : bottom - frame.maxY - 24
@@ -194,14 +199,37 @@ extension XCUIApplication {
             let limit = (bottom - top) * 0.6
             let step = min(max(shift, -limit), limit)
             // Just beside the rows: on a turned phone a drag from the screen's side does not scroll (#232).
-            let row = buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.present.'")).firstMatch
-            let x = row.exists ? row.frame.minX - 8 : area.minX + 6
+            let x = before.isNull ? area.minX + 6 : before.minX - 8
             let start = coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: x, dy: (top + bottom) / 2 - step / 2))
             start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
                         thenHoldForDuration: 0.3)
+            if !exists, !lookingUp, rows.firstMatch.exists, rows.firstMatch.frame == before { lookingUp = true }
         }
         XCTFail("could not bring \(element) into view in Aanwezig", file: file, line: line)
+    }
+}
+
+/// Reading what an element shows from its picture, with the system's text recognition (round 1 of #322): its label is
+/// always whole, also when the screen cuts the text.
+extension XCUIElement {
+    /// Whether every part of the name ("Marie-", "Louise") is on screen whole, on one line or spread over lines, and what
+    /// was read. Look-alikes (i, l, 1) count as one letter. Vision's synchronous request, as in SetupUITests.
+    @MainActor func showsWhole(_ name: String) throws -> (shown: Bool, read: [String]) {
+        let image = try XCTUnwrap(screenshot().image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let pieces = (request.results ?? []).sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }
+            .compactMap { $0.topCandidates(1).first?.string }
+        func letters(_ text: String) -> String {
+            String(text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                .map { "i1|".contains($0) ? "l" : $0 }.filter(\.isLetter))
+        }
+        let all = letters(pieces.joined())
+        let parts = name.split { $0 == " " || $0 == "-" }.map { letters(String($0)) }
+        return (parts.allSatisfy(all.contains), pieces)
     }
 }
 

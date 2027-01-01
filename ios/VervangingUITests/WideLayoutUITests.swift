@@ -480,6 +480,20 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertGreaterThan(read, 0, "\(context): at least one row is in the clear to be read")
     }
 
+    /// Every Aanwezig row wholly inside `area` shows its whole name, over two lines where it needs them (round 1 of #322;
+    /// these rows were held to one line before, #152).
+    @MainActor private func assertWholeNames(_ rows: [XCUIElement], within area: CGRect, _ context: String) throws {
+        var read = 0
+        for row in rows where area.insetBy(dx: -0.5, dy: -0.5).contains(row.frame) {
+            let name = String(row.label.drop { $0 != " " }.dropFirst())
+            XCTAssertTrue(longNames.contains(name), "\(context): \(row.label) is the whole name")
+            let (shown, text) = try row.showsWhole(name)
+            XCTAssertTrue(shown, "\(context): \(row.identifier) shows \(name) whole, read \(text)")
+            read += 1
+        }
+        XCTAssertGreaterThan(read, 0, "\(context): at least one row is in the clear to be read")
+    }
+
     /// Whether one horizontal band crosses every box: the lowest top lies above the highest bottom.
     private static func shareOneBand(_ boxes: [CGRect]) -> Bool {
         guard let top = boxes.map(\.maxY).min(), let bottom = boxes.map(\.minY).max() else { return false }
@@ -568,7 +582,7 @@ final class WideLayoutUITests: XCTestCase {
         let tabBar = app.tabBars.firstMatch
         if tabBar.exists { XCTAssertLessThanOrEqual(bar.frame.maxY, tabBar.frame.minY + 1, "the bar sits above the tabs") }
         app.openAttendance()
-        try assertOneLineOfText(attendanceRows(), within: app.attendanceArea, "Aanwezig on the phone")
+        try assertWholeNames(attendanceRows(), within: app.attendanceArea, "Aanwezig on the phone")
         save("setup-phone-attendance-long-names")
         app.closeAttendance()
         app.tapBasis(["4", "5", "6", "7", "8"])
@@ -614,7 +628,7 @@ final class WideLayoutUITests: XCTestCase {
         XCTAssertFalse(start.isEnabled, "no basisvijf yet")
         XCTAssertGreaterThanOrEqual(bar.frame.minX, setupList.frame.maxX - 1, "the bar sits under the plan column")
         app.openAttendance()
-        try assertOneLineOfText(attendanceRows(), within: app.attendanceArea, "Aanwezig on the wide layout")
+        try assertWholeNames(attendanceRows(), within: app.attendanceArea, "Aanwezig on the wide layout")
         app.closeAttendance()
         app.tapBasis(["4", "5", "6", "7", "8"])
         XCTAssertTrue(waitUntil { start.isEnabled }, "Start is on with a basisvijf")
