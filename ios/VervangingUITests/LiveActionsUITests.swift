@@ -126,8 +126,10 @@ final class LiveActionsUITests: XCTestCase {
 
         goBackToSetup()
         let present = app.buttons["setup.present.\(number(keep))"]
-        reveal(present)
+        app.openAttendance()
+        app.revealInAttendance(present)
         XCTAssertEqual(present.label, "#\(number(keep)) Fleur", "the next setup has the new name")
+        app.closeAttendance()
         tapReveal(app.buttons["setup.backToMatch"])
         XCTAssertTrue(showsBlock("Blok 5 van 12"))
         XCTAssertEqual(try play(), before, "the same play after setup")
@@ -475,14 +477,14 @@ final class LiveActionsUITests: XCTestCase {
         try JSONSerialization.data(withJSONObject: object).write(to: storageDir.appendingPathComponent("roster.json"))
     }
 
-    /// Opens setup, picks the basisvijf and taps Start: the live screen opens at block 1.
+    /// Opens setup, picks the basisvijf in Aanwezig and taps Start: the live screen opens at block 1.
     @MainActor private func startMatch() throws {
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
-        for number in basisvijf { tapReveal(app.buttons["setup.basis.\(number)"]) }
+        app.tapBasis(basisvijf)
         tapReveal(app.buttons["setup.start"])
         XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5))

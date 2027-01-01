@@ -548,11 +548,11 @@ final class TabBarUITests: XCTestCase {
         XCTAssertTrue(app.waitUntilTabCanBeTapped("Spelers"), "the Spelers tab can be tapped after launch")
     }
 
-    /// Opens Match, picks the basisvijf and taps Start: the live screen opens at block 1, with the tabs (#303).
+    /// Opens Match, picks the basisvijf in Aanwezig and taps Start: the live screen opens at block 1, with the tabs (#303).
     @MainActor private func startMatch() {
         app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
-        for number in ["4", "7", "8", "10", "11"] { tapReveal(app.buttons["setup.basis.\(number)"]) }
+        app.tapBasis(["4", "7", "8", "10", "11"])
         tapReveal(app.buttons["setup.start"])
         XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
     }

@@ -410,12 +410,12 @@ final class EndUITests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    /// Opens setup, picks the basisvijf and taps Start: the live screen opens at block 1.
+    /// Opens setup, picks the basisvijf in Aanwezig and taps Start: the live screen opens at block 1.
     @MainActor private func startMatch() throws {
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         openSetupTab()
-        for number in basisvijf { tapReveal(app.buttons["setup.basis.\(number)"]) }
+        app.tapBasis(basisvijf)
         tapReveal(app.buttons["setup.start"])
         XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5))

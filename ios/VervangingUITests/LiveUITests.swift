@@ -910,8 +910,18 @@ final class LiveUITests: XCTestCase {
 
         // Another basisvijf prepared on setup leaves the running match as it was.
         goBackToSetup()
-        for number in ["4", "12"] { tapReveal(app.buttons["setup.basis.\(number)"]) }
-        XCTAssertTrue(app.buttons["setup.basis.12"].isSelected, "#12 is in the prepared basisvijf")
+        let four = app.buttons["setup.starter.4"], twelve = app.buttons["setup.starter.12"]
+        tapReveal(four)
+        let cancel = app.buttons["setup.replace.cancel"]
+        XCTAssertTrue(cancel.appearsAndStill(timeout: 5), "a jersey asks who comes in")
+        cancel.tap()
+        XCTAssertTrue(cancel.waitUntilGone())
+        XCTAssertTrue(four.exists && !twelve.exists, "Annuleren keeps the prepared basisvijf")
+        tapReveal(four)
+        XCTAssertTrue(app.buttons["setup.replace.12"].appearsAndStill(timeout: 5))
+        app.buttons["setup.replace.12"].tap()
+        XCTAssertTrue(twelve.appears(timeout: 5), "#12 is in the prepared basisvijf")
+        XCTAssertTrue(four.waitUntilGone(), "in the place of #4")
         tapReveal(app.buttons["setup.backToMatch"])
         XCTAssertTrue(app.staticTexts["Blok 5 van 12"].appears(timeout: 5), "preparing a basisvijf keeps the match")
         XCTAssertEqual(labels("live.court."), court, "the same players on court")
@@ -1148,15 +1158,20 @@ final class LiveUITests: XCTestCase {
 
         // Setup: the "B" keys, then the plan's rows.
         app.openTab("Match")
+        app.openAttendance()
         for (number, name) in roster {
             let key = app.buttons["setup.basis.\(number)"]
-            reveal(key)
+            app.revealInAttendance(key)
             XCTAssertEqual(key.label, "Basis #\(number) \(name)")
         }
         for number in numbers.prefix(5) {
             let key = app.buttons["setup.basis.\(number)"]
-            tapReveal(key)
+            app.toggleInAttendance(key)
             XCTAssertTrue(waitUntil { key.isSelected }, "B for #\(number) is on")
+        }
+        app.closeAttendance()
+        for (number, name) in roster.prefix(5) {
+            XCTAssertEqual(app.buttons["setup.starter.\(number)"].label, "#\(number) \(name)", "the jersey names its player")
         }
         for (number, name) in roster {
             let row = app.buttons["setup.row.\(number)"]
@@ -1365,11 +1380,14 @@ final class LiveUITests: XCTestCase {
         app.openTab("Match")
         save("\(pass)-4-setup")
         let present = app.buttons["setup.present.\(numbers[11])"]
-        tapReveal(present)
+        app.openAttendance()
+        save("\(pass)-4b-setup-attendance")
+        app.toggleInAttendance(present)
         XCTAssertTrue(waitUntil { (present.value as? String) == "afwezig" }, "#\(numbers[11]) absent")
-        tapReveal(present)
+        app.toggleInAttendance(present)
         XCTAssertTrue(waitUntil { (present.value as? String) == "aanwezig" }, "#\(numbers[11]) present again")
-        for number in numbers.prefix(5) { tapReveal(app.buttons["setup.basis.\(number)"]) }
+        app.closeAttendance()
+        app.tapBasis(Array(numbers.prefix(5)))
         let row = app.buttons["setup.row.\(numbers[5])"]
         reveal(row)
         if accessible { assertBlockNumbersApart(pass) }
@@ -1674,14 +1692,14 @@ final class LiveUITests: XCTestCase {
         try JSONSerialization.data(withJSONObject: object).write(to: storageDir.appendingPathComponent("roster.json"))
     }
 
-    /// Opens setup, picks the basisvijf and taps Start: the live screen opens at block 1.
+    /// Opens setup, picks the basisvijf in Aanwezig and taps Start: the live screen opens at block 1.
     @MainActor private func startMatch(basisvijf: [String]) throws {
         app.launch()
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
         XCTAssertTrue(app.tabButton("Match").appears(timeout: 10))
         app.openTab("Match")
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5))
-        for number in basisvijf { tapReveal(app.buttons["setup.basis.\(number)"]) }
+        app.tapBasis(basisvijf)
         tapReveal(app.buttons["setup.start"])
         XCTAssertTrue(app.staticTexts["Blok 1 van 12"].appears(timeout: 5))
         XCTAssertTrue(wisselButton().appears(timeout: 5))

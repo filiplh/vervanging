@@ -1,8 +1,8 @@
 import SwiftUI
 import VervangingCore
 
-/// The players as a table in the Wisselbord look (#176, plan decision #49): the columns Nr, Naam, Aanwezig and Basis,
-/// a check box for present and a "B" key for the basisvijf. Both show their state by shape and fill, not by colour
+/// The players as a table in the Wisselbord look (#176, plan decision #49), in the sheet Aanwezig (#305): the columns Nr
+/// (on a jersey, as on Spelers), Naam, Aanwezig and Basis, a check box for present and a "B" key for the basisvijf. Both show their state by shape and fill, not by colour
 /// alone: a filled box with a check against an empty box, a filled "B" key against an outlined one.
 ///
 /// Each row's controls are tap targets of at least 44 pt. A present row's own frame stays one line high (the UI tests
@@ -102,13 +102,10 @@ struct AttendanceRow: View {
     private var presentButton: some View {
         Button(action: onTogglePresent) {
             HStack(spacing: Columns.spacing) {
-                Text(verbatim: player.number)
-                    .font(WisselType.number(.title2))
-                    .foregroundStyle(WisselColors.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                // As tall as the row's own line at the default size; at the accessibility sizes capped, for the name.
+                JerseyMark(number: player.number, size: min(columns.number - 4, 56))
+                    .foregroundStyle(isPresent ? WisselColors.ink : WisselColors.muted)
                     .frame(width: stacked ? nil : columns.number, alignment: .leading)
-                    .fixedSize(horizontal: stacked, vertical: false)
                 // One line: the name cut with … where the row runs out (#152).
                 Text(verbatim: player.name)
                     .font(WisselType.name())
