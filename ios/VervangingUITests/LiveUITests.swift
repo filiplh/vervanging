@@ -6,7 +6,7 @@ import XCTest
 /// that counts once, the match restored after a force-quit, long names on one line above the Wissel bar (#152), whole
 /// minutes and bar labels at an accessibility text size (#199), the screen kept awake only while the match runs, and
 /// the question before a new Start replaces a running match. The time board and the substitution board at the top
-/// (#174): the coming wissel on them, nothing on them moving on its own, and no rolling numbers with Reduce Motion. The
+/// (#174, since #306 the lineup board): the coming wissel on them, nothing on them moving on its own, and no rolling numbers with Reduce Motion. The
 /// screen keeping its shape from block to block, at the end of a quarter, in the last block and after the end (#239).
 /// The accessibility pass (#180): VoiceOver labels for the drawn parts and the line read out after each action, and
 /// every screen and action at Accessibility L, or with the settings a screenshot pass gives it.
@@ -197,12 +197,16 @@ final class LiveUITests: XCTestCase {
             XCTAssertTrue(row.isHittable, row.label)
             XCTAssertLessThanOrEqual(row.frame.maxY, barTop, "\(row.label): the whole row sits above the Wissel bar")
         }
-        // Every name on the screen: the change, the court and the minutes table. On the substitution board each name
-        // sits under its big jersey number (#174), so those rows may be one board number taller.
+        // Every name on the screen: the change, both lineups and the minutes table. In a lineup each name sits under its
+        // jersey (#306), so those may be one jersey (46 pt) taller; both lineups sit above the Wissel bar too.
         XCTAssertEqual(elements("live.minutes.").count, 15)
-        assertOneLine(rows, line: line, rowPadding: 4 + boardNumberLine(.extraLarge), whole: whole, "on the board")
-        assertOneLine(elements("live.court.") + elements("live.minutes."), line: line, rowPadding: 4, whole: whole,
-                      "during the match")
+        let lineups = elements("live.court.") + elements("live.next.")
+        XCTAssertEqual(lineups.count, 10, "five in each lineup")
+        for jersey in lineups {
+            XCTAssertLessThanOrEqual(jersey.frame.maxY, barTop, "\(jersey.label): the jersey and its name sit above the Wissel bar")
+        }
+        assertOneLine(rows + elements("live.minutes."), line: line, rowPadding: 4, whole: whole, "during the match")
+        assertOneLine(lineups, line: line, rowPadding: 4 + 46, whole: whole, "in the lineups")
 
         // The end of the match: the minutes per player, every name still on one line.
         while block < 12 {
@@ -507,14 +511,6 @@ final class LiveUITests: XCTestCase {
         return heading.frame.height
     }
 
-    /// The height of one line of the substitution board's jersey numbers at this text size: 44 pt Compressed Black for
-    /// the default size, scaled like the large title (`wisselBoardNumber(size: 44)` in `LiveBoards.swift`).
-    @MainActor private func boardNumberLine(_ size: UIContentSizeCategory) -> CGFloat {
-        let traits = UITraitCollection(preferredContentSizeCategory: size)
-        let points = UIFontMetrics(forTextStyle: .largeTitle).scaledValue(for: 44, compatibleWith: traits)
-        return ceil(UIFont.systemFont(ofSize: points, weight: .black).lineHeight)
-    }
-
     /// No name row is taller than one line (with its own padding): two lines would be about twice the line height.
     /// Each row still carries the whole name for VoiceOver.
     @MainActor private func assertOneLine(_ rows: [XCUIElement], line: CGFloat, rowPadding: CGFloat, whole: Set<String>,
@@ -701,7 +697,7 @@ final class LiveUITests: XCTestCase {
     }
 
     /// In the zone makes the next change bigger than the plan's biggest (three players against two in this match), and
-    /// the substitution board draws the three rows denser in the room it kept: it keeps its size, the rows stay on it,
+    /// the lineup board marks three of its five places (#306): it keeps its size, what it marks stays on it,
     /// and the stat sheet stays where it was; an undo back to the smaller change changes nothing either (#239). Choosing
     /// In the zone opens its choice and may scroll the page to it, so the shape is checked as the boards' sizes and the
     /// distances between them and the stat sheet.
@@ -720,7 +716,7 @@ final class LiveUITests: XCTestCase {
         // (y 572 against the bar's 578): a tap where it is lands on Wissel. So it is brought into the clear first, as
         // every other control in these tests (#263).
         tapReveal(menu)
-        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'live.')", keep))
             .firstMatch
         XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(keep) in the menu")
         item.tap()
@@ -1417,7 +1413,7 @@ final class LiveUITests: XCTestCase {
         let keep = try XCTUnwrap(elements("live.off.").first?.label)
         let zone = app.buttons["live.zone.keep"]
         tapReveal(zone)
-        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", keep, "live.zone.keep"))
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'live.')", keep))
             .firstMatch
         XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(keep) in the In the zone menu")
         item.tap()
@@ -1567,7 +1563,7 @@ final class LiveUITests: XCTestCase {
         bringIntoCanvas(keep, live)
         tapMiddle(keep)
         let candidate = try XCTUnwrap(elements("live.off.").first?.label)
-        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", candidate, "live.zone.keep"))
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'live.')", candidate))
             .firstMatch
         XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(candidate) in the In the zone menu")
         tapMiddle(item)

@@ -342,4 +342,176 @@ struct LiveActionsModelTests {
         six.uit(try #require(six.onCourt.first))
         #expect(six.actions == 2, "a refused action counts too, so its reason is brought into view")
     }
+
+    // MARK: - What In the zone gives, before Wissel (#306)
+
+    /// At block 5 with In the zone and Extra minuten chosen, and another sitter than the proposed one.
+    func prepared(_ clock: Clock) throws -> (model: LiveModel, keep: Player, bench: Player) {
+        let model = try model(clock: clock)
+        wissel(model, clock, times: 4)
+        let keep = try dueOff(model)
+        model.chooseZone(keep)
+        let bench = try #require(model.nextChange?.on.first { $0.id != model.zone?.bench })
+        model.chooseBench(bench)
+        model.setExtra(true)
+        return (model, keep, bench)
+    }
+
+    @Test func aChoiceShowsTheFiveItGivesAndOnlyWisselPlaysIt() throws {
+        let clock = Clock()
+        let (model, keep, bench) = try prepared(clock)
+        let before = model.state
+        let shown = model.lineup.compactMap(\.next)
+        #expect(shown.contains(keep), "the player kept on is in Na de wissel")
+        #expect(!shown.contains(bench), "the sitter is not")
+        #expect(!model.comingChange.off.contains(keep) && !model.comingChange.on.contains(bench))
+        #expect(model.state == before, "nothing of the match has changed")
+        #expect(model.state.block == 5)
+
+        wissel(model, clock)
+        #expect(model.state.block == 6)
+        #expect(model.lineup.map(\.now) == shown, "Wissel plays the five that were shown")
+        #expect(model.preview == nil)
+    }
+
+    @Test func theMinutesItChangesAreShownBeforeAndAfter() throws {
+        let clock = Clock()
+        let (model, keep, bench) = try prepared(clock)
+        let forecast = model.forecast
+        #expect(forecast.first == MinutesForecast(player: keep, before: 1000, after: 1200), "16:40 becomes 20:00")
+        #expect(forecast.dropFirst().first?.player == bench)
+        #expect(forecast.reduce(0) { $0 + $1.after - $1.before } == 0, "a block more for one is a block less for others")
+        #expect(forecast.dropFirst(2).allSatisfy { $0.changes }, "the others only when their minutes change")
+        let text = try #require(model.forecastText).replacingOccurrences(of: "\u{A0}", with: " ")
+        #expect(text.hasPrefix("Speeltijd: #\(keep.number) 16:40 → 20:00 · #"))
+        #expect(model.forecastSpoken?.hasPrefix("Speeltijd: \(LiveModel.label(keep)) van 16:40 naar 20:00, ") == true)
+
+        let planned = Dictionary(uniqueKeysWithValues: model.planRows.map { ($0.id, $0.seconds) })
+        for line in forecast { #expect(planned[line.id] == line.after, "the plan has the same minutes") }
+        wissel(model, clock)
+        for row in model.planRows { #expect(row.seconds == planned[row.id], "and Wissel gives exactly that plan") }
+
+        model.undo()
+        #expect(model.forecast.isEmpty && model.forecastText == nil, "no choice, nothing to show")
+        #expect(model.planRows.allSatisfy { $0.seconds == 1000 }, "the plan as it was")
+    }
+
+    @Test func inTheZoneWithoutExtraMinutenKeepsEveryonesMinutes() throws {
+        let clock = Clock()
+        let (model, keep, bench) = try prepared(clock)
+        model.setExtra(false)
+        #expect(model.forecast == [MinutesForecast(player: keep, before: 1000, after: 1000),
+                                   MinutesForecast(player: bench, before: 1000, after: 1000)])
+        #expect(model.forecastText == "Iedereen houdt de geplande speeltijd.")
+        model.chooseZone(nil)
+        #expect(model.preview == nil && model.forecast.isEmpty)
+    }
+
+    // MARK: - Match details (#306)
+
+    /// Opening and closing a detail never advances a block, uses the undo, changes the season or reads the clock, and the
+    /// coach's In the zone stays chosen.
+    @Test func openingAndClosingADetailChangesNothing() throws {
+        final class Reads { var count = 0 }
+        let clock = Clock(), reads = Reads()
+        let model = LiveModel.start(try LiveModelTests.started(12), store: store, now: {
+            reads.count += 1
+            return clock.now
+        })
+        wissel(model, clock, times: 4)
+        model.chooseZone(try dueOff(model))
+        model.setExtra(true)
+        let state = model.state, zone = model.zone, actions = model.actions, message = model.message
+        let wissels = model.wissels, read = reads.count
+        let match = try Data(contentsOf: store.fileURL)
+        let history = HistoryStore(directory: store.fileURL.deletingLastPathComponent())
+        let season = history.load()
+
+        for detail in [LiveDetail.plan, .minutes] + model.players.map({ .player($0.id) }) {
+            model.open(detail)
+            #expect(model.detail == detail)
+            _ = (model.planRows, model.forecast, model.lineup, model.players.map { model.playerDetail($0.id) })
+            model.closeDetail()
+            #expect(model.detail == nil)
+        }
+        #expect(model.state == state, "the same block and plan")
+        #expect(model.state.block == 5)
+        #expect(model.canUndo, "the undo is still there")
+        #expect(model.zone == zone, "the choice waits")
+        #expect(model.actions == actions && model.wissels == wissels && model.message == message)
+        #expect(reads.count == read, "no clock was read: no timer of any kind (ADR-001)")
+        #expect(try Data(contentsOf: store.fileURL) == match, "nothing was saved")
+        #expect(history.load() == season, "the season is as it was")
+
+        model.undo()
+        #expect(model.state.block == 4, "the undo takes back the last Wissel, not the looking")
+    }
+
+    @Test func anActionClosesItsDetailAndAnIgnoredTapDoesNot() throws {
+        let clock = Clock()
+        let model = try model(6, clock: clock)
+        let (first, second) = (try #require(model.onCourt.first), try #require(model.onCourt.last))
+        model.open(.player(first.id))
+        clock.now += 1
+        model.uit(first)
+        #expect(model.detail == nil, "the live screen says what the tap did")
+        #expect(model.message.hasPrefix("\(LiveModel.label(first)) uit"))
+
+        model.open(.player(second.id))
+        clock.now += 0.3
+        model.uit(second)
+        #expect(model.detail == .player(second.id), "a second tap too soon is ignored")
+        clock.now += 1
+        let before = model.state
+        model.uit(second)
+        #expect(model.detail == nil, "a refusal closes it too, so the reason is seen")
+        #expect(model.message == "Dat kan nu niet: er moeten minstens 5 spelers overblijven.")
+        #expect(model.state == before)
+    }
+
+    @Test func aPlayersDetailSaysWhereTheyAreAndWhatTheWisselDoes() throws {
+        let clock = Clock()
+        let model = try model(clock: clock)
+        let change = try #require(model.nextChange)
+        let off = try #require(change.off.first), on = try #require(change.on.first)
+        let stays = try #require(model.onCourt.first { !change.off.contains($0) })
+        #expect(model.playerDetail(off.id)?.place == .court)
+        #expect(model.playerDetail(off.id)?.coming == "Gaat eruit bij de volgende wissel.")
+        #expect(model.canStayOn(off), "In the zone is offered to who goes off")
+        #expect(model.playerDetail(on.id)?.place == .bench)
+        #expect(model.playerDetail(on.id)?.coming == "Komt erin bij de volgende wissel.")
+        #expect(!model.canStayOn(on))
+        #expect(model.playerDetail(stays.id)?.coming == nil)
+        #expect(!model.canStayOn(stays))
+
+        model.chooseZone(off)
+        let bench = try #require(model.zone?.bench)
+        #expect(model.playerDetail(off.id)?.coming == "Blijft op het veld.")
+        #expect(model.playerDetail(bench)?.coming == "Blijft op de bank.")
+
+        clock.now += 1
+        model.uit(off)
+        #expect(model.playerDetail(off.id)?.place == .out)
+        #expect(!model.canStayOn(off))
+        #expect(model.playerDetail(99) == nil, "not in this match")
+    }
+
+    @Test func extraMinutenStayNamedInThePlayersDetail() throws {
+        let clock = Clock()
+        let (model, keep, _) = try prepared(clock)
+        #expect(model.playerDetail(keep.id)?.extra == 0, "not before Wissel")
+        #expect(model.playerDetail(keep.id)?.planned == 1200)
+        wissel(model, clock)
+        #expect(model.playerDetail(keep.id)?.extra == 200)
+        #expect(model.playerDetail(keep.id)?.planned == 1200)
+    }
+
+    @Test func noDetailOpensAfterTheEnd() throws {
+        let clock = Clock()
+        let model = try model(clock: clock)
+        wissel(model, clock, times: 12)
+        #expect(model.state.ended)
+        model.open(.plan)
+        #expect(model.detail == nil)
+    }
 }

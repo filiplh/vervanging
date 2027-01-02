@@ -63,6 +63,14 @@ struct LiveColourTests {
         #expect(WisselColors.textPairs.contains { $0.text == OnCourtCell.barName && $0.fill == OnCourtCell.fillName })
     }
 
+    /// Who goes off and who comes on, and everyone else, on the lineup board (#306): red, green and white, each a pair the
+    /// look allows on the board. (The arrow, the word and the number say it too.)
+    @Test func theLineupColoursArePairsOnTheBoard() {
+        for name in [WisselColors.Name.eruit, WisselColors.Name.erin, WisselColors.Name.boardText] {
+            #expect(WisselColors.textPairs.contains { $0.text == name && $0.fill == WisselColors.Name.board }, "\(name)")
+        }
+    }
+
     /// The bar has its own value for each mode and for Increase Contrast (the spike's darker `#6E4500` in light mode).
     @Test func theBarsIncreaseContrastVariantsDifferFromThePlainOnes() throws {
         func bar(_ style: UIUserInterfaceStyle, _ contrast: UIAccessibilityContrast) throws -> [CGFloat] {

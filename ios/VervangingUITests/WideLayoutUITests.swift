@@ -94,8 +94,17 @@ final class WideLayoutUITests: XCTestCase {
         let before = matchState()
         XCTAssertEqual(before.court.count, 5)
 
+        // A match detail stays open through the turn (#306), and Sluiten leads to the wide layout.
+        app.buttons["live.plan"].tap()
+        let plan = app.descendants(matching: .any)["live.plan.grid"]
+        XCTAssertTrue(plan.appears(timeout: 5), "the plan opens over the match")
+
         // Wide: the minutes beside the court.
         try turnToLandscape()
+        let close = app.buttons["live.detail.close"]
+        XCTAssertTrue(close.appearsAndStill(timeout: 5) && plan.exists, "the plan stays open")
+        close.tap()
+        XCTAssertTrue(close.waitUntilGone(), "the plan closes")
         let isWide = waitUntil { self.isWideLive() }
         save("live-wide-landscape")
         XCTAssertTrue(isWide, "the minutes sit beside the court in a wide window")
@@ -420,8 +429,11 @@ final class WideLayoutUITests: XCTestCase {
         // Every name on one line (#152), and nothing in the left column runs into the minutes beside it.
         let heading = app.staticTexts["Op het veld"].firstMatch
         XCTAssertTrue(heading.exists, "\(context): Op het veld is there")
-        assertOneLine(elements("live.off.") + elements("live.on.") + elements("live.court.") + elements("live.minutes."),
+        assertOneLine(elements("live.off.") + elements("live.on.") + elements("live.minutes."),
                       line: heading.frame.height, rowPadding: 4 * scale, context)
+        // In the lineups each name sits under its jersey (#306), at most 46 pt.
+        assertOneLine(elements("live.court.") + elements("live.next."), line: heading.frame.height,
+                      rowPadding: (4 + 46) * scale, context)
         let rightColumn = elements("live.minutes.").map(\.frame.minX).min() ?? .infinity
         let boards = [app.descendants(matching: .any)["live.timeBoard"], app.descendants(matching: .any)["live.changeBoard"]]
         for element in boards + wisselAndCourt() + ids.map({ app.descendants(matching: .any)[$0] }) where element.exists {
@@ -558,7 +570,7 @@ final class WideLayoutUITests: XCTestCase {
         let menu = app.buttons[id]
         XCTAssertTrue(menu.appears(timeout: 5))
         menu.tap()
-        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", option, id)).firstMatch
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'live.')", option)).firstMatch
         XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(option) in the menu")
         item.tap()
     }
@@ -1599,7 +1611,7 @@ final class WideLayoutUITests: XCTestCase {
     @MainActor private func wisselAndCourt() -> [XCUIElement] {
         ([app.staticTexts["live.subTime"]] + elements("live.off.") + elements("live.on.")
             + [app.descendants(matching: .any)["live.zone.keep"]]
-            + elements("live.court.") + elements("live.replaced.")).filter(\.exists)
+            + elements("live.court.") + elements("live.next.") + elements("live.replaced.")).filter(\.exists)
     }
 
     /// The minutes: at a glance, and the table with each row's menu with Uit or Terug (#175).

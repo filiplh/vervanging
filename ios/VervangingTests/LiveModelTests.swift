@@ -81,6 +81,50 @@ struct LiveModelTests {
         #expect(model.minutes.map(\.player.number) == (1...10).map(String.init), "by jersey number")
     }
 
+    /// The equal schedule with 12 players (#306): 0:00 for everyone at the start, and after one Wissel 3:20 for the five
+    /// who started, in the minutes, in every player's detail and in the marks of their blocks.
+    @Test func afterOneWisselTheFiveStartersHaveThreeTwentyAndTheOthersNothing() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        #expect(model.minutes.map { formatSeconds($0.seconds) } == Array(repeating: "0:00", count: 12))
+        for player in model.players {
+            #expect(model.marks(player).first == ([1, 2, 3, 4, 5].contains(player.id) ? .now : .bench), "\(player.name)")
+        }
+
+        wissel(model, clock, times: 1)
+        for row in model.minutes {
+            let started = [1, 2, 3, 4, 5].contains(row.player.id)
+            #expect(formatSeconds(row.seconds) == (started ? "3:20" : "0:00"), "\(row.player.name)")
+            #expect(model.playerDetail(row.player.id)?.played == row.seconds)
+            #expect(model.marks(row.player).first == (started ? .played : .bench), "\(row.player.name)")
+        }
+    }
+
+    @Test func eachBlockIsPlayedNowPlannedOrOnTheBench() throws {
+        let clock = Clock()
+        let model = model(try Self.started(), clock: clock)
+        wissel(model, clock, times: 4)
+        for player in model.players {
+            let marks = model.marks(player)
+            #expect(marks.count == 12)
+            for (index, mark) in marks.enumerated() {
+                let plays = model.state.grid[index].contains(player.id)
+                let expected: BlockMark = !plays ? .bench : index < 4 ? .played : index == 4 ? .now : .planned
+                #expect(mark == expected, "\(player.name), block \(index + 1)")
+            }
+            let detail = try #require(model.playerDetail(player.id))
+            #expect(detail.played == marks.filter { $0 == .played }.count * 200)
+            #expect(detail.planned == 1000 && detail.blocks.count == 5)
+        }
+        // The plan's rows: every player of the match by jersey number, with the same blocks.
+        #expect(model.planRows.map(\.player) == model.players)
+        #expect(model.planRows.map(\.plays) == model.players.map { player in model.state.grid.map { $0.contains(player.id) } })
+
+        wissel(model, clock, times: 8)
+        #expect(model.state.ended)
+        #expect(model.players.allSatisfy { model.marks($0).filter { $0 == .played }.count == 5 }, "after the end all are played")
+    }
+
     @Test func theScreenShowsTheEnginesBlockSubTimeCourtAndNextChange() throws {
         let clock = Clock()
         let model = model(try Self.started(), clock: clock)
