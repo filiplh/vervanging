@@ -42,12 +42,11 @@ final class EndUITests: XCTestCase {
         tapWissel(expecting: "Einde match")
         XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
 
-        // 12 players, 12 blocks of 3:20 with five on court: every player 5 blocks, 16:40.
-        for number in numbers {
-            let row = element("live.minutes.\(number)")
-            reveal(row)
-            XCTAssertEqual(row.value as? String, "16:40", "#\(number) on the end screen")
-        }
+        // 12 players, 12 blocks of 3:20 with five on court: every player 5 blocks, 16:40. One row shows that the screen
+        // has the model's minutes; every player's are in WholeMatchTests (#325).
+        let row = element("live.minutes.4")
+        reveal(row)
+        XCTAssertEqual(row.value as? String, "16:40", "#4 on the end screen")
         let history = try storedHistory()
         XCTAssertEqual(history["version"] as? Int, 1)
         let matches = try XCTUnwrap(history["matches"] as? [[String: Any]])
@@ -63,15 +62,13 @@ final class EndUITests: XCTestCase {
         reveal(note)
         XCTAssertTrue(waitFor(note, labelContaining: "1 match bewaard."))
 
-        // The Spelers screen shows the same minutes as season totals.
+        // The Spelers screen shows the same minutes as season totals (one row; every player's are in WholeMatchTests).
         openSpelers()
         expectSeason("1 match")
         app.expectMatchShortcut("Naar Match")
-        for number in numbers {
-            let total = element("spelers.total.\(number)")
-            reveal(total)
-            XCTAssertEqual(total.label, "speeltijd 16:40 min", "#\(number) season total")
-        }
+        let total = element("spelers.total.4")
+        reveal(total)
+        XCTAssertEqual(total.label, "speeltijd 16:40 min", "#4 season total")
 
         // A relaunch on the end screen counts nothing twice.
         app.terminate()
@@ -82,23 +79,6 @@ final class EndUITests: XCTestCase {
         XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
         app.tapMatchShortcut("Naar Match")
         XCTAssertTrue(app.navigationBars["Match"].appears(timeout: 5), "a fresh launch leads to the next setup")
-    }
-
-    @MainActor
-    func testUndoOfTheEndTakesTheMatchOutOfTheHistory() throws {
-        try plantRoster(12)
-        try startMatch()
-        for next in 2...12 { tapWissel(expecting: "Blok \(next) van 12") }
-        tapWissel(expecting: "Einde match")
-        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1)
-
-        let undo = app.buttons["live.undo"]
-        XCTAssertTrue(waitFor(undo, enabled: true))
-        undo.tap()
-        XCTAssertTrue(app.staticTexts["Blok 12 van 12"].appears(timeout: 5))
-        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 0)
-        tapWissel(expecting: "Einde match")
-        XCTAssertEqual((try storedHistory()["matches"] as? [Any])?.count, 1, "ending again counts it once")
     }
 
     /// Spelers' own way to the result (#304): after Einde match the totals and the count of matches are new and the
@@ -286,11 +266,10 @@ final class EndUITests: XCTestCase {
         XCTAssertTrue(waitFor(element("spelers.seasonNote"), label: "Speeltijd dit seizoen: nog geen matchen bewaard."))
         closeSeason()
         expectSeason("Nog geen matchen")
-        for number in numbers {
-            let total = element("spelers.total.\(number)")
-            reveal(total)
-            XCTAssertEqual(total.label, "speeltijd 0:00 min", "#\(number) back to 0")
-        }
+        // One row; every player's total is in HistoryStoreTests (wisGeschiedenisResetsTheTotalsAndRemembersWhen).
+        let total = element("spelers.total.4")
+        reveal(total)
+        XCTAssertEqual(total.label, "speeltijd 0:00 min", "#4 back to 0")
         let history = try storedHistory()
         XCTAssertEqual((history["matches"] as? [Any])?.count, 0)
         XCTAssertNotNil(history["clearedAt"] as? String)
@@ -307,7 +286,7 @@ final class EndUITests: XCTestCase {
     @MainActor
     func testTheNextSetupWithTheSwitchOnUsesTheHistory() throws {
         // 11 players: 60 places leave five uneven places (6 blocks instead of 5). The five who played least before
-        // (#12, #13, #14, #15, #21, ids 6 to 10) get them.
+        // (#12, #13, #14, #15, #21, ids 6 to 10) get them. One row of each kind; all eleven are in WholeMatchTests (#325).
         try plantRoster(11)
         var seconds: [String: Int] = [:]
         for id in 1...11 { seconds[String(id)] = (6...10).contains(id) ? 0 : 1200 }
@@ -321,15 +300,10 @@ final class EndUITests: XCTestCase {
         reveal(note)
         XCTAssertTrue(waitFor(note, labelContaining: "1 match bewaard."))
         XCTAssertEqual(app.switches["setup.useHistory"].value as? String, "1")
-        for number in ["12", "13", "14", "15", "21"] {
+        for (number, blocks) in [("4", "5 blokken"), ("12", "6 blokken")] {
             let row = element("setup.row.\(number)")
             reveal(row)
-            XCTAssertTrue((row.value as? String)?.hasPrefix("6 blokken") == true, "#\(number) catches up: \(row.value ?? "")")
-        }
-        for number in ["4", "7", "8", "10", "11", "23"] {
-            let row = element("setup.row.\(number)")
-            reveal(row)
-            XCTAssertTrue((row.value as? String)?.hasPrefix("5 blokken") == true, "#\(number): \(row.value ?? "")")
+            XCTAssertTrue((row.value as? String)?.hasPrefix(blocks) == true, "#\(number): \(row.value ?? "")")
         }
     }
 

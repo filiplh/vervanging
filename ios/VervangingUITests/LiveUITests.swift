@@ -44,14 +44,14 @@ final class LiveUITests: XCTestCase {
     // MARK: - A whole match
 
     @MainActor
-    func testElevenWisselsInAnEqualMatchWithTwelvePlayersEndWithEveryoneAtSixteenForty() throws {
+    func testElevenWisselsAndEindeMatchShowTheMinutesAndKeepTheScreenAwakeUntilTheEnd() throws {
         try plantRoster(12)
         try startMatch(basisvijf: ["4", "7", "8", "10", "11"])
         XCTAssertTrue(waitFor(awakeProbe(), value: "on"), "the screen stays on during the match")
         XCTAssertEqual(subTime(), "Wissel op 6:40")
-        for number in numbers.prefix(12) {
-            XCTAssertEqual(minutes(overviewCell(number)), "0:00", "only finished blocks count at tip-off (#54)")
-        }
+        // One cell here and one row at the end show that the screen has the model's minutes; every player's are in
+        // WholeMatchTests (#325).
+        XCTAssertEqual(minutes(overviewCell("4")), "0:00", "only finished blocks count at tip-off (#54)")
 
         for block in 2...12 { tapWissel(expecting: "Blok \(block) van 12") }
         XCTAssertEqual(subTime(), "Laatste blok")
@@ -60,11 +60,9 @@ final class LiveUITests: XCTestCase {
 
         tapWissel(expecting: "Einde match")
         XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
-        for number in numbers.prefix(12) {
-            let row = tableRow(number)
-            reveal(row)
-            XCTAssertEqual(minutes(row), "16:40", "#\(number)")
-        }
+        let row = tableRow("4")
+        reveal(row)
+        XCTAssertEqual(minutes(row), "16:40", "#4")
         XCTAssertTrue(waitFor(awakeProbe(), value: "off"), "the screen may dim and lock again after the end")
 
         // Undo of the end goes back to the last block and keeps the screen on again.

@@ -494,7 +494,7 @@ final class SpelersUITests: XCTestCase {
     // MARK: - Refusals, as the web app refuses them
 
     @MainActor
-    func testEmptyNameTakenNumberAndBadNumberAreRefusedWithTheWebAppsMessages() throws {
+    func testAnEmptyNameAndATakenNumberAreRefusedWithTheWebAppsMessages() throws {
         launch()
         addPlayer("Lotte", "7")
 
@@ -510,16 +510,7 @@ final class SpelersUITests: XCTestCase {
         expectMessage("Rugnummer 7 is al van Lotte.")
         expectValue(field("spelers.name"), "Fien", "a refused entry stays in the form")
 
-        // The same number written another way (#214): 07 is 7 on the shirt.
-        replace(field("spelers.number"), with: "07")
-        tap(submitButton)
-        expectMessage("Rugnummer 07 is al van Lotte.")
-
-        // No number.
-        replace(field("spelers.number"), with: "")
-        tap(submitButton)
-        expectMessage("Vul een rugnummer van 0 tot 99 in.")
-
+        // 07 for a taken 7, and no number: SpelersModelTests (#325).
         closeAddSheet()
         expectCount(1)
         expectGone(row("8"))
@@ -598,7 +589,7 @@ final class SpelersUITests: XCTestCase {
         expectShown(field("spelers.name"), "the sheet has its form back")
     }
 
-    // MARK: - A missing or unreadable file
+    // MARK: - A missing or damaged file (an unreadable one and extreme ids: RosterStoreTests, #325)
 
     @MainActor
     func testMissingFileStartsAnEmptyRoster() throws {
@@ -607,17 +598,6 @@ final class SpelersUITests: XCTestCase {
         expectShown(app.staticTexts["spelers.empty"])
         expectCount(0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: rosterFile.path), "nothing is written before a change")
-    }
-
-    @MainActor
-    func testUnreadableFileStartsAnEmptyRosterAndIsReplacedOnTheNextChange() throws {
-        try Data("{ dit is geen JSON".utf8).write(to: rosterFile)
-        launch()
-        expectShown(app.staticTexts["spelers.empty"])
-        expectCount(0)
-
-        addPlayer("Lotte", "7")
-        XCTAssertEqual(try storedRoster()["version"] as? Int, 1)
     }
 
     @MainActor
@@ -644,62 +624,6 @@ final class SpelersUITests: XCTestCase {
         expectGone(row("8"))
         expectGone(row("123"))
         expectCount(1)
-    }
-
-    // MARK: - Damaged or extreme ids (review of #117)
-
-    /// The web app's own id limit (JavaScript's largest safe integer), the largest id the store keeps.
-    private let maxId = 9_007_199_254_740_991
-
-    @MainActor
-    func testOutOfRangeStoredIdsAreDroppedWithoutACrashAndAddingStillWorks() throws {
-        try JSONSerialization.data(withJSONObject: [
-            "version": 1, "nextId": Int.max, "players": [
-                ["id": Int.max, "name": "Lotte", "number": "7"],
-                ["id": Int.min, "name": "Noor", "number": "9"],
-                ["id": maxId, "name": "Fien", "number": "12"],
-            ],
-        ]).write(to: rosterFile)
-        launch()
-        expectShown(row("12"), "an id at the limit is kept")
-        expectGone(row("7"), "an id above the limit is damaged and dropped")
-        expectGone(row("9"), "an id below the negative limit is damaged and dropped")
-
-        addPlayer("Mila", "4")
-        let stored = try storedRoster()
-        let players = try XCTUnwrap(stored["players"] as? [[String: Any]])
-        let mila = try XCTUnwrap(players.first { $0["name"] as? String == "Mila" })
-        XCTAssertEqual(mila["id"] as? Int, 1, "no id above the limit is free, so the smallest free one is used")
-        XCTAssertEqual(stored["nextId"] as? Int, 2)
-
-        app.terminate()
-        launch()
-        expectShown(row("4"))
-        expectShown(row("12"))
-    }
-
-    @MainActor
-    func testExtremeNextIdOnAnEmptyRosterStillAdds() throws {
-        // A next id far above the limit: read as damaged, the first player gets id 1.
-        try JSONSerialization.data(withJSONObject: ["version": 1, "nextId": Int.max, "players": []])
-            .write(to: rosterFile)
-        launch()
-        addPlayer("Lotte", "7")
-        var stored = try storedRoster()
-        XCTAssertEqual((stored["players"] as? [[String: Any]])?.first?["id"] as? Int, 1)
-        XCTAssertEqual(stored["nextId"] as? Int, 2)
-        app.terminate()
-
-        // A next id exactly at the limit is used, and the one after it wraps to a free small id, never overflowing.
-        try JSONSerialization.data(withJSONObject: ["version": 1, "nextId": maxId, "players": []])
-            .write(to: rosterFile)
-        launch()
-        addPlayer("Lotte", "7")
-        addPlayer("Fien", "12")
-        stored = try storedRoster()
-        let ids = (stored["players"] as? [[String: Any]])?.compactMap { $0["id"] as? Int }
-        XCTAssertEqual(ids, [maxId, 1])
-        XCTAssertEqual(stored["nextId"] as? Int, 2)
     }
 
     // MARK: - A failed save (review of #117)
