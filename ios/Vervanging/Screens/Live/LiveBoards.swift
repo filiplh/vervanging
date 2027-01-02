@@ -45,11 +45,11 @@ enum BoardSize: Equatable {
     /// "Einde kwart" and "Laatste blok" on the time board.
     var word: CGFloat { self == .wide ? 34 : 44 }
     /// The jerseys on the lineup board.
-    var jersey: CGFloat { self == .phone ? 46 : self == .compact ? 40 : 34 }
+    var jersey: CGFloat { self == .phone ? 46 : self == .compact ? 38 : 34 }
     /// The boards' inner margin.
     var padding: CGFloat { self == .wide ? 10 : 16 }
     /// The space between the parts of a board.
-    var spacing: CGFloat { self == .wide ? 6 : 12 }
+    var spacing: CGFloat { self == .wide ? 6 : self == .compact ? 8 : 12 }
 }
 
 /// What the time board's big slot holds (#239): the coming wissel's time on the official clock, "Einde kwart" in the
@@ -411,7 +411,7 @@ private struct Lineup: View {
     private var numberFont: Font { WisselType.number(size == .wide ? .headline : .title3) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: stacked ? 8 : size == .wide ? 3 : 6) {
+        VStack(alignment: .leading, spacing: stacked ? 8 : size == .wide ? 3 : size == .compact ? 4 : 6) {
             // A headline, not the label look: the UI tests take the height of "Op het veld" as one line of body text
             // (#152).
             let title = title.font(.headline).foregroundStyle(WisselColors.boardText).accessibilityAddTraits(.isHeader)
