@@ -72,8 +72,11 @@ Rules that hold throughout:
 
    The helper is `sh <source>/core/bin/factory-update`. A source without it is older than this skill: stop and say so.
 3. **One PR per update.** `gh pr list --state open --search "chore: update factory in:title" --json number,title,headRefName`.
-   An open update PR to the same version: tell the person, link it, and stop (to refresh it, run step 4 on its branch
-   and push there). One to an older version: ask the person whether this update replaces it; never close it yourself.
+   An open update PR to the same version: tell the person, link it, and stop (to refresh it, bring its branch in only as
+   [briefs.md › Going on with an open PR of a skill](../../../.factory/reference/briefs.md#going-on-with-an-open-pr-of-a-skill)
+   says, run step 4 from its item 2 in that worktree, and push there; an installed core older than 0.134.0 has no such
+   check, so leave the PR as it is and say so). One to an older version: ask the person whether this update replaces it;
+   never close it yourself.
 
 ## 2. Compare
 

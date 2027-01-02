@@ -176,6 +176,8 @@ merges. It is the lead's decision, never automatic, and nothing merges in anothe
 **When.** All of these hold:
 
 - the parent has a clean review on its current head (no open P0–P2 finding) and waits only for CI or the gate;
+- the trust check passes for that same head ([github-access.md](github-access.md#pull-requests), its row to decide without
+  a checkout);
 - the parent is all the issue waits for: every other blocker is done ([Unblock](#unblock));
 - the issue's owned paths overlap no issue in progress or in review ([Owned paths](#owned-paths)), the parent's issue
   included: with a path in common, it waits until the parent has merged;
@@ -200,11 +202,12 @@ review and no CI, and its issue stays `status:in-progress`.
 | The parent | What happens |
 | --- | --- |
 | gets a clean merge of the default branch (git's own result; one that also raises the version is the next row) | The work goes on, and the recorded head stays. |
-| gets any other new commit | The lead tells the builder to stop. The builder commits, pushes, reports and stops. Once the parent meets **When** again, the lead merges its new head into the child's branch (never a rebase), lists any conflict solved by hand on the child's pull request, and writes the new head there and on the issue as the one it is built on. Then the builder goes on, or runs its checks again when the work was done. |
+| gets any other new commit | The lead tells the builder to stop. The builder commits, pushes, reports and stops. Once the parent meets **When** again, the lead merges its new head into the child's branch (never a rebase; in a worktree made as for [Lead fixes](merge-gate.md#lead-fixes), trust check included; a child with no PR yet needs none, since its branch is this repository's and the parent's head passed under **When**), lists any conflict solved by hand on the child's pull request, and writes the new head there and on the issue as the one it is built on. Then the builder goes on, or runs its checks again when the work was done. |
 | is sent back or closed | The builder stops in the same way. The lead lets the issue wait and then updates the branch as above, or drops the early start: close its pull request and move the issue to `status:blocked`, never `status:ready`. It is built again from the default branch once [Unblock](#unblock) frees it. |
 
 **The parent has merged.** Once the builder has reported, the lead checks in a clean worktree on the child's pushed
-head whether the default branch is exactly what the child was built on:
+head (made as for [Lead fixes](merge-gate.md#lead-fixes), trust check included) whether the default branch is exactly
+what the child was built on:
 
 ```sh
 git fetch origin \

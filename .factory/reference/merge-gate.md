@@ -65,7 +65,8 @@ which starts the real checks.
 **Up to date:** `git fetch origin` and `git merge-base --is-ancestor origin/<default> <headRefOid>`. If not:
 
 1. Update the branch with a merge, never a rebase or a force-push: `gh pr update-branch <P> -R <repo>`, or in a
-   temporary worktree (below) `git merge origin/<default>` and a normal push. A conflict goes back to the builder
+   temporary worktree (made as for [Lead fixes](#lead-fixes), trust check included) `git merge origin/<default>` and a
+   normal push. A conflict goes back to the builder
    (fix-round brief: "merge origin/<default> into the branch and resolve the conflicts"), except a conflict in a
    version file's `version` line alone: resolve it yourself, setting that line to a version higher than both sides'
    and touching nothing else, then `git add` and `git commit --no-edit` (item 3). When the merge is clean but the
@@ -416,11 +417,23 @@ exact `run` command. Only the latest evidence record for the head counts, so tha
 full. `factory verify <P> --why "<reason>"` does all of this and posts the evidence. When a check it runs is heavy, it
 takes one heavy slot before setup and holds it until the run ends, so no other heavy run takes the machine between
 steps and the light steps run under it too; under `factory lock heavy` it uses that slot instead of queueing again.
-By hand, in a temporary worktree outside the root checkout, never in the root checkout:
+By hand, in a temporary worktree outside the root checkout, never in the root checkout. First the trust check, in the
+root checkout, once the proof at the top of the [Review brief](briefs.md#review) has passed there; the worktree only
+after the check exited 0:
+
+```sh
+sh .factory/bin/factory review-checkout <P> --head <headRefOid> --check
+git worktree add --detach <scratch dir>/gate-<P> <headRefOid>
+```
+
+On any other exit there is no evidence by hand: make no worktree, run nothing, post no record, and go on as
+[When the trust check refuses](briefs.md#when-the-trust-check-refuses) says. `factory verify <P>` makes its own refusals.
+On the install pull request of a new repository the default branch has no tool to ask yet: run `factory verify <P>`
+there first, which refuses a fork and a head that moved, and run the other checks by hand only once it has passed on
+that head. Then the checks:
 
 ```sh
 wt=<scratch dir>/gate-<P>
-git fetch origin && git worktree add --detach "$wt" <headRefOid>
 cd "$wt" && export FACTORY_TEST_WORKERS=<limits.test_workers>
 sh -c "<commands.setup>"                     # if set
 sh -c "<commands.verify>"
@@ -459,10 +472,11 @@ through `factory gate` as usual.
 1. **Choose the batch and its order:** PRs `A1, A2, … An`, each passing rules 3 to 5 already. The order is the
    merge order, and it is fixed from here on.
 2. **Build each combined tree** in a temporary worktree (as in "Running the checks yourself"), on the tip `<B0>` of
-   `<default>`: `git worktree add --detach "$wt" origin/<default>`, then `git merge --no-edit <head of A1>`, and so
-   on up to `Ak`, in the order. `Tk` (`git rev-parse HEAD^{tree}`) is the tree `Ak` will have once `A1 … Ak-1` have
-   merged and `Ak` is updated with a clean merge of `<default>`. A merge with conflicts drops that PR from the batch
-   (and every PR after it, whose trees depended on it).
+   `<default>`. First make that section's trust check for each PR of the batch, at its own head: any exit but 0 drops
+   that PR from the batch, and every PR after it. Then `git worktree add --detach "$wt" origin/<default>`, then
+   `git merge --no-edit <head of A1>`, and so on up to `Ak`, in the order. `Tk` (`git rev-parse HEAD^{tree}`) is the tree
+   `Ak` will have once `A1 … Ak-1` have merged and `Ak` is updated with a clean merge of `<default>`. A merge with
+   conflicts drops that PR from the batch (and every PR after it, whose trees depended on it).
 3. **Run the required checks on each `Tk`** and post its local evidence on `Ak`, with `head=<Ak's head>` and
    `tree=<Tk>`, the comment saying `batch on <default> at <B0>, order A1, …, An`. `A1`'s tree is its own head's
    tree when `A1` is up to date with `<B0>`, so its ordinary evidence is `T1`.
@@ -925,11 +939,18 @@ the default branch's checker, so nothing a PR changes, its own copy of the check
 
 ## Lead fixes
 
-A few-line fix you make yourself:
+A few-line fix you make yourself. First the trust check of [rule 2](#2-required-checks-on-the-current-head) ("Running the
+checks yourself"), in the root checkout; on any exit but 0 there is no lead fix:
+
+```sh
+sh .factory/bin/factory review-checkout <P> --head <headRefOid> --check
+```
+
+Then:
 
 ```sh
 wt=<scratch dir>/fix-<P>
-git fetch origin && git worktree add -b lead-fix-<P> "$wt" origin/<headRefName>
+git worktree add -b lead-fix-<P> "$wt" <headRefOid>
 cd "$wt"            # fix, then run commands.verify and the required checks with FACTORY_TEST_WORKERS set
 git commit -am "fix(<area>): <what>" && git push origin HEAD:<headRefName>
 cd - && git worktree remove "$wt" && git branch -D lead-fix-<P>

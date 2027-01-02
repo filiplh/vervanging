@@ -175,7 +175,9 @@ When you build yourself:
    git worktree add -b <type>/<N>-<slug> <scratch dir>/solo-<N> origin/<default>
    ```
 
-   For an existing branch: `git worktree add <scratch dir>/solo-<N> <branch>` after `git fetch origin`.
+   For an existing branch with no PR: `git worktree add <scratch dir>/solo-<N> <branch>` after `git fetch origin`. One
+   with an open PR: `git worktree add --detach <scratch dir>/solo-<N> origin/<default>`, and factory-implement's
+   "Addressing review findings", step 1, brings the branch in.
 2. Work only in that worktree, and follow the **factory-implement** skill step by step, from its worktree check to
    its report on the PR. Its rules on owned paths, tests, verify with the test worker cap, heavy checks, honest
    evidence and the PR body apply unchanged. The branch already exists, as its step 3 allows.
@@ -205,11 +207,15 @@ the reviewer reads the change fresh.
 2. Take the reviewer slot, then runtime: `start` with role `review`, a worktree, and the lead's review brief
    ([briefs.md](../../../.factory/reference/briefs.md) › Review; its documentation-only variant when it applies; on a
    re-review, the previous review's URL). Start it right away, while CI runs. In mode on, a Codex reviewer gets the
-   mode-on variant there, and you post its review yourself (the adapter's "Codex children").
+   mode-on variant there, and you post its review yourself (the adapter's "Codex children"). The brief names the PR's
+   full head SHA, and the reviewer brings that commit in only through `factory review-checkout`; for that Codex
+   reviewer you make the check yourself, before the start, as the variant says.
 3. Comment the "started" line on the issue, tell the person in one line, and runtime: `wait`. The completion, or a PR
    wake, starts your next turn; until then the person can talk to you.
 4. On the completion: runtime: `result`, check the model it ran on, give the slot back, and read the marker line of
-   its PR comment (`<!-- factory:review head=… verdict=… p0= p1= p2= p3= human= release_hold= -->`).
+   its PR comment (`<!-- factory:review head=… verdict=… p0= p1= p2= p3= human= release_hold= -->`). A review that
+   comes back "not done" has no record and never counts as one: act on its reason as briefs.md ›
+   [When the trust check refuses](../../../.factory/reference/briefs.md#when-the-trust-check-refuses) says.
 
 ### The designer review
 
@@ -225,6 +231,7 @@ Only when the default branch's `factory.yaml` › `packs` lists `design`. The ru
   different from the builder's (yours when you built), and on a re-review from every fixer's in the round (yours when
   you fixed it). When the machine's reviewer pool has only one free slot, start it the moment the code review gives
   its slot back, and tell the person; the gate waits for it either way.
+- **Its checkout** goes through the same trust check, and a "not done" is handled the same way (step 4 above).
 - **Its record** is its own kind (`<!-- factory:design … -->`, the code review's keys); read it back with
   `.factory/bin/factory markers --posted --design <PR> <comment>`, and act on it as on the code review's in
   [5. Act on the verdict](#5-act-on-the-verdict). Neither record stands in for the other.
@@ -266,7 +273,7 @@ round, and the triage that allows a follow-up starts only after one). Don't offe
 | verdict `needs-rework` | a rework round with the findings; [escalate](references/fix-round-limits.md) first when "Builder depth" says depth was lacking |
 
 **Fix rounds.** Each round first takes [the builder slot](#the-builder-slot). The builder's spec does the round: you, in the same worktree, with factory-implement's "Addressing
-review findings" steps (if the worktree is gone, make it again from the PR branch as in 3); or, when a child built,
+review findings" steps (if the worktree is gone, make a new one as in 3 for a branch with an open PR); or, when a child built,
 runtime: `continue` on its thread with the lead's fix-round brief. How a round handles each finding (fix, reject
 with evidence, pre-existing, P3) is factory-implement's, and it ends with the fix-round report on the PR. Every round
 that handled a P0–P2 finding goes back to [4. Review](#4-review) for a re-review (on a screen PR, a designer re-review

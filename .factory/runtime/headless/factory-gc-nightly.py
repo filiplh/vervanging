@@ -3,14 +3,19 @@
     python3 -I -B factory-gc-nightly.py run [--projects DIR] [--core DIR|--no-core] [--timeout-minutes M]
                                             [--grace-seconds S] [--dry-run]
     python3 -I -B factory-gc-nightly.py last [--dry-run] | plist [...] | install [...] | uninstall
+    python3 -I -B factory-gc-nightly.py enroll [...] | trusted | revoke NAME
 
 Which repositories: every entry of the projects folder (links followed) that holds factory.yaml and
 .factory/core.lock, as the dashboard finds them, plus the core repo this file runs from (or --core). Nothing else.
 
+Finding one never allows running its tools: the owner enrolls each project once (enroll), and before every run
+factory-trust.py checks its folder, its repository and its tools against the release of the core it has installed. What
+runs is a private copy of that release's tools. A repository that is refused gets no call and an error that says why.
+
 Per repository, from its root checkout, after its emergency stop says "not paused":
   1. <gc> --apply --remove-worktrees --include-detached --min-age 4320   (quarantine what is idle 3 days)
   2. <gc> --purge-quarantine --apply --min-age 10080                   (delete what has rested 7 days)
-where <gc> is the repository's installed .factory/bin/factory-gc, or the core's core/bin/factory-gc for the core.
+where <gc> is the factory-gc of the core version the repository has installed, or the core's own for the core.
 factory gc judges every worktree itself (clean, not in use, every commit on GitHub, PR merged or closed) and never
 touches the main checkout or the checkout it runs from. When a call's time is nearly up it is asked to stop between two
 worktrees: that is no error, and the record says how many are done and how many are left. A paused factory (factory-pause status exit 3), or one whose
@@ -19,10 +24,14 @@ pause cannot be read (exit 1, twice), is skipped. An error in one repository nev
 Output: a log and a last-run record (JSON) under ~/.factory/gc-nightly/. Standard library only.
 """
 import fcntl
+import functools
+import hashlib
+import importlib.util
 import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -66,6 +75,18 @@ class Stop(Exception):
     def __init__(self, msg, code=ERROR):
         Exception.__init__(self, msg)
         self.code = code
+
+
+@functools.lru_cache(maxsize=None)
+def load_trust():
+    """factory-trust.py next to this file: the one rule for which project tools may run, shared with the dashboard."""
+    path = os.path.join(HERE, "factory-trust.py")
+    if not os.path.isfile(path):
+        raise Stop("factory-trust.py is missing next to it; restore the core files with factory update")
+    spec = importlib.util.spec_from_file_location("factory_trust", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def now():
@@ -249,11 +270,6 @@ def main_checkout(path):
     return os.path.realpath(os.path.dirname(common.rstrip(os.sep)))
 
 
-def is_root_checkout(path):
-    top = git(path, "rev-parse", "--show-toplevel")
-    return bool(top) and os.path.realpath(top) == os.path.realpath(path)
-
-
 def remote_repo(path):
     url = git(path, "config", "--get", "remote.origin.url") or ""
     m = re.search(r"github\.com[:/]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", url)
@@ -268,12 +284,13 @@ def default_core():
     return None
 
 
-def find_factories(projects_dir, core):
-    """(factories, skipped): the dashboard's rule, minus the core repo itself."""
+def find_factories(projects_dir, core, known=None):
+    """(factories, skipped): the dashboard's rule, minus the core repo itself. known: the trust file; an enrolled folder
+    keeps the name it was enrolled as, and of two folders that name one repository it is the one taken."""
     entries = sorted(os.listdir(projects_dir))
     core_real = os.path.realpath(core) if core else None
     core_remote = remote_repo(core) if core else None
-    found, skipped, seen, remotes = [], [], set(), set()
+    found, skipped, seen = [], [], set()
     for entry in entries:
         if entry.startswith("."):
             continue
@@ -290,21 +307,25 @@ def find_factories(projects_dir, core):
             skipped.append({"entry": entry, "why": "the same folder as another entry"})
             continue
         seen.add(real)
-        repo = remote_repo(real)
+        repo = known.named(real, remote_repo(real)) if known else remote_repo(real)
         if real == core_real or (repo and repo == core_remote):
             skipped.append({"entry": entry, "why": "the core repo, cleaned as the core"})
             continue
-        if repo and repo in remotes:
-            skipped.append({"entry": entry, "why": "a second checkout of %s" % repo})
-            continue
-        if repo:
-            remotes.add(repo)
         name = repo.split("/", 1)[1] if repo else entry
-        found.append({"name": name, "repo": repo, "kind": "factory", "path": real,
-                      "gc": os.path.join(real, ".factory", "bin", "factory-gc"),
-                      "pause": os.path.join(real, ".factory", "bin", "factory-pause")})
-    found.sort(key=lambda f: (f["name"].lower(), f["name"]))
-    return found, skipped
+        found.append((entry, {"name": name, "repo": repo, "kind": "factory", "path": real,
+                              "gc": os.path.join(real, ".factory", "bin", "factory-gc"),
+                              "pause": os.path.join(real, ".factory", "bin", "factory-pause")}))
+    found.sort(key=lambda x: not (known and x[1]["path"] in known.projects))
+    out, remotes = [], set()
+    for entry, f in found:
+        if f["repo"] and f["repo"] in remotes:
+            skipped.append({"entry": entry, "why": "a second checkout of %s" % f["repo"]})
+            continue
+        remotes.add(f["repo"])
+        out.append(f)
+    out.sort(key=lambda f: (f["name"].lower(), f["name"]))
+    skipped.sort(key=lambda s: s["entry"])
+    return out, skipped
 
 
 def core_target(core):
@@ -347,21 +368,21 @@ def cap(path):
 
 # --- one call of a tool -----------------------------------------------------------------------------------------
 
-def call_gc(argv, cwd, timeout, grace):
+def call_gc(argv, tools, timeout, grace):
     """call(), with a file for gc to look for between two worktrees: made when the time is nearly up. Without a place for
     that file (a full disk, which is when the clean-up is needed most) only the limit itself holds."""
     try:
         folder = tempfile.mkdtemp(prefix=PROG + ".")
     except OSError:
-        return call(argv, cwd, timeout, grace)
+        return call(argv, tools, timeout, grace)
     try:
-        return call(argv, cwd, timeout, grace, os.path.join(os.path.realpath(folder), "stop"))
+        return call(argv, tools, timeout, grace, os.path.join(os.path.realpath(folder), "stop"))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def call(argv, cwd, timeout, grace=DEFAULT_GRACE_SECONDS, stop_file=None):
-    """(rc, output). rc None: the call could not start or ran past its time (output says which). With stop_file, the
+def call(argv, tools, timeout, grace=DEFAULT_GRACE_SECONDS, stop_file=None):
+    """(rc, output) of argv, started in the open folder that tools were checked in. rc None: the call could not start or ran past its time (output says which). With stop_file, the
     call learns its path in STOP_ENV, and the file is made shortly before the time is up. Past its time, the
     whole process group is stopped (stop_group) and the output is drained for at most DRAIN_SECONDS, so a process
     that keeps the pipe open (in the group or out of it) never holds the run."""
@@ -373,8 +394,8 @@ def call(argv, cwd, timeout, grace=DEFAULT_GRACE_SECONDS, stop_file=None):
         env[STOP_ENV] = stop_file
         margin = min(STOP_MARGIN, timeout / 4)
     try:
-        p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, start_new_session=True)
+        p = tools.start(argv, env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        start_new_session=True)
     except OSError as e:
         return None, "could not start %s: %s" % (os.path.basename(argv[1] if len(argv) > 1 else argv[0]),
                                                  e.strerror or e)
@@ -444,13 +465,13 @@ def last_match(rx, out):
 
 # --- one repository ---------------------------------------------------------------------------------------------
 
-def paused(t, log):
-    """'go', 'paused' or 'unknown'."""
+def paused(t, ask, log):
+    """'go', 'paused' or 'unknown'. ask(argv) gives (rc, output) of one pause check."""
     if not os.path.isfile(t["pause"]):
         log.line("%s: factory-pause is missing (%s)" % (t["name"], t["pause"]))
         return "unknown"
     for attempt in (1, 2):
-        rc, out = call(["/bin/sh", t["pause"], "status", "-q"], t["path"], 120)
+        rc, out = ask(["/bin/sh", t["pause"], "status", "-q"])
         if rc == 0:
             return "go"
         if rc == 3:
@@ -480,14 +501,51 @@ def said_left(r):
 
 
 def clean_one(t, dry, timeout, grace, log):
+    """One repository's entry. Nothing of it runs before its tools are checked; what runs then is their private copy."""
     r = blank(t)
     log.line("%s: %s (%s)" % (t["name"], t["path"], t["kind"]))
-    if not is_root_checkout(t["path"]):
+    tools = None
+    try:
+        with checked_tools(t) as tools, tools.copy() as folder:
+            log.line("%s: its tools are those of %s; a private copy of them runs" % (
+                t["name"], "core " + tools.version if tools.version else "its checked-out commit"))
+            return clean_checked(dict(t, gc=os.path.join(folder, "factory-gc"),
+                                      pause=os.path.join(folder, "factory-pause")), r, tools, dry, timeout, grace, log)
+    except load_trust().Refused as e:
+        r["errors"].append(str(e) if tools and tools.started else "no tool ran: %s" % e)
+    r["status"], r["finished"] = "error", now()
+    log.line("%s: error; %s" % (t["name"], r["errors"][0]))
+    return r
+
+
+def clean_checked(t, r, tools, dry, timeout, grace, log):
+    """clean_one() with t's tools in their private copy. Refused when its folder changes meanwhile."""
+    refused = load_trust().Refused
+
+    def step(name, run):  # run()'s (rc, output), with the folder checked right before it and again after it
+        try:
+            tools.recheck()
+        except refused as e:
+            raise refused("%s: not run: %s" % (name, e))
+        rc, out = run()
+        try:
+            tools.recheck()
+        except refused as e:
+            log.line("%s: %s: exit %s, not counted" % (t["name"], name, rc))
+            log.block(out)
+            raise refused("%s: it ran, but its answer does not count: %s" % (name, e))
+        return rc, out
+
+    def gc(name, flags):
+        return step(name, lambda: call_gc(["/bin/sh", t["gc"]] + flags, tools, timeout, grace))
+    tools.recheck()
+    rc, top = tools.git("rev-parse", "--show-toplevel")
+    if rc != 0 or os.path.realpath(os.fsdecode(top).rstrip("\n")) != t["path"]:
         r["errors"].append("not the root of a git checkout")
     elif not os.path.isfile(t["gc"]):
-        r["errors"].append("factory-gc is missing (%s); run factory update there" % t["gc"])
+        r["errors"].append("the core it has installed has no factory-gc; run factory update there")
     else:
-        state = paused(t, log)
+        state = paused(t, lambda argv: step("pause check", lambda: call(argv, tools, 120)), log)
         if state != "go":
             r["status"] = "paused" if state == "paused" else "pause-unknown"
             if state == "unknown":
@@ -498,7 +556,7 @@ def clean_one(t, dry, timeout, grace, log):
         def strip(flags):  # a dry run: the same calls without --apply, so gc changes nothing
             return [x for x in flags if x != "--apply"] if dry else flags
         # 1. quarantine
-        rc, out = call_gc(["/bin/sh", t["gc"]] + strip(QUARANTINE), t["path"], timeout, grace)
+        rc, out = gc("quarantine", strip(QUARANTINE))
         log.line("%s: factory-gc %s: exit %s" % (t["name"], " ".join(strip(QUARANTINE)), rc))
         log.block(out)
         m = last_match(Q_DRY if dry else Q_APPLY, out)
@@ -509,7 +567,7 @@ def clean_one(t, dry, timeout, grace, log):
         if rc != 0 or not m:
             r["errors"].append("quarantine: exit %s: %s" % (rc, last_line(out)))
         # 2. purge, also after a failed quarantine: it only deletes what rested its time untouched
-        rc, out = call_gc(["/bin/sh", t["gc"]] + strip(PURGE), t["path"], timeout, grace)
+        rc, out = gc("purge", strip(PURGE))
         log.line("%s: factory-gc %s: exit %s" % (t["name"], " ".join(strip(PURGE)), rc))
         log.block(out)
         m = last_match(P_DRY if dry else P_APPLY, out)
@@ -530,6 +588,153 @@ def clean_one(t, dry, timeout, grace, log):
         t["name"], r["status"], r["quarantined"], r["purged"], r["freed_mb"], said_left(r),
         "".join("; " + e for e in r["errors"])))
     return r
+
+
+# --- which projects may run -------------------------------------------------------------------------------------
+# The trust file is the owner's: these three commands are the only code that writes it, and a run only reads it.
+
+def checked_tools(t):
+    """t's checked tools, or Refused. The trust file is read again for each repository, so a project revoked during a
+    long run is not begun any more."""
+    known = load_trust().read()
+    return (known.check_core if t["kind"] == "core" else known.check)(t["path"])
+
+
+def trust_or_none():
+    trust = load_trust()
+    try:
+        return trust.read()
+    except trust.Refused:  # said for each repository, by checked_tools
+        return None
+
+
+def known_trust():
+    trust = load_trust()
+    try:
+        return trust, trust.read()
+    except trust.Refused as e:
+        raise Stop(str(e))
+
+
+def write_trust(text):
+    path = os.path.join(home(), ".factory", load_trust().FILE)
+    preflight(replaced=[path])
+    ensure_dirs(os.path.dirname(path))
+    write_new(path, text)
+    known_trust()  # what was written can be used: whole, and yours alone
+    print("%s: wrote %s" % (PROG, path))
+
+
+def plain(text):
+    """A folder's or an entry's name for the list a person decides on: one that could fake a line of it is escaped."""
+    return text if text.isprintable() else ascii(text)
+
+
+def cmd_enroll(args):
+    """Shows what would be enrolled, and the command that writes exactly that; with that command's --apply CODE, writes."""
+    got = parse(args, {"--projects", "--core", "--only", "--apply"}, set())
+    projects, core = where(got)
+    if not core:
+        raise Stop("enroll needs the factory repo's main checkout: run it from there, or name it with --core DIR")
+    trust = load_trust()
+    try:
+        old = trust.read(missing_ok=True)
+        source = {"root": os.path.realpath(core), "repo": trust.origin_repo(os.path.realpath(core))}
+        if not source["repo"]:
+            raise trust.Refused("the factory repo has no GitHub remote named origin")
+        new = trust.Trust(source, dict(old.projects) if old else {})
+        with new.check_core(source["root"]):
+            pass
+        factories, skipped = find_factories(projects, core, new)
+    except trust.Refused as e:
+        raise Stop("nothing can be enrolled: %s" % e)
+    except OSError as e:
+        raise Stop("cannot list the projects folder %s: %s" % (projects, e.strerror or e))
+    only = set(got["--only"].split(",")) if "--only" in got else None
+    unmatched = set(only or ())
+    print("The source of the tools (the factory repo):\n  %s  %s%s" % (
+        source["repo"], plain(source["root"]), "" if old and old.core == source else "  NEW"))
+    print("Projects:")
+    for f in factories:
+        names = {f["name"], f["repo"], os.path.basename(f["path"])}
+        if only is not None and not names & only:
+            continue
+        unmatched -= names
+        had = new.projects.get(f["path"])
+        try:
+            entry = {"repo": trust.origin_repo(f["path"]), "since": None}
+            if not entry["repo"]:
+                raise trust.Refused("it has no GitHub remote named origin")
+            fd = trust.open_root(f["path"])
+            try:
+                entry["since"] = trust.lock_version(fd)
+            finally:
+                os.close(fd)
+            with trust.Trust(source, {f["path"]: entry}).check(f["path"]):
+                pass
+        except trust.Refused as e:
+            print("  %s  %s  %s: %s" % (f["repo"] or plain(f["name"]), plain(f["path"]),
+                                       "stays enrolled, but is refused now" if had else "CANNOT be enrolled", e))
+            continue
+        if (had and trust.same_repo(had["repo"], entry["repo"])
+                and trust.version_key(had["since"]) <= trust.version_key(entry["since"])):
+            print("  %s  %s  core %s  enrolled already" % (entry["repo"], plain(f["path"]), entry["since"]))
+            continue
+        for root in [r for r, e in new.projects.items() if trust.same_repo(e["repo"], entry["repo"])]:
+            if root != f["path"]:
+                print("  %s  %s  REMOVED, in favour of the next line" % (entry["repo"], plain(root)))
+            del new.projects[root]
+        new.projects[f["path"]] = entry
+        print("  %s  %s  core %s  %s" % (entry["repo"], plain(f["path"]), entry["since"], "CHANGED" if had else "NEW"))
+    for s in skipped:
+        print("  (not listed: %s, %s)" % (plain(s["entry"]), s["why"]))
+    if unmatched:
+        raise Stop("no such project here: %s; nothing was written" % ", ".join(sorted(unmatched)))
+    text = trust.encode(new.core, new.projects)
+    if old and text == trust.encode(old.core, old.projects):
+        print("Nothing to enroll; nothing was written.")
+        return DONE
+    code = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    if "--apply" not in got:
+        print("Nothing was written. Look at each folder and repository above. To enroll exactly this:\n  %s" % " ".join(
+            shlex.quote(x) for x in [SCRIPT, "enroll"] + args + ["--apply", code]))
+        return DONE
+    if got["--apply"] != code:
+        raise Stop("this is not the list that code %s was shown for; nothing was written. Look at the list above, and "
+                   "run enroll again without --apply for its command" % got["--apply"])
+    write_trust(text)
+    return DONE
+
+
+def cmd_trusted(args):
+    """Every enrolled folder and whether its tools would run now. Writes nothing, and runs none of them."""
+    parse(args, set(), set())
+    trust, known = known_trust()
+    rc = DONE
+    for root, repo, check in [(known.core["root"], known.core["repo"], known.check_core)] + [
+            (r, known.projects[r]["repo"], known.check) for r in sorted(known.projects)]:
+        try:
+            with check(root) as tools:
+                print("ok       %s  %s%s" % (repo, root, "  core " + tools.version if tools.version else
+                                             "  (the factory repo)"))
+        except trust.Refused as e:
+            rc = ERROR
+            print("refused  %s  %s: %s" % (repo, root, e))
+    return rc
+
+
+def cmd_revoke(args):
+    """Takes one project out of the trust file: by its folder, its repository or its repository's name."""
+    if len(args) != 1 or args[0].startswith("--"):
+        raise Stop("revoke takes one project: its folder, owner/name or name", BAD)
+    trust, known = known_trust()
+    hit = [r for r, e in known.projects.items() if args[0] in (r, e["repo"], e["repo"].split("/", 1)[1])]
+    if len(hit) != 1:
+        raise Stop("%s enrolled projects match %s; nothing was written" % (len(hit) or "no", args[0]))
+    del known.projects[hit[0]]
+    write_trust(trust.encode(known.core, known.projects))
+    print("%s: %s is no longer enrolled: none of its tools run from now on" % (PROG, hit[0]))
+    return DONE
 
 
 # --- commands ---------------------------------------------------------------------------------------------------
@@ -581,6 +786,7 @@ def cmd_run(args):
         raise Stop("--grace-seconds takes a whole number from 1 to 300", BAD)
     grace = int(grace)
     dry = bool(got.get("--dry-run"))
+    load_trust()  # before the lock or a log line
     sd = state_dir()
     preflight(folders=[sd], files=[os.path.join(sd, name) for name in (
         "launchd.log", "launchd.log.1", "run.lock", "gc-nightly.log", "gc-nightly.log.1")],
@@ -599,7 +805,7 @@ def cmd_run(args):
     log.line("run started (%s; projects %s; core %s)" % ("dry run" if dry else "apply", projects, core or "none"))
     targets = []
     try:
-        factories, rec["skipped"] = find_factories(projects, core)
+        factories, rec["skipped"] = find_factories(projects, core, trust_or_none())
         targets.extend(factories)
     except OSError as e:
         rec["error"] = "cannot list the projects folder %s: %s" % (projects, e.strerror or e)
@@ -750,19 +956,29 @@ def cmd_uninstall(args):
     return DONE
 
 
+TRUST_USAGE = """
+Which projects may run (runtime/headless.md, "Which projects may run"):
+  factory-gc-nightly enroll [--projects DIR] [--core DIR] [--only NAME,...] [--apply CODE]
+                                                     show what would be enrolled; with the code it shows, enroll it
+  factory-gc-nightly trusted                         the enrolled projects, and whether their tools would run now
+  factory-gc-nightly revoke NAME                     take one project out"""
+
+
 def usage():
     with open(SCRIPT, encoding="utf-8") as f:
         for ln in f.read().splitlines()[1:]:
             if not ln.startswith("#"):
                 break
             print(ln[2:])
+    print(TRUST_USAGE)
 
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         usage()
         return DONE if argv else BAD
-    cmds = {"run": cmd_run, "last": cmd_last, "plist": cmd_plist, "install": cmd_install, "uninstall": cmd_uninstall}
+    cmds = {"run": cmd_run, "last": cmd_last, "plist": cmd_plist, "install": cmd_install, "uninstall": cmd_uninstall,
+            "enroll": cmd_enroll, "trusted": cmd_trusted, "revoke": cmd_revoke}
     if argv[0] not in cmds:
         print("%s: unknown command %s (see --help)" % (PROG, argv[0]), file=sys.stderr)
         return BAD

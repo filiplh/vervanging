@@ -364,6 +364,9 @@ factory-gc-nightly last [--dry-run]                 the last run's record (JSON)
 factory-gc-nightly plist [--at HH:MM] [--projects DIR] [--core DIR|--no-core]
 factory-gc-nightly install [--at HH:MM] [--projects DIR] [--core DIR|--no-core]
 factory-gc-nightly uninstall
+factory-gc-nightly enroll [--projects DIR] [--core DIR] [--only NAME,...] [--apply CODE]
+factory-gc-nightly trusted                          the enrolled projects, and whether their tools would run now
+factory-gc-nightly revoke NAME                      take one project out
 ```
 
 Exit codes: 0 done (a paused factory is skipped, not an error); 1 a repository or the run had an error; 3 another
@@ -372,8 +375,11 @@ run is going, nothing done; 64 bad usage.
 **Which repositories.** Every entry of the projects folder (`--projects`, default `~/.t3/projects`; links followed)
 that holds `factory.yaml` and `.factory/core.lock`, the rule the dashboard uses, plus the core repo: the main checkout
 of the repository the script is in, when that holds `core/bin/factory-gc` (or `--core`; `--no-core` for none). A
-second entry for the same folder or the same GitHub repository, and an entry that is the core itself, are skipped and
-listed in the record. Nothing else is cleaned.
+second entry for the same folder or the same GitHub repository (of two folders, the one enrolled as it is taken), and an
+entry that is the core itself, are skipped and listed in the record. Nothing else is cleaned. Being found is not enough:
+the tools of a repository run only when the owner enrolled it and they are those of its core version
+([which projects may run](#which-projects-may-run)). Any other gets no call, stays as it is, and has an error in the record
+that says why; the others run on.
 
 **Per repository**, from its root checkout, one after the other:
 
@@ -406,21 +412,52 @@ rule and what it does not see). Three cases a person meets:
 - **A tool wrote into it.** The quarantine sits inside the main checkout's `.git`, so a command run there that walks
   every folder without leaving out `.git` can write into quarantined worktrees. These are real changes, and kept.
 
-To free a kept worktree: look at it, then move it back with `git worktree move <its place in quarantine> <its old
+**When only its files changed: `--judge-again`.** Such worktrees stay for good, and every night counts them as an error,
+until a person has them judged again. That is for a person who knows what wrote into the quarantine and has stopped it, and
+who wants the worktrees back in the clean-up. It never runs by itself: this job does not use it. An agent runs it with
+`--apply` only when the owner asked for that in this project. It runs from the repository's root checkout, in a terminal
+with a GitHub login. First the list, which changes nothing:
+
+```
+.factory/bin/factory-gc --judge-again --include-detached
+```
+
+Then, once the list was looked at:
+
+```
+.factory/bin/factory-gc --judge-again --include-detached --apply
+```
+
+(`core/bin/factory-gc` for the core; `--include-detached` takes those without a branch too, as this job does.)
+
+- **What it takes:** only worktrees that the purge keeps because their files changed. The list says what is seen of the
+  change, and whether each qualifies.
+- **What it does:** it judges each from scratch, by the rules for any worktree. One that qualifies gets a new record, which
+  takes the place of the old one in one step, and rests 7 full days from then. Nothing is deleted or moved.
+- **What goes later:** what changed in those is something that git ignores, or only a file's times. By the rules of this
+  clean-up that is no work, so those files go with their worktree after the rest. Look at the list first when one of them
+  could matter.
+- **What stays as it is:** one that is unchanged (its rest does not start again); one that does not qualify, is in use or
+  locked, holds new work or a new commit, was partly deleted, or has a record that does not fit (the output says why). A
+  worktree without a record is for the quarantine step, a record without its worktree for the purge.
+- **A run that is stopped** leaves each worktree with its old record or its new one. Run it again.
+
+To free one kept worktree by hand: look at it, then move it back with `git worktree move <its place in quarantine> <its old
 path>` (the `from` line of its `.info` record). Do that only when nothing is at the old path: git moves it into a folder
 that is there. A later run judges it from scratch, quarantines it with a new record and deletes it after its rest. Never
 edit a record by hand; one that cannot be read may be moved away once its worktree was.
 
-`factory-gc` is the repository's installed `.factory/bin/factory-gc`, or `core/bin/factory-gc` for the core. It judges
-every worktree itself (clean, not in use, every commit on GitHub, its PR merged or closed; detached ones included) and
-never touches the main checkout or the checkout it runs from.
+`factory-gc` is the one of the core version the repository has installed (its `.factory/bin/factory-gc`), or the core's own
+`core/bin/factory-gc`; a private copy of it runs. It judges every worktree itself (clean, not in use, every commit on
+GitHub, its PR merged or closed; detached ones included) and never touches the main checkout or the checkout it runs from.
 
 Another git repository in the worktree, also in a folder that git ignores, keeps the worktree when that repository has
 uncommitted work, commits that are on none of its remotes, or no commit yet, or git cannot tell. A clone with nothing of
 its own keeps nothing, and neither does a repository inside an ignored dependency folder. A folder that cannot be read
 keeps the worktree too. The log names each worktree that is kept for one of these reasons.
 
-A missing tool, a failed call or a summary line the script cannot read is an error for that repository; the others run on.
+A missing tool, a refused repository, a failed call or a summary line the script cannot read is an error for that repository;
+the others run on.
 One run at a time: a second `run` while one holds `~/.factory/gc-nightly/run.lock` exits 3.
 
 **The time limit.** Each `factory-gc` call gets `--timeout-minutes` (default 180). The clock stands still while the
@@ -464,7 +501,8 @@ person can do. It holds no command, because it is read later, when things may ha
 
 - **Look at it and move it to a folder of your own:** it changed, git or `factory-gc` cannot judge it there, or its
   record does not fit. git moves a worktree that it still knows (`git worktree move`); one that was moved by hand is
-  found again after `git worktree repair`, run inside it. Then the next purge is done with it.
+  found again after `git worktree repair`, run inside it. Then the next purge is done with it. When only its files
+  changed, `--judge-again` (above) is the other way.
 - **Leave it where it is:** it has submodules. git cannot move such a worktree, and a move by hand can lose work: what
   was never pushed from a submodule is kept in the worktree's git dir, which `git gc` clears once the worktree is not
   at its place. Push it first.
@@ -512,7 +550,7 @@ Each entry of `repos`:
 | Key | What |
 | --- | --- |
 | `name`, `repo` | the name part of its GitHub remote (else its folder's name), and `owner/name` (else `null`) |
-| `kind`, `path`, `gc` | `factory` or `core`; its root checkout; the `factory-gc` that ran |
+| `kind`, `path`, `gc` | `factory` or `core`; its root checkout; its own `factory-gc`, of which a checked private copy runs |
 | `started`, `finished` | as above |
 | `status` | `done`, `paused`, `pause-unknown` or `error` |
 | `quarantined`, `quarantine_refused` | worktrees moved into quarantine, and those `factory-gc` refused at its last check |
@@ -529,6 +567,7 @@ used: measuring each worktree is slow on large trees, and the free-space figures
 linked worktree, which the job itself might move into quarantine one night (`install` refuses there):
 
 ```
+runtime/headless/factory-gc-nightly enroll             # first: which projects may run (below)
 runtime/headless/factory-gc-nightly install            # at 06:15, ~/.t3/projects, this core
 runtime/headless/factory-gc-nightly run --dry-run      # try it once, changing nothing
 runtime/headless/factory-gc-nightly last --dry-run
@@ -549,6 +588,70 @@ recorded result holds: run `run --dry-run` once and read `last --dry-run`. On an
 test again and add its result to the row: quarantine one settled child's worktree by hand, open its thread in T3,
 continue it once to see what a thread does without its worktree, then put the worktree back with
 `git worktree move <its place in quarantine> <its old path>`.
+
+### Which projects may run
+
+Two services on the machine use a project's own factory tools with nobody watching: this clean-up (`factory-pause`,
+`factory-gc`) and the owner's dashboard (`factory-doctor`). Both follow one rule, in
+[`headless/factory-trust.py`](headless/factory-trust.py). Finding a project is automatic and only makes it visible. A tool
+runs only when all of this holds:
+
+1. **The owner enrolled the project:** its folder (the real path, also when the projects folder holds a link to it) and its
+   GitHub repository are in `~/.factory/trusted-projects.json`, next to the folder and the repository of the factory repo.
+2. **It is still that one:** the folder is there and no link leads elsewhere, and its `origin` is still that repository.
+3. **Its tools are a release's:** the version in its `.factory/core.lock` has a tag `v<version>` in the enrolled factory
+   repo, on that repo's `origin/main`, and is not older than the version it was enrolled with. Every file of that release's
+   `core/bin` (the helpers too, the tests not) is in the project's `.factory/bin` with the same bytes.
+
+For the factory repo itself: 1 and 2, its checked-out commit is on its `origin/main`, and its `core/bin` is as in that commit.
+
+What runs is a private copy, written from the release's own bytes to a new temporary folder and removed afterwards, never a
+file of the project. So a file that changes after the check makes no difference. The checked folder stays open until the tools
+have ended, and each tool starts in that open folder, not at its path. Right before each start and again when the tool has
+ended, the folder and its `origin` are checked once more: when something changed, the answer does not count, no other tool
+runs there, and the project is refused. The trust file is read again for each repository.
+
+**What grants trust, and what does not.** Only the trust file does. The project's lock only says which release to compare
+with, and a lock edited to match a changed tool helps nothing. The file is yours: written by `enroll` and `revoke` alone,
+which you run, or an agent when you asked for it in that session. The services only read it. It is opened like the machine
+settings (a real file of yours that nobody else can write, no link), and one wrong value in it refuses the whole file. The
+factory repo's checkout is the source of every tool, as it already was of the services themselves. This is no protection from a
+program that runs as you: it can write all of these.
+
+**Enroll** (from the factory repo's main checkout; `--projects` when yours is not `~/.t3/projects`):
+
+```
+runtime/headless/factory-gc-nightly enroll
+```
+
+It lists the factory repo and every project it finds, with the folder, the repository, the version and what would change, and
+writes nothing. Look at each folder and repository. Then run the command it prints: the same with `--apply <code>`. The code
+belongs to exactly that list; when something changed in between, nothing is written. `--only a,b` takes only those. A project
+whose tools do not match a release cannot be enrolled, and the list says why.
+
+- **A factory update needs nothing.** The new version's release is the new comparison, once its tag is in the factory repo's
+  checkout and on its `origin/main` (`git fetch --tags` there when the reason says so).
+- **Enroll again** when a project moved to another folder, changed its repository, or went back to an older core version; and
+  for a new project.
+- **Revoke:** `factory-gc-nightly revoke <name>`. It holds from the next repository or doctor run on; one whose clean-up
+  has begun is finished. To stop all of them, delete the trust file. A revoked project stays visible, refused, as long as it is
+  in the projects folder.
+- **Check:** `factory-gc-nightly trusted` says of each enrolled project whether its tools would run now, and runs none.
+
+**When a project is refused** the reason is in the clean-up's record and log, and on its doctor card: not enrolled; another
+folder or remote; a tool that is missing, changed or a link (also one that the project kept on purpose at a factory update:
+bring the change upstream, or go without the two services); a version without a release. `factory update` in the project puts
+the tools right. Nothing falls back to running the project's own files.
+
+**An installation from before this rule** has no trust file, so after the update both services refuse every project and say so.
+Once per machine:
+
+1. bring the factory repo's main checkout to the release that has this rule, with its tags (`git pull --ff-only --tags`);
+2. `runtime/headless/factory-gc-nightly enroll`, look at the list, and run the command it prints;
+3. start the dashboard again so that it runs the new code (`sh dashboard/service/install`). The clean-up's job needs nothing.
+
+`factory-gc --judge-again` (above) is not part of this: a person runs it, in the project, from the project's own files. This
+rule is for what runs by itself. The headless jobs are not either: their settings file, also yours alone, names each project.
 
 ## Jobs
 
@@ -632,6 +735,8 @@ On 17 Nov 2026, on the owner's Mac, with Claude Code 2.1.322 and codex-cli 0.167
   repository while the others run, a call that stops in time with its counts, the record and the log, one run at a time, a dry run, the launchd job, install
   (refused from a linked worktree) and uninstall. Not yet run for real on a machine (the check before the first real
   run above);
+- `background-trust.test.mjs`, with the factory repo's scripts (which projects may run), on throwaway projects with marker
+  tools: both services, trusted, paused, unknown, changed, redirected and mixed, and the trust file's own refusals;
 - `core/bin/factory-gc.test.sh`: a worktree made as the runner makes it, outside the repository, is kept while locked
   and moved into quarantine once unlocked with its PR merged.
 

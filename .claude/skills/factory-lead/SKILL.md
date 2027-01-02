@@ -294,6 +294,11 @@ Every PR gets an independent review, no exceptions, and every review or re-revie
   reviewed through `gh` without a checkout (the brief variant there). In mode on, a Codex reviewer gets the mode-on
   variant there, and you post its review yourself (the adapter's "Codex children").
   Word each extra check as a test case: briefs.md › "Wording review briefs".
+- **Trust check:** the brief names the PR's full head SHA, and the reviewer brings that commit in only through
+  `factory review-checkout`, on a re-review and a designer review too. For a Codex reviewer in mode on you make the
+  check yourself, before the start (its variant says how). A review that comes back "not done" has no record and never
+  counts as one: act on its reason as briefs.md ›
+  [When the trust check refuses](../../../.factory/reference/briefs.md#when-the-trust-check-refuses) says.
 - **Queue:** when every reviewer slot is busy, queue the review and start it the moment a slot frees, oldest PR first
   unless one is on the critical path.
 - **Paused:** check the [emergency stop](#emergency-stop) right before each review start; while paused, a review

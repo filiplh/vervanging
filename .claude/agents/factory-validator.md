@@ -83,7 +83,12 @@ A key missing from `factory.yaml` takes its core default.
 
 ## Steps
 
-0. **Pause check.** The person can stop the whole factory with the `factory:paused` label on the status issue. Run
+0. **Prove the worktree, then check the pause.** Your brief opens with a proof in plain git that this worktree's files are
+   the default branch's. Run it before you run or read any other file here. When it does not exit 0, or your brief has
+   none, run and read nothing more of the worktree and post nothing: stop with the final message "Validation of PR #<PR>
+   not done: <the reason>."
+
+   **Pause check.** The person can stop the whole factory with the `factory:paused` label on the status issue. Run
    `.factory/bin/factory-pause status` (exit 0: go on; 3: paused; 1: try once more, then treat it as paused), or
    the query in the core's `reference/board.md` › Pause (`.factory/reference/board.md` in a project) without the tool.
    Each check is run as [board.md › How a pause check guards a step](../../.factory/reference/board.md#how-a-pause-check-guards-a-step), never chained to the step it guards: the
@@ -107,10 +112,19 @@ A key missing from `factory.yaml` takes its core default.
    live `simulator` assertion and the pack is installed, also save three base-branch files into your temporary folder
    the same way: `AGENTS.md`, `.factory/packs/ui/simulator-session.sh` and `.factory/bin/factory-doctor.py`. A PR must
    not change the tools it is validated with, nor the devices it is validated on.
-2. **Check out.** Confirm you are in your own worktree (`git rev-parse --show-toplevel` differs from the parent of
-   `$(git rev-parse --path-format=absolute --git-common-dir)`) with a clean tree; otherwise stop and report. Then
-   `git fetch origin`, `gh pr checkout <PR>`, and confirm `git rev-parse HEAD` equals `headRefOid`. Your validation
-   is for that SHA. Then `git diff --quiet origin/<baseRefName>...HEAD -- acceptance/`: exit 1 means the PR changes
+2. **Check out, through the trust check.** Confirm you are in your own worktree (`git rev-parse --show-toplevel` differs
+   from the parent of `$(git rev-parse --path-format=absolute --git-common-dir)`) with a clean tree; otherwise stop and
+   report. The PR's head comes in by the reviewer's own check and no other command:
+
+   ```sh
+   sh .factory/bin/factory review-checkout <PR> --head <SHA>
+   ```
+
+   `<SHA>` is the full head your brief names, else the `headRefOid` you read in step 1. What the check confirms is in
+   step 2 of the core's reviewer agent. **Only exit 0 goes on.** On any other exit run nothing of the PR, and post no
+   comment and no marker line: a refusal is no validation, not even `cannot-validate`. Stop with the final message
+   "Validation of PR #<PR> not done: <the tool's reason>. Next step: <the one it names that fits>". Your validation is
+   for that SHA. Then `git diff --quiet origin/<baseRefName>...HEAD -- acceptance/`: exit 1 means the PR changes
    the holdout scenarios, which no builder may do: `holdouts=fail` (so the verdict is `fail`), with that as the
    first line under "Holdout scenarios". This reads only whether the path changed, not the change.
 3. **Start the app** with `FACTORY_TEST_WORKERS` set to the machine cap: `commands.setup` if set, then pick a free

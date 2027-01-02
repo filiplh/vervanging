@@ -85,8 +85,9 @@ gate then reads none.
 
 ### Steps
 
-0. **Pause check**, as the core's reviewer agent says (its step 0): now, again before you render, and right before you
-   post. While paused, post nothing and stop.
+0. **Prove the worktree, then check the pause**, as the core's reviewer agent says (its step 0): the proof with plain git
+   before you run or read any other file of the worktree, and the pause check now, again before you render, and right
+   before you post. While paused, post nothing and stop.
 1. **Read** the PR and its issue: `gh pr view <PR> --json number,title,headRefOid,baseRefName,files`, the list of
    changed files, `gh issue view <N> --comments` for the screens the issue asks for and its acceptance criteria. Read
    `AGENTS.md` and the project's design conventions (`DESIGN.md`, `PRODUCT.md`, or the file `AGENTS.md` names). From
@@ -96,9 +97,10 @@ gate then reads none.
    to, and, when `factory.yaml` › `packs` lists `ui`, the ui pack's `review-checklist.md`, `browser.md`,
    `simulator.md` and its helper `simulator-session.sh`. What the base branch does not have goes under "Could not
    check".
-2. **Check out** in your own worktree (`git rev-parse --show-toplevel` differs from the parent of
-   `$(git rev-parse --path-format=absolute --git-common-dir)`, the tree is clean), `gh pr checkout <PR>`, and confirm
-   `git rev-parse HEAD` equals the PR's `headRefOid`. Your record is for that SHA. Run `commands.setup` when it is set.
+2. **Check out** as the core's reviewer agent says (its step 2, read before anything of the PR is in your worktree):
+   your own clean worktree, then its trust check, `factory review-checkout`, with the head your brief names, and no
+   other way in. Only exit 0 goes on. On any other exit, run and render nothing of the PR, post neither comment, and end
+   with that step's "not done" message. Your record is for that SHA. Then run `commands.setup` when it is set.
 3. **Find the screens.** Each screen the diff adds or changes, the states it shows, and how to reach it
    (`simulator.md` › Reaching the changed screen; on the web, its path). The platform comes from `AGENTS.md` › Stack
    and the changed files, as [build.md](build.md) › Platform says.

@@ -33,6 +33,8 @@ How the pieces fit, for the parts that add subcommands (verify, lock, gate, stat
     has no method. A new part adds the methods it needs there, in both columns, and calls nothing else.
   - require_not_paused(project, github) is the emergency stop: every subcommand that changes anything calls it first.
     One exception, the owner's: status posts while paused too, and asks is_paused(), which refuses when it cannot tell.
+  - review-checkout is the one way a pull request's head gets to run here by an agent's own hand (a review, a
+    validation, a fix round, the lead's own runs): its comment says what it confirms first. verify has its own refusals.
   - Board(github) judges blockers (the "Blocked by" line, the native dependencies, and whether each blocker is done:
     its merged pull request on the default branch, or a closing comment that says done), with one read per blocker.
   - guarded_move(github, n, seen, remove, add, require_line) is the guarded label move: it re-reads the issue and its
@@ -499,6 +501,24 @@ class GitHub:
             self._default_name = name
         return self._default_name
 
+    def branch_head(self, name):
+        """The commit that branch `name` is at on GitHub (mode off only)."""
+        what = "reading the head of %s" % name
+        data = self._json(self._gh("api", "repos/%s/git/ref/heads/%s" % (self.repo, name)), [], what)
+        sha = data["object"].get("sha") if isinstance(data, dict) and isinstance(data.get("object"), dict) else None
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
+            raise GitHubError("%s: the answer is not a full commit SHA" % what)
+        return sha
+
+    def repo_name(self, name):
+        """What GitHub calls the repository `name` (owner/name) now; it follows a former name (mode off only)."""
+        what = "reading what GitHub calls %s" % name
+        data = self._json(self._gh("repo", "view", name, "--json", "nameWithOwner"), [], what)
+        now = data.get("nameWithOwner") if isinstance(data, dict) else None
+        if not isinstance(now, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", now):
+            raise GitHubError("%s: the answer is not owner/name" % what)
+        return now
+
     def default_ref(self):
         """origin/<default branch>, after one fetch per run (github-access.md › Default branch name, Fetch)."""
         if self._default is None:
@@ -563,6 +583,42 @@ class GitHub:
                                    "number,state,headRefOid,headRefName,baseRefName,isCrossRepository,headRepository,"
                                    "headRepositoryOwner,files,changedFiles" + (",isDraft" if draft else "")),
                           ["pr-view", str(n)], what)
+        out = self.pr_head_of(data, n, what)
+        files, count = data.get("files"), data.get("changedFiles")
+        if not isinstance(files, list) or not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise GitHubError("%s: the answer has no list of changed files and their count (files, changedFiles)%s"
+                              % (what, "; this factory-github is older than factory verify needs, update it"
+                                 if self.mode == "on" else ""))
+        # Every path, the first ones too, follows the readers' path rule (changed_path): a path of another form
+        # refuses the whole answer, unchanged, before anything uses it.
+        paths, total = [], 0
+        for f in files:
+            p = f.get("path") if isinstance(f, dict) else None
+            total = self._changed_path(p, total, "a changed file in the answer", what)
+            paths.append(p)
+        if len(paths) != count and count > GH_PR_FILES and len(paths) <= GH_PR_FILES:
+            paths = self.pr_files(n, count, paths)
+        if len(paths) != count:
+            raise GitHubError("%s: the answer lists %d changed files of the %d the pull request has; an incomplete "
+                              "list never selects the checks" % (what, len(paths), count))
+        out["files"] = paths
+        if draft:
+            if not isinstance(data.get("isDraft"), bool):
+                raise GitHubError("%s: the answer does not say whether it is a draft (isDraft)" % what)
+            out["draft"] = data["isDraft"]
+        return out
+
+    def pr_head(self, n):
+        """What decides whether a pull request's head may run here (pr_head_of()), without its changed files."""
+        what = "reading pull request #%d" % n
+        data = self._json(self._gh("pr", "view", str(n), "-R", self.repo or "", "--json",
+                                   "number,state,headRefOid,headRefName,baseRefName,isCrossRepository,headRepository,"
+                                   "headRepositoryOwner"), ["pr-view", str(n)], what)
+        return self.pr_head_of(data, n, what)
+
+    def pr_head_of(self, data, n, what):
+        """The checked head of pull request n in an answer of gh pr view or the broker's pr-view: number, state, head,
+        branch, base, fork and head_repo, as pr() describes them."""
         if not isinstance(data, dict) or data.get("number") != n:
             raise GitHubError("%s: the answer is not that pull request" % what)
         state, head = data.get("state"), data.get("headRefOid")
@@ -584,30 +640,8 @@ class GitHub:
             repo = "%s/%s" % (owner, name) if isinstance(owner, str) and isinstance(name, str) else ""
         if self.mode == "off" and (fork is None or repo is None):
             raise GitHubError("%s: the answer does not say which repository the head is in" % what)
-        files, count = data.get("files"), data.get("changedFiles")
-        if not isinstance(files, list) or not isinstance(count, int) or isinstance(count, bool) or count < 0:
-            raise GitHubError("%s: the answer has no list of changed files and their count (files, changedFiles)%s"
-                              % (what, "; this factory-github is older than factory verify needs, update it"
-                                 if self.mode == "on" else ""))
-        # Every path, the first ones too, follows the readers' path rule (changed_path): a path of another form
-        # refuses the whole answer, unchanged, before anything uses it.
-        paths, total = [], 0
-        for f in files:
-            p = f.get("path") if isinstance(f, dict) else None
-            total = self._changed_path(p, total, "a changed file in the answer", what)
-            paths.append(p)
-        if len(paths) != count and count > GH_PR_FILES and len(paths) <= GH_PR_FILES:
-            paths = self.pr_files(n, count, paths)
-        if len(paths) != count:
-            raise GitHubError("%s: the answer lists %d changed files of the %d the pull request has; an incomplete "
-                              "list never selects the checks" % (what, len(paths), count))
-        out = {"number": n, "state": state.upper(), "head": head, "branch": data["headRefName"],
-               "base": data["baseRefName"], "fork": fork, "head_repo": repo, "files": paths}
-        if draft:
-            if not isinstance(data.get("isDraft"), bool):
-                raise GitHubError("%s: the answer does not say whether it is a draft (isDraft)" % what)
-            out["draft"] = data["isDraft"]
-        return out
+        return {"number": n, "state": state.upper(), "head": head, "branch": data["headRefName"],
+                "base": data["baseRefName"], "fork": fork, "head_repo": repo}
 
     def pr_files(self, n, count, first):
         """Every changed file of #n, read page by page through the REST API (pulls/<n>/files, 100 a page, `filename`:
@@ -4589,6 +4623,26 @@ def refuse_fork(project, pr):
                                                                                 "repository", project.repo()), 3)
 
 
+def require_fetched_head(root, pr, again):
+    """Refuse when the head fetched as origin/pr/<n> is not the one GitHub's answer gives; `again`: what to do."""
+    n = pr["number"]
+    fetched = git(root, "rev-parse", "--verify", "-q", "refs/remotes/origin/pr/%d^{commit}" % n,
+                  what="the fetched head of #%d cannot be read" % n)
+    if fetched != pr["head"]:
+        raise Stop("the head fetched for #%d (%s) is not the head GitHub gives (%s): the pull request moved; %s"
+                   % (n, fetched[:12], pr["head"][:12], again))
+
+
+def require_branch_tip(pr, remote):
+    """Refuse a head that is not the tip of its branch among origin's branches `remote` (name -> SHA): the check that
+    does not rest on what the answer says about forks."""
+    if remote.get(pr["branch"]) != pr["head"]:
+        where = ("its branch %s is not in this repository" % pr["branch"] if pr["branch"] not in remote else
+                 "its branch %s is at %s here" % (pr["branch"], remote[pr["branch"]][:12]))
+        raise Stop("refused: the head of #%d is not the tip of a branch of this repository (%s): a head from a fork "
+                   "never runs here, and a branch that moved needs a new run; nothing ran" % (pr["number"], where), 3)
+
+
 def cmd_verify(args):
     usage = COMMANDS["verify"][1]
     n, why, no_heavy = parse_verify_args(args, usage)
@@ -4628,11 +4682,7 @@ def _verify(n, why, no_heavy):
                        "ran" % (n, n), 3)
         refuse_fork(project, pr)
         github.fetch_pr(n)
-        fetched = git(root, "rev-parse", "--verify", "-q", "refs/remotes/origin/pr/%d^{commit}" % n,
-                      what="the fetched head of #%d cannot be read" % n)
-        if fetched != pr["head"]:
-            raise Stop("the head fetched for #%d (%s) is not the head GitHub gives (%s): the pull request moved; run "
-                       "factory verify again" % (n, fetched[:12], pr["head"][:12]))
+        require_fetched_head(root, pr, "run factory verify again")
         head, base_name = pr["head"], pr["base"]
     else:
         head = git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}", what="this checkout has no commit to verify")
@@ -4643,11 +4693,8 @@ def _verify(n, why, no_heavy):
             note("factory verify: this checkout has uncommitted changes; they are not part of the run (it tests the "
                  "committed HEAD)")
     remote = github.heads()
-    if n is not None and remote.get(pr["branch"]) != head:
-        where = ("its branch %s is not in this repository" % pr["branch"] if pr["branch"] not in remote else
-                 "its branch %s is at %s here" % (pr["branch"], remote[pr["branch"]][:12]))
-        raise Stop("refused: the head of #%d is not the tip of a branch of this repository (%s): a head from a fork "
-                   "never runs here, and a branch that moved needs a new run; nothing ran" % (n, where), 3)
+    if n is not None:
+        require_branch_tip(pr, remote)
     base = git(root, "rev-parse", "--verify", "-q", "origin/%s^{commit}" % base_name,
                what="origin/%s cannot be read" % base_name)
     if remote.get(base_name) != base:
@@ -11453,6 +11500,489 @@ def deploy_run(target, env, action, version, status_only=False):
     return deploy_ci(project, github, target, env, branch, t["recipe"], manifest, store, action, version)
 
 
+# --- review-checkout: may this pull request's head be checked out and run here ---------------------------------------
+# A review runs the project's commands from the pull request's own files, with this account's rights, and so do a
+# validation, a fix round and the lead's own runs of a head (a narrow heavy run, evidence by hand). So the decision
+# comes first and from code the pull request cannot have changed:
+#   - the checkout this runs in is on a commit of the default branch with a clean tree (require_default_checkout(),
+#     before anything of the checkout is read), so the factory.yaml it reads is the default branch's own. That is the
+#     second guard for the tool itself: a pull request's copy of it would not ask. The first is the reviewer's own, with
+#     plain git, before it runs any file of the worktree (the reviewer agent's step 0, and its brief). That proof also
+#     lists ignored files in .factory/bin, since Python would load a cached module there that git status does not show;
+#   - GitHub's answer must say the pull request is open, its head is the SHA the caller expects, and the head is in
+#     project.repo and not a fork. An answer that leaves one of these out is refused, never read as "not a fork"
+#     (factory verify's refuse_fork() leaves that case to its branch check; here both must hold);
+#   - the fetched head is that SHA, and it is the tip of the pull request's branch on origin. The newest answer on the
+#     head is read after the fetch: origin's own list of its branches, or, with --from, the pull request itself.
+# Nothing else is read: no label and no comment lets a head through. The checkout is of the SHA, never of a ref. A push
+# after the last read cannot be seen; the decision and the checkout are for the SHA alone, so the new head is another
+# decision. It posts nothing.
+#
+# Git's configuration can name programs that git itself starts, and such a setting may point at a pull request's file.
+# The git calls before the decision (rev-parse, config, remote get-url, ls-tree, merge-base, status, ls-remote, fetch)
+# start none but the ones left on here on purpose, and one list decides (quiet_git(), refuse_git_programs()):
+#   - switched off: the hooks folder (core.hooksPath), the file system monitor, the housekeeping after a fetch (it can
+#     start gc.recentObjectsHook), a fetch in submodules, and a remote helper (ext::, remote.<name>.vcs) that no
+#     protocol.<name>.allow permits by name. git status does not look inside submodules, whose own configuration counts;
+#   - refused: a hook that the configuration itself defines (hook.<name>.command, git 2.54 and later), which the hooks
+#     folder does not govern, core.alternateRefsCommand, and protocol.allow=always, which would let every remote helper
+#     through again;
+#   - left on: what a fetch needs to reach GitHub (core.sshCommand, credential.helper, core.askPass), what runs only for
+#     another kind of origin (core.gitProxy for git://; remote.<name>.uploadpack and uploadpack.packObjectsHook for a
+#     folder, which only protocol.file.allow permits), and filter drivers (filter.<name>.clean, smudge, process). Before
+#     the decision a filter can run where git status compares a changed file, and where the caller makes the worktree
+#     this decides from; after it, in the checkout, whose files the tests need as they are. A pull request selects a
+#     driver in its .gitattributes but cannot define one, so a driver that runs before the decision reaches a file of a
+#     pull request only by a path that somebody wrote into the configuration on purpose.
+#
+# Which copy of this tool decides: one of this repository's own, which stands on the default branch as above. One
+# exception: a repository whose default branch has no factory at all, where the factory comes in with the pull request
+# itself (factory-init's install pull request). There the copy of the factory source the install ran from decides, and
+# makes the same checks and refusals.
+#   - It decides only when it is shown to be from elsewhere (require_source_copy()): in no checkout at all, as a
+#     plugin's install folder is, or in a checkout whose one origin address is a github.com one, in a shape known here,
+#     that git does not replace, of a repository that GitHub calls by another name. What is not shown is refused, with
+#     the cause. Two things are not shown by this. A copy in a folder with no .git above it says nothing about where it
+#     is from: there only the instruction holds, which names the source's path. And origin's address says which
+#     repository a checkout is of, not that nobody brought other files into it.
+#   - "No factory at all" is read from the default branch's own commit (factory_signs(): git ls-tree), never from a
+#     file of the work tree or of the pull request, a label or a comment: first from refs/remotes/origin/HEAD, then
+#     again, after the fetch, from the branch that GitHub names as the default one, at the commit GitHub gives for it
+#     (require_no_factory()). A read that fails stops the run.
+#   - The repository's name is origin's, by the same reading. Here an address that git replaces (url.<base>.insteadOf,
+#     as people use to fetch by ssh) is taken as written: the name only says what GitHub is asked about, and what was
+#     fetched counts only when its commits are the ones in GitHub's answers, the default branch's and the head's.
+#   - Where the default branch has a factory, a copy from outside the repository is refused, so the exception serves no
+#     other review.
+#   - Agent-token mode must be off, as a first install needs it to be. --fix starts from a new worktree of the default
+#     branch there, since no other checkout has a copy to decide with.
+#
+# --check decides and checks nothing out: for a child without network, whose lead decides before the start, and for the
+# lead's own runs of a head, each in a worktree it makes of the SHA after the decision.
+# --fix: for a fix round, which ends on the pull request's branch, able to push. A builder often goes on in the worktree
+# it built in, which stands on the pull request's own commits, so that checkout cannot be asked to be the default
+# branch's. The copy of this tool that decides can: --fix runs the copy of another checkout of the same repository, and
+# that one must pass require_default_checkout(). Settings, the pause and the plain GitHub reads are that checkout's;
+# until the decision, the builder's worktree is only asked where it is and, with --from, for its own fetch and export.
+# Then its branch moves forward to the SHA and never back: commits of its own are refused, never dropped.
+# --from <file>: agent-token mode on, for a sandboxed agent, whose broker calls only work as its own plain commands
+# (as factory-pause status --from). It runs fetch --pr <P>, then pr-view <P> --out <name>, and passes the file pr-view
+# printed. The read comes last, so a head that moved before or between the two is seen: the answer must name the
+# expected SHA, and the fetch must have brought that SHA as the pull request's head and as its branch. A file written
+# before this checkout's last fetch (its FETCH_HEAD) is refused, which stops the two in the wrong order and an old file
+# used again after a new fetch. It does not stop two calls made at the same moment, nor a file whose time was changed. The
+# pause is the caller's own check there, for the same reason. As in factory-pause, the checks on the file stop a stray or
+# stale one, not one the agent forged.
+
+REVIEW_EXPORT_MINUTES = 5
+REVIEW_EXPORT_BYTES = 8 * 1024 * 1024
+REVIEW_NEXT = ("nothing of the pull request was checked out. This is no review, no validation and no evidence, so "
+               "post no record: give the lead this reason. Safe next steps: read the diff only (gh pr diff, or the "
+               "broker's pr-diff), or leave its checks to isolated hosted runners; after a push, start again on the new "
+               "head. No comment or label changes this answer")
+
+
+def review_checkout_args(args, usage):
+    """(pull request, expected head SHA, "--check", "--fix" or None, export file or None)"""
+    n = head = source = how = None
+    rest = list(args)
+    while rest:
+        a = rest.pop(0)
+        if a in ("-h", "--help"):
+            say(usage)
+            raise Stop("", 0)
+        if a in ("--check", "--fix") and how is None:
+            how = a
+        elif a == "--head" and head is None and rest and SHA.fullmatch(rest[0]):
+            head = rest.pop(0)
+        elif a == "--from" and source is None and rest and rest[0]:
+            source = rest.pop(0)
+        elif n is None and re.fullmatch(r"#?[1-9][0-9]{0,9}", a):
+            n = int(a.lstrip("#"))
+        else:
+            raise Stop("unknown or incomplete argument (not shown; --head takes the full 40-character SHA); usage: %s"
+                       % usage, 64)
+    if n is None or head is None:
+        raise Stop("the pull request and its expected head are needed; usage: %s" % usage, 64)
+    return n, head, how, source
+
+
+QUIET_GIT = (("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"), ("maintenance.auto", "false"),
+             ("fetch.recurseSubmodules", "false"))
+GIT_PROGRAMS = ((r"^(hook\..*\.command|core\.alternaterefscommand)$",),       # a key, and the value it counts with
+                (r"^protocol\.allow$", "^[Aa][Ll][Ww][Aa][Yy][Ss]$"))
+
+
+def quiet_git(root):
+    """Switch off, for every git this run starts, what the comment above lists: QUIET_GIT, added to the git settings the
+    environment may hold already, and GIT_PROTOCOL_FROM_USER=0. Read back: a git that does not take them from there
+    runs nothing here."""
+    count = os.environ.get("GIT_CONFIG_COUNT") or "0"
+    if not re.fullmatch(r"[0-9]{1,3}", count):
+        raise Stop("GIT_CONFIG_COUNT is not a number, so git's hooks cannot be switched off")
+    for i, (key, value) in enumerate(QUIET_GIT, int(count)):
+        os.environ["GIT_CONFIG_KEY_%d" % i], os.environ["GIT_CONFIG_VALUE_%d" % i] = key, value
+    os.environ["GIT_CONFIG_COUNT"] = str(int(count) + len(QUIET_GIT))
+    os.environ["GIT_PROTOCOL_FROM_USER"] = "0"
+    for key, value in QUIET_GIT:
+        if git(root, "config", "--get", key, what="git's hooks and monitor cannot be switched off") != value:
+            raise Stop("git does not take %s=%s from its environment" % (key, value))
+
+
+def refuse_git_programs(root):
+    """Refuse a checkout whose git configuration defines, or lets through, a program (GIT_PROGRAMS) that cannot be
+    switched off for every name and git version. An older git does not know these hooks and is refused alike: one rule
+    for all versions."""
+    found = set()
+    for wanted in GIT_PROGRAMS:
+        try:
+            p = subprocess.run(["git", "config", "--name-only", "--get-regexp", *wanted], cwd=root,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            p = None
+        if p is None or p.returncode not in (0, 1):
+            raise Stop("git's configuration cannot be read, so it is not known which programs git would start")
+        found.update(p.stdout.decode("utf-8", "replace").split("\n"))
+    found.discard("")
+    if found:
+        raise Stop("refused: git's configuration defines a program that git starts by itself, or lets every one through "
+                   "(%s), here before the decision. `git config --show-origin --get-regexp "
+                   "'^hook|^core.alternate|^protocol.allow'` says where it is set: a person removes it, or moves a hook "
+                   "into the hooks folder, which is switched off here" % short(", ".join(sorted(found))), 3)
+
+
+def require_default_checkout(root):
+    """Refuse a checkout whose files are not the default branch's: HEAD no commit of origin's default branch, as this
+    checkout names it (refs/remotes/origin/HEAD, in full, so no tag or branch of that name stands in), or a changed or
+    untracked file."""
+    try:
+        rc = subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/HEAD"], cwd=root,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=60).returncode
+    except (OSError, subprocess.SubprocessError):
+        rc = None
+    if rc == 1:
+        raise Stop("refused: this checkout is not on a commit of the default branch, so its files may be the pull "
+                   "request's own: run this from a new worktree of the default branch", 3)
+    if rc != 0:
+        raise Stop("git cannot tell whether this checkout is on the default branch (does it have refs/remotes/origin/HEAD? "
+                   "`git remote set-head origin --auto` sets it)")
+    if git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty",
+           what="git status failed"):
+        raise Stop("refused: this checkout has uncommitted or untracked files", 3)
+
+
+FACTORY_SIGNS = ("factory.yaml", ".factory", "core/bin/factory")     # a project's two, and the factory repo's own tool
+
+
+def factory_signs(root, ref):
+    """Those of FACTORY_SIGNS that the commit `ref` holds, in any letter case, since a Mac opens factory.yaml for
+    Factory.yaml too. Replace refs, which could show other files, do not count."""
+    paths = git(root, "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", "--name-only", ref + "^{commit}",
+                raw=True, what="git cannot tell whether the default branch has a factory (does this checkout have %s? "
+                               "`git remote set-head origin --auto` sets refs/remotes/origin/HEAD)" % ref)
+    paths = [p.lower() + "/" for p in paths.decode("utf-8", "replace").split("\0")]
+    return [sign for sign in FACTORY_SIGNS if any(p.startswith(sign + "/") for p in paths)]
+
+
+def tool_checkout():
+    """The folder above this copy of the tool that holds a .git, or None. Stop when git does not read that very folder
+    as a checkout (it passes over a broken .git, and answers for the one above it)."""
+    at = os.path.realpath(HERE)
+    while not os.path.lexists(os.path.join(at, ".git")):
+        if os.path.dirname(at) == at:
+            return None
+        at = os.path.dirname(at)
+    what = "the checkout that this copy of the tool is in cannot be read"
+    try:                        # the same folder, not the same text: on a Mac a path may be typed in another letter case
+        same = os.path.samefile(git(at, "rev-parse", "--show-toplevel", what=what), at)
+    except OSError:
+        same = False
+    if not same:
+        raise Stop(what)
+    return at
+
+
+def github_origin(root, rewritten):
+    """(owner/name, None) when origin has one address and it is a github.com one in a shape REMOTE_REPO knows, else
+    (None, why not). `rewritten`: whether an address that git replaces by another (url.<base>.insteadOf) is taken as written.
+    The address is never printed, since it may hold a credential."""
+    try:
+        p = subprocess.run(["git", "config", "-z", "--get-all", "remote.origin.url"], cwd=root, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        p = None
+    if p is None or p.returncode not in (0, 1):
+        return None, "git cannot read origin's address"
+    urls = p.stdout.decode("utf-8", "replace").split("\0")[:-1]
+    if not urls:
+        return None, "it has no origin"
+    if len(urls) > 1:
+        return None, "origin has more than one address"
+    m = REMOTE_REPO.fullmatch(urls[0])
+    if not m:
+        return None, ("origin's address is not one this tool knows: https://github.com/<owner>/<name>, "
+                      "git@github.com:<owner>/<name> or ssh://git@github.com/<owner>/<name>, the host in small "
+                      "letters")
+    if not rewritten and git(root, "remote", "get-url", "--all", "origin",
+                             what="git cannot say where origin is") != urls[0]:
+        return None, "git replaces origin's address by another one (url.<base>.insteadOf)"
+    return m.group(1), None
+
+
+def require_source_copy(project, github):
+    """A repository with no factory on its default branch: this copy of the tool decides only when it is shown to be
+    from elsewhere. It is a source's (in core/bin; an installed copy is in .factory/bin), and it is in no checkout at all,
+    or in one whose origin names a repository that GitHub calls by another name than this one. Everything else is
+    refused."""
+    top, why = tool_checkout(), None
+    if os.path.basename(os.path.dirname(os.path.realpath(HERE))) != "core":
+        why = "it is not in a source's core/bin"
+    elif top is not None and git_dirs(top)[1] == git_dirs(project.root)[1]:
+        why = "it is in a worktree of this repository"
+    elif top is not None:
+        name, unknown = github_origin(top, False)
+        if name is None:
+            why = "it is in a checkout of which nobody can tell the repository: %s" % unknown
+        elif github.repo_name(name).lower() == github.repo_name(project.repo()).lower():
+            why = "it is in another clone of this repository"
+    if why is not None:
+        raise Stop("refused: the default branch has no factory yet, and this copy of the tool can be the pull request's "
+                   "own: %s. Run the copy of the factory source that the install ran from (<source>/core/bin/factory): "
+                   "the plugin's install folder, or a clone whose origin is that source's own github.com address" % why, 3)
+
+
+def require_no_factory(root, github):
+    """After the fetch: the default branch that GitHub names is here at the commit GitHub gives for it, and that commit
+    holds no factory. So neither a checkout that is behind nor an origin that git takes from elsewhere counts."""
+    default = github.default_branch()
+    ref = "refs/remotes/origin/%s" % default
+    if factory_signs(root, ref):
+        raise Stop("refused: the default branch has a factory by now, so its own copy of this tool decides: start again "
+                   "from a new worktree of it", 3)
+    if git(root, "rev-parse", "--verify", "-q", ref + "^{commit}") != github.branch_head(default):
+        raise Stop("refused: the default branch fetched here is not at the commit GitHub gives for it: it just moved, or "
+                   "origin's address leads elsewhere. Start again", 3)
+
+
+def review_export(root, path):
+    """The JSON in `path`, a broker export of this checkout: a regular file of this user, not a symlink, written in the
+    last REVIEW_EXPORT_MINUTES and not before this checkout's last fetch, directly in the folder the broker names after
+    the checkout (its open_export())."""
+    tag = hashlib.sha256(root.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    base = re.sub(r"[^A-Za-z0-9_-]", "-", os.path.basename(root))[:40].strip("-") or "checkout"
+    folder = os.path.dirname(path)
+    if not os.path.isabs(path) or os.path.realpath(folder) != folder or os.path.basename(folder) != "%s-%s" % (base, tag):
+        raise GitHubError("the --from file is not directly in this checkout's broker export folder (%s-%s)" % (base, tag))
+    try:
+        fetched = os.stat(os.path.join(root, git(root, "rev-parse", "--git-path", "FETCH_HEAD"))).st_mtime_ns
+    except (OSError, Stop):
+        raise GitHubError("this checkout has made no fetch: fetch the pull request first, then read it")
+    try:
+        st = os.stat(folder)
+        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise GitHubError("the --from file's folder is not a private folder of this user")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(fd)
+            age = time.time() - st.st_mtime
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                raise GitHubError("the --from file is not a regular file of this user")
+            if not -60 <= age <= REVIEW_EXPORT_MINUTES * 60:
+                raise GitHubError("the --from file was not written in the last %d minutes: read the pull request again"
+                                  % REVIEW_EXPORT_MINUTES)
+            if st.st_mtime_ns < fetched:
+                raise GitHubError("the --from file is older than this checkout's last fetch, so the head may have moved "
+                                  "since: read the pull request again, after the fetch")
+            data = f.read(REVIEW_EXPORT_BYTES + 1)
+    except OSError:
+        raise GitHubError("the --from file cannot be read")
+    if len(data) > REVIEW_EXPORT_BYTES:
+        raise GitHubError("the --from file is too large")
+    try:
+        return json_total(data.decode("utf-8"))
+    except ValueError:
+        raise GitHubError("the --from file is not JSON")
+
+
+def trusted_review_head(project, github, n, expected, source, caller):
+    """The pull request (GitHub.pr_head_of()) when its head may run here, as the comment above says; else Stop or
+    GitHubError, with nothing checked out. `caller`: the checkout whose broker calls wrote `source`."""
+    root = project.root
+    if source is None:
+        pr = github.pr_head(n)
+    else:
+        pr = github.pr_head_of(review_export(caller, source), n, "reading pull request #%d from the --from file" % n)
+    if pr["state"] != "OPEN":
+        raise Stop("refused: pull request #%d is %s" % (n, pr["state"].lower()), 3)
+    refuse_fork(project, pr)
+    if pr["fork"] is not False or pr["head_repo"] is None:
+        raise Stop("refused: GitHub's answer does not say which repository the head of #%d is in" % n, 3)
+    if pr["head"] != expected:
+        raise Stop("refused: the head of #%d is %s, not the expected %s: the pull request moved"
+                   % (n, pr["head"], expected), 3)
+    if source is None:
+        github.fetch_pr(n)
+        remote = github.heads()
+    else:
+        remote = {}
+        try:
+            remote[pr["branch"]] = git(root, "rev-parse", "--verify", "-q", "refs/remotes/origin/%s^{commit}" % pr["branch"])
+        except Stop:
+            pass                # not among origin's fetched branches: require_branch_tip() refuses it
+    require_fetched_head(root, pr, "start again on the new head")
+    require_branch_tip(pr, remote)
+    return pr
+
+
+@contextlib.contextmanager
+def review_refusals(n):
+    """Every reason not to go on carries REVIEW_NEXT: what did not happen, and what the caller and the lead do."""
+    try:
+        yield
+    except Stop as e:
+        raise Stop("%s; %s" % (e.message.replace("; nothing ran", ""), REVIEW_NEXT), e.code)
+    except GitHubError as e:
+        raise Stop("cannot tell whether the head of #%d may run here: %s; %s" % (n, e, REVIEW_NEXT))
+
+
+def git_dirs(root):
+    """(git directory, common git directory) of a checkout, resolved; they are the same in the main checkout."""
+    dirs = git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir",
+               what="this is not a git checkout").splitlines()
+    if len(dirs) != 2:
+        raise Stop("git does not say which checkout this is")
+    return tuple(os.path.realpath(d) for d in dirs)
+
+
+def deciding_checkout(caller):
+    """--fix: the checkout this copy of the tool is in, one of the caller's repository (cmd_review_checkout() saw to that),
+    which must be another one than the caller's."""
+    top = os.path.realpath(git(HERE, "rev-parse", "--show-toplevel", what="this copy of the tool is in no git checkout"))
+    if top == caller:
+        raise Stop("refused: --fix decides with the default branch's copy of this tool, never with the copy of the "
+                   "worktree it changes: run the copy of a new worktree of the default branch of this repository, from "
+                   "your own worktree", 3)
+    return top
+
+
+def checkout_fix_branch(root, pr):
+    """Put the worktree on the pull request's branch at its verified head, with its upstream, and return what to say.
+    Where another worktree has that branch (a builder that was replaced), it is a local branch of the next free name:
+    <branch>-resume, <branch>-resume-2 and so on.
+    Only forwards, so commits the head does not have are never dropped. They stay on top when this worktree is on the
+    branch already and it holds the head: the builder's own work, not pushed yet. Any others are refused: a local
+    branch of that name may also be something else, and only the builder can tell."""
+    upstream, branch, head = pr["branch"], pr["branch"], pr["head"]
+    if git(root, "status", "--porcelain", "--untracked-files=no", what="git status failed"):
+        raise Stop("refused: this worktree has uncommitted changes: commit them, then run this again", 3)
+    here = git(root, "rev-parse", "--symbolic-full-name", "HEAD", what="HEAD cannot be read")
+    used = git(root, "worktree", "list", "--porcelain", what="the worktrees cannot be read").splitlines()
+    names = [branch, branch + "-resume"] + ["%s-resume-%d" % (branch, i) for i in range(2, 100)]
+    mine = [b for b in names if here == "refs/heads/" + b]
+    free = [b for b in names if "branch refs/heads/" + b not in used]
+    if not mine + free:
+        raise Stop("every name from %s to %s is in use by another worktree" % (names[0], names[-1]))
+    branch = (mine + free)[0]
+    ref = "refs/heads/%s" % branch
+    local = git(root, "for-each-ref", "--format=%(objectname)", ref, what="the local branches cannot be read")
+    extra = 0
+    if local:
+        behind, extra = (int(git(root, "rev-list", "--count", a, "^" + b, what="the local branch cannot be compared"))
+                         for a, b in ((head, local), (local, head)))
+        if extra and (behind or here != ref):
+            raise Stop("refused: the local branch %s has commits that %s does not have. The head itself is verified: when "
+                       "those commits are your own, switch to the branch, merge the head into it (git merge %s) and run "
+                       "this again" % (branch, head[:12], head), 3)
+        if here != ref:
+            git(root, "switch", "--quiet", "--no-guess", branch, what="switching to %s failed" % branch)
+        if behind:
+            git(root, "merge", "--quiet", "--ff-only", head, what="moving %s forward to %s failed" % (branch, head[:12]))
+    else:
+        git(root, "switch", "--quiet", "--no-track", "-c", branch, head, what="making the branch %s failed" % branch)
+    if git(root, "rev-parse", "HEAD", what="HEAD cannot be read") != (local if extra else head) or \
+            git(root, "rev-parse", "--symbolic-full-name", "HEAD", what="HEAD cannot be read") != ref:
+        raise Stop("the worktree is not on %s at %s" % (branch, head[:12]))
+    try:                        # a sandbox may refuse to write the repository's config; the broker pushes by name
+        git(root, "branch", "--quiet", "--set-upstream-to=refs/remotes/origin/%s" % upstream, branch)
+    except Stop:
+        tracks = "no upstream could be set"
+    else:
+        tracks = "its upstream is origin/%s" % upstream
+    return "on branch %s at %s%s, and %s; push with git push origin HEAD:%s" % (
+        branch, head, " with %d commits of your own on top" % extra if extra else "", tracks, upstream)
+
+
+def cmd_review_checkout(args):
+    usage = COMMANDS["review-checkout"][1]
+    n, expected, how, source = review_checkout_args(args, usage)
+    project = Project()
+    root = project.root
+    with review_refusals(n):
+        quiet_git(root)
+        refuse_git_programs(root)
+        if how != "--check":
+            own, common = git_dirs(root)
+            if own == common:
+                raise Stop("refused: this is the main checkout; this works in a worktree of its own", 3)
+        signs = factory_signs(root, "refs/remotes/origin/HEAD")
+        top = tool_checkout()
+        if signs and (top is None or git_dirs(top)[1] != git_dirs(root)[1]):
+            raise Stop("refused: the default branch has a factory (%s), so its own copy of this tool decides, never one "
+                       "from outside: run the copy of a new worktree of the default branch of this repository"
+                       % ", ".join(signs), 3)
+        if signs and how == "--fix":
+            project = Project(deciding_checkout(root))
+            refuse_git_programs(project.root)       # a worktree can have settings of its own
+        require_default_checkout(project.root)
+        if signs:
+            use_remote_repo(project)
+        else:
+            name, why = github_origin(root, True)
+            if name is None:
+                raise Stop("refused: the default branch has no factory yet, and nobody can tell which repository this is: "
+                           "%s" % why, 3)
+            project._config = {"project": {"repo": name}}
+        github = GitHub(project)
+        if not signs:
+            if github.mode != "off":
+                raise Stop("refused: the default branch has no factory yet, and a first install is made with agent-token "
+                           "mode off", 3)
+            require_source_copy(project, github)
+    if source is not None and github.mode != "on":
+        raise Stop("--from is for agent-token mode, which is off here; run it without --from", 64)
+    if source is None:
+        require_not_paused(project, github)
+    with review_refusals(n):
+        pr = trusted_review_head(project, github, n, expected, source, root)
+        if not signs:
+            require_no_factory(root, github)
+    trusted = "trusted: head %s of #%d is the tip of %s in %s" % (pr["head"], n, pr["branch"], project.repo())
+    if how == "--check":
+        say(trusted)
+        say("check only: nothing was checked out; this holds for that SHA alone, and a later push needs a new check")
+        return 0
+    if how == "--fix":
+        try:
+            where = checkout_fix_branch(root, pr)
+        except Stop as e:
+            raise Stop("%s; run nothing of this worktree before its branch holds that head" % e.message, e.code)
+        say(trusted)
+        say("%s; a push by someone else needs a new check" % where)
+        return 0
+    partly = ("; this worktree may hold part of the pull request: run nothing in it, post no record and tell the lead")
+    try:
+        git(root, "checkout", "--quiet", "--detach", pr["head"], what="the checkout of %s failed" % pr["head"][:12])
+        if git(root, "rev-parse", "HEAD", what="the checkout cannot be read") != pr["head"] or \
+                git(root, "status", "--porcelain", "--untracked-files=all", what="the checkout cannot be read"):
+            raise Stop("the checkout is not a clean tree of %s" % pr["head"][:12])
+    except Stop as e:
+        raise Stop(e.message + partly, e.code)
+    say(trusted)
+    say("checked out %s, detached, with git's hooks off; a later push needs a new check in a new worktree" % pr["head"])
+    return 0
+
+
 # --- help and the table ----------------------------------------------------------------------------------------------
 
 def cmd_help(args):
@@ -11477,6 +12007,19 @@ COMMANDS = {
                "evidence on P, with the reason, when all pass (refuses while paused); without P, the checkout's HEAD "
                "and its local diff, posting nothing; --no-heavy (without P only) leaves each heavy check to the gate "
                "and says so"),
+    "review-checkout": (cmd_review_checkout, "factory review-checkout <P> --head <SHA> [--check | --fix] [--from <file>]",
+                        "for a reviewer, a validator, a fix round and the lead's own runs, before anything of PR P runs: "
+                        "confirm from GitHub and origin that P is open, "
+                        "not a fork, and that its head is <SHA> and the tip of its branch in this repository, then "
+                        "check that commit out in this worktree with git's hooks off. Refuses (exit 3) or cannot tell "
+                        "(exit 1) with the reason and the next step, and posts nothing. Run it from a clean worktree of "
+                        "the default branch. --check decides only; --fix, run from a builder's own worktree with the "
+                        "tool of a new worktree of the default branch, ends on P's branch at <SHA>, with its upstream; "
+                        "while the default branch has no factory at all, the factory source's tool decides, from a new "
+                        "worktree of the default branch; "
+                        "--from judges a broker pr-view export, for a "
+                        "sandboxed agent in agent-token mode, which fetches P, then reads it, and checks the pause "
+                        "itself"),
     "lock": (cmd_lock, "factory lock heavy -- <command> [<argument>...]  or  factory lock heavy --wait-only "
              "[--hold <minutes>]  or  factory lock heavy --give-back",
              "run the command while holding one of the machine's heavy slots (machine.limits.heavy), waiting in line; "

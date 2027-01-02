@@ -215,9 +215,9 @@ of the sandbox only when its text matches the excluded entry.
   must be new there; remove old exports with `rm`.
 - `<bin>/factory-github mode` tells the mode (above); `check` is the preflight. `state` is for the user's `record`.
 - `factory-github help` lists the verbs; `core/templates/agent-tokens/README.md` groups them. Reviews are posted as
-  comments; there is no approval, review or `pr checkout` verb. A PR is checked out with `fetch --pr <P>`, a check that
-  `git rev-parse origin/pr/<P>` equals the PR's `headRefOid`, and `git switch --detach <headRefOid>`: the fixed commit,
-  never the ref, which a later fetch can move.
+  comments; there is no approval, review or `pr checkout` verb. A review brings a PR's head in only through the trust
+  check, `factory review-checkout`, which takes the fixed commit, never the ref, which a later fetch can move. The calls
+  for that, and for a validation or a fix, are rows of `.factory/reference/github-access.md` › Pull requests.
 - The lead's `git pull --ff-only` becomes `<bin>/factory-github fetch`, then `git merge --ff-only origin/<default>`.
 - **Root-checkout verbs** (`pr-merge`, `pr-update-branch`, `issue-labels`, `issue-body`, `issue-add-blocker`,
   `run-rerun`, `workflow-dispatch`, `issue-comment-edit`) refuse in a worktree. So in this mode every child starts with
@@ -240,14 +240,13 @@ A Codex child runs with the project's `factory-child` profile: no network, no cr
 dropped, writes only in its worktree, and `.git`, `.agents`, `.claude`, `.codex`, `.factory/hooks` and `acceptance/`
 read-only. It cannot read or post on GitHub, so:
 
-- **Start.** Before starting a Codex reviewer, the lead runs `<bin>/factory-github fetch --pr <P>` in the root
-  checkout, which puts the PR head into the shared repository as `origin/pr/<P>`, checks that `git rev-parse
-  origin/pr/<P>` equals the PR's `headRefOid` (otherwise it fetches again or stops), and fixes the base commit with
-  `git merge-base`. It reads what the reviewer would have read from GitHub through the broker (`pr-view --comments`,
-  `pr-reviews`, `pr-checks`, `issue-view --comments`, the changed files), each with the head SHA it is about, and
-  starts the child with the review brief's mode-on variant (`.factory/reference/briefs.md` › Codex
-  reviewer when the mode is on). That brief points the child at that commit, has it run the checks on a
-  `git archive` copy of it, and has it end with the whole review comment as its final message instead of posting.
+- **Start.** Before starting a Codex reviewer, the lead prepares it in the root checkout as
+  `.factory/reference/briefs.md` › Codex reviewer when the mode is on says: first the trust check, whose fetch puts the
+  PR head into the shared repository (on any exit but 0 the child does not start), then the two fixed commits. It
+  reads what the reviewer would have read from GitHub through the broker (`pr-view --comments`, `pr-reviews`,
+  `pr-checks`, `issue-view --comments`, the changed files), each with the head SHA it is about, and starts the child
+  with that section's brief. That brief points the child at that commit, has it run the checks on a `git archive` copy
+  of it, and has it end with the whole review comment as its final message instead of posting.
 - **Report.** On the completion, the lead takes the comment from `result` (the child's final message) and:
   1. runs the pause check (the lead's or solo skill's Emergency stop) where the reviewer would have, right before
      posting; while paused it posts nothing and keeps the text for the resume (a lead that lost it starts the
