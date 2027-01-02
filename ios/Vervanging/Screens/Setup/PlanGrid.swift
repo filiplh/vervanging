@@ -24,6 +24,9 @@ import SwiftUI
 ///
 /// At the accessibility text sizes each row puts the name and the minutes on one line above its strip, so neither is
 /// cut away by fixed columns (#200).
+///
+/// During a match the same board shows the plan as it is now, with the block being played outlined over all its rows
+/// (#306); there a row opens its player's match detail.
 struct PlanGrid: View {
     let rows: [PlanRow]
     let blocks: Int
@@ -34,10 +37,15 @@ struct PlanGrid: View {
     /// The distance from one row to the next: the row's own height plus the gap under it, which is also the row's tap
     /// target. 44 pt on the phone.
     var pitch: CGFloat = PlanGrid.fullPitch
+    /// The block being played (1-based), outlined (#306); nil on setup, where no block is.
+    var currentBlock: Int?
+    /// The name column's width, wider where the plan has the room (the match's plan on the inner screen, #306).
+    var nameWidth: CGFloat = 92
+    /// What the identifiers of the grid, its block numbers and its rows start with.
+    var identifier = "setup"
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.displayScale) private var displayScale
-    private let nameWidth: CGFloat = 92
     /// Room for "16:40" on one line, growing with the text (40 pt at the default size).
     @ScaledMetric(relativeTo: .footnote) private var minWidth: CGFloat = 40
     /// A lit segment's height and a bench segment's, growing with the text (the time board's strip grows the same way);
@@ -136,14 +144,52 @@ struct PlanGrid: View {
                 rowView(row)
             }
         }
+        .overlay { if let currentBlock, !stacked { blockOutline(currentBlock) } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Plan: spelers per blok, met de geplande minuten"))
-        .accessibilityIdentifier("setup.grid")
+        .accessibilityIdentifier("\(identifier).grid")
         .padding(Self.inset)
         .background(WisselColors.board, in: .rect(cornerRadius: Self.corner))
         .overlay {
             RoundedRectangle(cornerRadius: Self.corner)
                 .strokeBorder(WisselColors.muted.opacity(0.45), lineWidth: 0.5)
+        }
+    }
+
+    /// The outline round the block being played, from its number down to the last row's segment: white, half in the gaps
+    /// beside the block. At the accessibility sizes, where the names stand between the strips, each row outlines its own
+    /// segment instead (``outlined(_:_:)``).
+    private func blockOutline(_ block: Int) -> some View {
+        GeometryReader { proxy in
+            let strip = proxy.size.width - 2 * Self.rowInset - nameWidth - minWidth
+            let slots = Self.segmentSlots(width: strip, blocks: blocks, perQuarter: blocksPerQuarter, scale: displayScale)
+            if slots.indices.contains(block - 1) {
+                let slot = slots[block - 1]
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(WisselColors.boardText, lineWidth: 1.5)
+                    .frame(width: slot.width + 2 * Self.outlineReach)
+                    .offset(x: Self.rowInset + nameWidth + slot.x - Self.outlineReach)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// How far the outline reaches into the gap on each side of its block.
+    private static let outlineReach: CGFloat = 2.5
+    /// The side margin inside the header and every row.
+    private static let rowInset: CGFloat = 6
+
+    /// At the accessibility sizes: the cell of the block being played with its own outline.
+    @ViewBuilder
+    private func outlined(_ block: Int, _ cell: some View) -> some View {
+        if stacked, currentBlock == block + 1 {
+            cell.padding(.vertical, 3).overlay {
+                RoundedRectangle(cornerRadius: 4).strokeBorder(WisselColors.boardText, lineWidth: 1.5)
+                    .padding(.horizontal, -Self.outlineReach)
+            }
+        } else {
+            cell
         }
     }
 
@@ -169,7 +215,7 @@ struct PlanGrid: View {
         }
         .wisselLabel(.caption2)
         .foregroundStyle(WisselColors.boardText)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, Self.rowInset)
         .padding(.bottom, 6)
     }
 
@@ -181,12 +227,13 @@ struct PlanGrid: View {
     /// At the accessibility sizes a number takes its segment's width less ``accessibleNumberInset``, not the gap: taking
     /// the gap too, the numbers shrank only to the width of segment and gap, so on the inner screen upright at
     /// Accessibility L "10", "11" and "12" touched and read as "101112" (#180). Now at least the gap and the inset lie
-    /// between two numbers, each still centred over its segments. The usual sizes are as before.
+    /// between two numbers, each still centred over its segments. At XXL and XXXL a
+    /// number keeps to its segment (#306): there "10", "11" and "12" touched on the phone. Up to XL they are as before.
     private var blockNumbers: some View {
-        blockCells(spill: stacked ? -Self.accessibleNumberInset : Self.segmentGap) { b in
+        blockCells(spill: stacked ? -Self.accessibleNumberInset : typeSize >= .xxLarge ? 0 : Self.segmentGap) { b in
             Text(verbatim: "\(b + 1)").tracking(0).monospacedDigit().lineLimit(1)
                 .minimumScaleFactor(0.4)
-                .accessibilityIdentifier("setup.block.\(b + 1)")
+                .accessibilityIdentifier("\(identifier).block.\(b + 1)")
         }
     }
 
@@ -205,7 +252,7 @@ struct PlanGrid: View {
         let minutes = Text(verbatim: formatSeconds(row.seconds))
             .font(WisselType.number(.footnote))
             .lineLimit(1)
-        let strip = blockCells { b in segment(lit: row.plays[b]) }
+        let strip = blockCells { b in outlined(b, segment(lit: row.plays[b])) }
         return Button {
             onTap(row.id)
         } label: {
@@ -229,7 +276,7 @@ struct PlanGrid: View {
                 }
             }
             .foregroundStyle(WisselColors.boardText)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, Self.rowInset)
             // At full pitch (the phone) a row grows with its text as before; a smaller pitch holds it to its height. At
             // the accessibility sizes the stacked row takes the height it needs and the pitch does not apply.
             .frame(minHeight: stacked ? AttendanceTable.lineHeight : metrics.row,
@@ -250,7 +297,7 @@ struct PlanGrid: View {
         .accessibilityLabel(Text(verbatim: "#\(row.player.number) \(row.player.name)"))
         .accessibilityValue(Text(Self.accessibilityValue(row)))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityIdentifier("setup.row.\(row.player.number)")
+        .accessibilityIdentifier("\(identifier).row.\(row.player.number)")
     }
 
     /// One block's segment, as wide as its slot: lit amber and the strip's full height when the player plays it, thin
@@ -298,7 +345,7 @@ struct LEDSegment: Shape {
 /// is offered, as tall as its tallest cell. Each cell is offered its slot's width plus `spill` (less, when `spill` is
 /// negative, never below zero) and centred on its slot,
 /// so every segment comes out the same size, whatever the column (#240).
-private struct SegmentLayout: Layout {
+struct SegmentLayout: Layout {
     let blocks: Int
     let perQuarter: Int
     let scale: CGFloat

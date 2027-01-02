@@ -1480,6 +1480,376 @@
           }
         }
       }
+    },
+    "Na de wissel": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Na de wissel"
+          }
+        }
+      }
+    },
+    "De match is gespeeld.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De match is gespeeld."
+          }
+        }
+      }
+    },
+    "Dezelfde vijf blijven op het veld.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dezelfde vijf blijven op het veld."
+          }
+        }
+      }
+    },
+    "Geen wissel meer in deze match.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geen wissel meer in deze match."
+          }
+        }
+      }
+    },
+    "Toont wie elk blok speelt.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toont wie elk blok speelt."
+          }
+        }
+      }
+    },
+    "Toont de match van deze speler.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toont de match van deze speler."
+          }
+        }
+      }
+    },
+    "Alle spelers": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle spelers"
+          }
+        }
+      }
+    },
+    "Toont de minuten en de blokken van alle spelers in deze match.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toont de minuten en de blokken van alle spelers in deze match."
+          }
+        }
+      }
+    },
+    "Sluiten": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sluiten"
+          }
+        }
+      }
+    },
+    "In deze match": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In deze match"
+          }
+        }
+      }
+    },
+    "Blok %lld is omlijnd. Een gele streep is een blok op het veld.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blok %lld is omlijnd. Een gele streep is een blok op het veld."
+          }
+        }
+      }
+    },
+    "Je keuze voor In the zone": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Je keuze voor In the zone"
+          }
+        }
+      }
+    },
+    "Speeltijd in de match": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speeltijd in de match"
+          }
+        }
+      }
+    },
+    "De match blijft in blok %lld tot je op Wissel tikt.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De match blijft in blok %lld tot je op Wissel tikt."
+          }
+        }
+      }
+    },
+    "Alleen de spelers van deze match. Je hele ploeg staat bij Spelers.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alleen de spelers van deze match. Je hele ploeg staat bij Spelers."
+          }
+        }
+      }
+    },
+    "Gepland voor de hele match": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gepland voor de hele match"
+          }
+        }
+      }
+    },
+    "Waarvan extra minuten": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waarvan extra minuten"
+          }
+        }
+      }
+    },
+    "Speelt in geen enkel blok.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speelt in geen enkel blok."
+          }
+        }
+      }
+    },
+    "Speelt in blok %@.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speelt in blok %@."
+          }
+        }
+      }
+    },
+    "In the zone wissen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In the zone wissen"
+          }
+        }
+      }
+    },
+    "Bij de volgende wissel geldt weer het plan.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bij de volgende wissel geldt weer het plan."
+          }
+        }
+      }
+    },
+    "Blijft op het veld. Daarna kies je wie op de bank blijft.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blijft op het veld. Daarna kies je wie op de bank blijft."
+          }
+        }
+      }
+    },
+    "Speelt niet meer mee. Er komt meteen een andere speler in.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speelt niet meer mee. Er komt meteen een andere speler in."
+          }
+        }
+      }
+    },
+    "Speelt niet meer mee in deze match.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speelt niet meer mee in deze match."
+          }
+        }
+      }
+    },
+    "Speelt weer mee vanaf het volgende blok.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speelt weer mee vanaf het volgende blok."
+          }
+        }
+      }
+    },
+    "Kan niet meer terug: dit is het laatste blok.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kan niet meer terug: dit is het laatste blok."
+          }
+        }
+      }
+    },
+    "Gespeeld": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeeld"
+          }
+        }
+      }
+    },
+    "Dit blok": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dit blok"
+          }
+        }
+      }
+    },
+    "Gepland": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gepland"
+          }
+        }
+      }
+    },
+    "Speeltijd: %@": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speeltijd: %@"
+          }
+        }
+      }
+    },
+    "%@ van %@ naar %@": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ van %@ naar %@"
+          }
+        }
+      }
+    },
+    "%@ blijft op %@": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ blijft op %@"
+          }
+        }
+      }
+    },
+    "Iedereen houdt de geplande speeltijd.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iedereen houdt de geplande speeltijd."
+          }
+        }
+      }
+    },
+    "Blijft op het veld.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blijft op het veld."
+          }
+        }
+      }
+    },
+    "Blijft op de bank.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blijft op de bank."
+          }
+        }
+      }
+    },
+    "Gaat eruit bij de volgende wissel.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gaat eruit bij de volgende wissel."
+          }
+        }
+      }
+    },
+    "Komt erin bij de volgende wissel.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komt erin bij de volgende wissel."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -2,8 +2,9 @@ import SwiftUI
 import VervangingCore
 
 // The top of the live screen in the Wisselbord look (#174; plan decisions #49, #51; `docs/spikes/2026-redesign.md`
-// › The Wisselbord look): the time board (when the coming wissel falls on the official clock, the block, and the blocks
-// as an LED strip) and under it the substitution board (▼ Eruit and ▲ Erin in big jersey numbers with the names).
+// › The Wisselbord look): the time board (when the coming wissel falls on the official clock, the quarter, the block, and
+// the blocks as an LED strip) and under it the lineup board (Op het veld and Na de wissel, five numbered jerseys each, with
+// ▼ Eruit and ▲ Erin on who changes, #306).
 //
 // Both are opaque content on the near-black `WisselColors.board`, never glass (decision #37), and their text sits only
 // on the fills `WisselColors.textPairs` allows. The time is the scoreboard time of the coming wissel, not a countdown
@@ -33,21 +34,22 @@ struct BoardMotion: Equatable {
 
 /// How big the boards are drawn. The phone has room for big numbers over the names. The Duo's inner screen
 /// (#179) has the boards in a column beside the stat sheet: the same boards, with the LED strip and the heading, but with
-/// smaller numbers on fewer rows, so the whole match fits the inner screen turned with In the zone open.
+/// a smaller time and smaller jerseys, so the whole match fits the inner screen turned with In the zone open. `compact` is
+/// the phone's lineup board where the full one would reach under the Wissel bar, as on the Duo's outer screen (#260).
 /// ⚠ The sizes for `.wide` were chosen by the agent and seen only in the debug canvas (plan assumption A6).
 enum BoardSize: Equatable {
-    case phone, wide
+    case phone, compact, wide
 
     /// The time's size on the time board, in points at the default text size.
-    var time: CGFloat { self == .phone ? 64 : 44 }
+    var time: CGFloat { self == .wide ? 44 : 64 }
     /// "Einde kwart" and "Laatste blok" on the time board.
-    var word: CGFloat { self == .phone ? 44 : 34 }
-    /// The ▼ / ▲ jersey numbers on the substitution board.
-    var jersey: CGFloat { self == .phone ? 44 : 30 }
+    var word: CGFloat { self == .wide ? 34 : 44 }
+    /// The jerseys on the lineup board.
+    var jersey: CGFloat { self == .phone ? 46 : self == .compact ? 38 : 34 }
     /// The boards' inner margin.
-    var padding: CGFloat { self == .phone ? 16 : 12 }
+    var padding: CGFloat { self == .wide ? 10 : 16 }
     /// The space between the parts of a board.
-    var spacing: CGFloat { self == .phone ? 12 : 8 }
+    var spacing: CGFloat { self == .wide ? 6 : self == .compact ? 8 : 12 }
 }
 
 /// What the time board's big slot holds (#239): the coming wissel's time on the official clock, "Einde kwart" in the
@@ -71,7 +73,8 @@ enum BoardSlot: Equatable {
     }
 }
 
-/// The time board: "Wissel op" over the time in amber, the block as "Blok 2 van 12", and the LED strip. In the last
+/// The time board: "Wissel op" over the time in amber, the quarter over the block ("Kwart 1", "Blok 2 van 12", #306: the
+/// title with them scrolls out of view on the Duo's outer screen), and the LED strip. In the last
 /// block of a quarter the slot under "Wissel op" shows "Einde kwart" (amber: a time on the clock), in the last block of
 /// the match "Laatste blok" and after the end "Einde match" (white: not a time). ⚠ The look of the words was chosen by
 /// the agent; the spike drew only the time.
@@ -84,13 +87,15 @@ enum BoardSlot: Equatable {
 ///
 /// VoiceOver and the UI tests read the board's first part as one text, today's sentence ("Wissel op 6:40", "Einde
 /// kwart", "Laatste blok", after the end "Einde match") with the identifier `live.subTime`. The block is read from the
-/// navigation bar's title, so the board's copy of it is hidden from VoiceOver (a second text "Blok 2 van 12" would also
-/// make the tests' look-up ambiguous). The LED strip is one element of its own (#180), "Blokken" with the value
+/// navigation bar's title, so the board's copy of it and of the quarter is hidden from VoiceOver (a second text
+/// "Blok 2 van 12" would also make the tests' look-up ambiguous). The LED strip is one element of its own (#180), "Blokken" with the value
 /// "blok 2 van 12, kwart 1" (`live.ledStrip`).
 struct TimeBoard: View {
     let slot: BoardSlot
     /// The sentence VoiceOver reads for the slot: "Wissel op 6:40", "Einde kwart", "Laatste blok" or "Einde match".
     let subTimeText: String
+    /// "kwart 1".
+    let quarterText: String
     let block: Int
     let blocks: Int
     let blocksPerQuarter: Int
@@ -184,14 +189,17 @@ struct TimeBoard: View {
             .minimumScaleFactor(0.3)
     }
 
-    /// "Blok 2 van 12", in the room of the widest block of the match, so the board keeps its arrangement as the number
-    /// grows.
+    /// "Kwart 1" over "Blok 2 van 12", the block in the room of the widest block of the match, so the board keeps its
+    /// arrangement as the number grows.
     private var blockLabel: some View {
-        ZStack(alignment: .topLeading) {
-            Text("Blok \(blocks) van \(blocks)").hidden()
-            Text("Blok \(block) van \(blocks)")
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: quarterText).wisselLabel(.subheadline)
+            ZStack(alignment: .topLeading) {
+                Text("Blok \(blocks) van \(blocks)").hidden()
+                Text("Blok \(block) van \(blocks)")
+            }
+            .wisselLabel(.headline)
         }
-        .wisselLabel(.headline)
         .foregroundStyle(WisselColors.boardText)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityHidden(true)
@@ -246,56 +254,57 @@ private struct LEDStrip: View {
     }
 }
 
-/// The substitution board, as the referee holds it up: "Bij de volgende wissel", then ▼ Eruit on the left with the
-/// jersey numbers in red and ▲ Erin on the right in green, each number over its player's name. In and out are told by
-/// the arrow, the word and the side, never by colour alone. On the inner screen (`.wide`, #179) each number sits beside
-/// its name, a little smaller, so the board takes about half the height; the heading stays, shrunk to one line where the
-/// column is narrow.
+/// The lineup board (#306, the owner's approved proposal): under "Bij de volgende wissel" and the way to the plan, Op het
+/// veld with the five on court now and Na de wissel with the five after it, each a numbered jersey over the player's name.
+/// A place keeps its player from one lineup to the next and from block to block, so only who changes changes. Who goes
+/// off is red with a ▼, who comes on green with a ▲, and the heading of each lineup lists their numbers after "▼ Eruit"
+/// and "▲ Erin": told by the arrow, the word and the number, never by colour alone. With In the zone chosen, Na de wissel
+/// is the five the coach's choice gives.
 ///
-/// The rows are kept by their place in the column, not by player, so a number that changes after a Wissel or an undo
-/// rolls to the new one (or, with Reduce Motion, is swapped). Each row is one element for VoiceOver and the UI tests,
-/// "#11 Hanne", with the identifier `live.off.<number>` or `live.on.<number>`; the name stays on one line, cut with …
-/// where the column runs out (#152).
+/// Where nobody changes, and in the last block, a sentence takes the place of Na de wissel, so the board never suggests a
+/// wissel that does not come. After the end a sentence takes the place of both.
 ///
-/// The board keeps one height through the match (#239): each column holds the room of `rows` rows (the live screen
-/// passes ``LiveModel/boardRows``, fixed for the match), also when fewer players change, in the last block (nobody
-/// changes, so both columns say "Niemand") and after the end. A change with more players than that, after In the zone,
-/// uit or terug, is drawn denser in the same room (`densities`), so the board never grows or shrinks. ⚠ Keeping the
-/// empty rows' room is the agent's reading of the issue's "the substitution board's frame is the same in every state".
-struct SubstitutionBoard: View {
+/// The board keeps one height through the match (#239): five places in both lineups, which keep their room, unseen, where a
+/// sentence takes their place. The places are kept by their position, not by player, so a number that changes after a
+/// Wissel or an undo rolls to the new one (or, with Reduce Motion, is swapped).
+///
+/// A name stays on one line, cut with … where the place runs out, and its number is always whole (the owner's choice in
+/// #152); VoiceOver reads the whole name, and a tap on the jersey opens the player's match detail, with the whole name.
+/// The numbers after "▼ Eruit" and "▲ Erin" are read with the name too (`live.off.<number>`, `live.on.<number>`); the
+/// jerseys are `live.court.<number>` and `live.next.<number>`.
+///
+/// At the accessibility text sizes, where a name under a jersey was cut to a letter or two, the places stand under each
+/// other, each jersey beside its name. ⚠ That arrangement is the agent's choice.
+struct LineupBoard: View {
+    /// Where the match is, for what Na de wissel says when nobody changes.
+    enum Stage: Equatable { case playing, lastBlock, ended }
+
+    let places: [LineupPlace]
     let off: [Player]
     let on: [Player]
+    let stage: Stage
     let motion: BoardMotion
     var size = BoardSize.phone
-    var rows = 1
-    /// On the phone, each jersey number beside its name instead of over it, with less space between the rows: the
-    /// live screen asks for it only where the board with the numbers over the names would reach under the Wissel bar
-    /// and this one fits above it, such as on the iPhone Duo's outer screen (#260). Ignored on the wide layout.
-    var compact = false
+    /// Opens a player's match detail.
+    var onPlayer: (Player) -> Void = { _ in }
+    /// Opens the plan.
+    var onPlan: () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var oneLineHeading: Bool { size == .wide && !typeSize.isAccessibilitySize }
+    private var stacked: Bool { typeSize.isAccessibilitySize }
 
     var body: some View {
         VStack(alignment: .leading, spacing: size.spacing) {
-            Text("Bij de volgende wissel")
-                .wisselLabel(.subheadline)
-                .foregroundStyle(WisselColors.boardText)
-                // The phone keeps the heading as it was (it may wrap at the largest sizes). The wide layout keeps it
-                // on one line, shrunk, up to the accessibility sizes; there it wraps too, so it is not cut (#180).
-                .lineLimit(oneLineHeading ? 1 : nil)
-                .minimumScaleFactor(oneLineHeading ? 0.7 : 1)
-                .accessibilityAddTraits(.isHeader)
-            HStack(alignment: .top, spacing: size == .wide ? 10 : 16) {
-                column(.off)
-                Rectangle()
-                    .fill(WisselColors.boardText.opacity(0.2))
-                    .frame(width: 1)
-                    .accessibilityHidden(true)
-                column(.on)
-            }
-            .fixedSize(horizontal: false, vertical: true)
+            heading
+            lineups
+        }
+        // After the end a sentence takes the place of both lineups, and their room stays (#307 is about the result).
+        .opacity(stage == .ended ? 0 : 1)
+        .accessibilityHidden(stage == .ended)
+        .allowsHitTesting(stage != .ended)
+        .overlay(alignment: .topLeading) {
+            if stage == .ended { sentence(Text("De match is gespeeld.")) }
         }
         .padding(size.padding)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -304,120 +313,230 @@ struct SubstitutionBoard: View {
         .accessibilityIdentifier("live.changeBoard")
     }
 
-    private enum Side { case off, on }
-
-    /// The space between a column's heading and its rows, and between the rows.
-    private var rowSpacing: CGFloat { size == .wide ? 2 : 8 }
-
-    /// How densely a column draws its rows: the number over the name or beside it, the number's size as a share of the
-    /// board's jersey size, and the space between the rows.
-    struct RowDensity: Equatable {
-        var stacked: Bool
-        var jerseyScale: CGFloat
-        var spacing: CGFloat
+    /// "Bij de volgende wissel" and the Plan control.
+    private var heading: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text("Bij de volgende wissel")
+                .wisselLabel(.subheadline)
+                .foregroundStyle(WisselColors.boardText)
+                // On one line, shrunk, up to the accessibility sizes; there it wraps, so it is not cut (#180).
+                .lineLimit(stacked ? nil : 1)
+                .minimumScaleFactor(stacked ? 1 : 0.7)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            planButton
+        }
     }
 
-    /// The board's own density first; the denser ones are for a change with more players than the room kept for it
-    /// (#239), tried in this order until the rows fit the room. ⚠ The steps were chosen by the agent.
-    var densities: [RowDensity] {
-        if size == .wide {
-            return [RowDensity(stacked: false, jerseyScale: 1, spacing: rowSpacing),
-                    RowDensity(stacked: false, jerseyScale: 0.75, spacing: 0),
-                    RowDensity(stacked: false, jerseyScale: 0.55, spacing: 0)]
-        }
-        if compact {
-            // The phone's first denser step as the board's own density (#260), and the smaller ones after it.
-            return [RowDensity(stacked: false, jerseyScale: 1, spacing: 2),
-                    RowDensity(stacked: false, jerseyScale: 0.7, spacing: 2),
-                    RowDensity(stacked: false, jerseyScale: 0.5, spacing: 0)]
-        }
-        return [RowDensity(stacked: true, jerseyScale: 1, spacing: rowSpacing),
-                RowDensity(stacked: false, jerseyScale: 1, spacing: 2),
-                RowDensity(stacked: false, jerseyScale: 0.7, spacing: 2),
-                RowDensity(stacked: false, jerseyScale: 0.5, spacing: 0)]
-    }
-
-    private func column(_ side: Side) -> some View {
-        let players = side == .off ? off : on
-        let colour = side == .off ? WisselColors.eruit : WisselColors.erin
-        let id = side == .off ? "live.off" : "live.on"
-        let dense = Array(densities.dropFirst())
-        return VStack(alignment: .leading, spacing: rowSpacing) {
-            HStack(spacing: 5) {
-                Image(systemName: side == .off ? "arrowtriangle.down.fill" : "arrowtriangle.up.fill")
-                    .imageScale(.small)
-                    .accessibilityHidden(true)
-                Text(side == .off ? "Eruit" : "Erin")
+    /// The way to the plan: 44 pt tall to the finger, and as tall as its text to the eye, so it costs the board no row.
+    private var planButton: some View {
+        Button(action: onPlan) {
+            HStack(spacing: 4) {
+                Text("Plan").font(.subheadline.weight(.semibold))
+                Image(systemName: "chevron.right").imageScale(.small).fontWeight(.semibold)
             }
-            .wisselLabel(.subheadline)
-            .foregroundStyle(colour)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            // The room of `rows` rows at the board's own density, never shown, with what the column holds drawn over
-            // it: the column keeps that height whatever it holds (#239). A change with more players than that is
-            // drawn denser in the same room, the number beside the name and then smaller, instead of making the board
-            // taller.
-            rowList(Array(repeating: nil, count: rows), colour: colour, id: id, density: densities[0])
-                .hidden()
+            .foregroundStyle(WisselColors.boardText)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .overlay(Capsule().strokeBorder(WisselColors.boardText.opacity(0.5), lineWidth: 1))
+            .fixedSize()
+            .contentShape([.interaction, .accessibility], TallerTarget(outset: 9))
+            // The outline reaches into the board's margin and the gap under it, so the heading's row is as tall as its text.
+            .padding(.vertical, -4)
+        }
+        .buttonStyle(BoardButtonStyle())
+        .accessibilityLabel(Text("Plan"))
+        .accessibilityHint(Text("Toont wie elk blok speelt."))
+        .accessibilityIdentifier("live.plan")
+    }
+
+    private var lineups: some View {
+        VStack(alignment: .leading, spacing: size.spacing) {
+            Lineup(title: Text("Op het veld"), side: .off, places: places, changing: off, motion: motion, size: size,
+                   identifier: "live.court", onPlayer: onPlayer)
+            Rectangle()
+                .fill(WisselColors.boardText.opacity(0.2))
+                .frame(height: 1)
                 .accessibilityHidden(true)
+            // The room of Na de wissel, kept when a sentence takes its place.
+            Lineup(title: Text("Na de wissel"), side: .on, places: places, changing: on, motion: motion, size: size,
+                   identifier: "live.next", onPlayer: onPlayer)
+                .opacity(showsNext ? 1 : 0)
+                .accessibilityHidden(!showsNext)
+                .allowsHitTesting(showsNext)
                 .overlay(alignment: .topLeading) {
-                    if players.isEmpty {
-                        Text("Niemand")
-                            .font(WisselType.name(.body))
-                            .foregroundStyle(WisselColors.boardText)
-                    } else if players.count <= rows {
-                        rowList(players, colour: colour, id: id, density: densities[0])
-                    } else {
-                        ViewThatFits(in: .vertical) {
-                            rowList(players, colour: colour, id: id, density: dense[0])
-                            rowList(players, colour: colour, id: id, density: dense[1])
-                            rowList(players, colour: colour, id: id, density: dense[dense.count - 1])
-                        }
+                    if !showsNext {
+                        sentence(stage == .playing ? Text("Dezelfde vijf blijven op het veld.")
+                            : Text("Geen wissel meer in deze match."))
                     }
                 }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(motion.animation, value: players.map(\.id))
     }
 
-    /// The rows at one density; a nil player is a row that is never shown, only measured.
-    private func rowList(_ players: [Player?], colour: Color, id: String, density: RowDensity) -> some View {
-        VStack(alignment: .leading, spacing: density.spacing) {
-            ForEach(Array(players.enumerated()), id: \.offset) { _, player in
-                if let player {
-                    face(number: player.number, name: player.name, colour: colour, density: density)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(verbatim: LiveModel.label(player)))
-                        .accessibilityIdentifier("\(id).\(player.number)")
-                } else {
-                    face(number: "00", name: "Niemand", colour: colour, density: density)
+    private var showsNext: Bool { stage == .playing && !on.isEmpty }
+
+    private func sentence(_ text: Text) -> some View {
+        text
+            .font(WisselType.name(.body))
+            .foregroundStyle(WisselColors.boardText)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("live.noChange")
+    }
+}
+
+/// One lineup on the board: its name, who changes in it, and its five places.
+private struct Lineup: View {
+    enum Side {
+        case off, on
+
+        var colour: Color { self == .off ? WisselColors.eruit : WisselColors.erin }
+        var symbol: String { self == .off ? "arrowtriangle.down.fill" : "arrowtriangle.up.fill" }
+    }
+
+    let title: Text
+    let side: Side
+    let places: [LineupPlace]
+    /// Who goes off, or who comes on.
+    let changing: [Player]
+    let motion: BoardMotion
+    let size: BoardSize
+    /// What the jerseys' identifiers start with.
+    let identifier: String
+    let onPlayer: (Player) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var scaledJersey: CGFloat = 40
+
+    private var stacked: Bool { typeSize.isAccessibilitySize }
+    private var numberFont: Font { WisselType.number(size == .wide ? .headline : .title3) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: stacked ? 8 : size == .wide ? 3 : size == .compact ? 4 : 6) {
+            // A headline, not the label look: the UI tests take the height of "Op het veld" as one line of body text
+            // (#152).
+            let title = title.font(.headline).foregroundStyle(WisselColors.boardText).accessibilityAddTraits(.isHeader)
+            if typeSize >= .xxLarge {
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                    changes
                 }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title.fixedSize()
+                    Spacer(minLength: 0)
+                    changes
+                }
+            }
+            if stacked {
+                VStack(alignment: .leading, spacing: 4) { ForEach(places) { place($0) } }
+            } else {
+                HStack(alignment: .top, spacing: 0) { ForEach(places) { place($0) } }
             }
         }
     }
 
-    /// A row as it is drawn: the jersey number over the name, or beside it (on the inner screen turned, or denser).
-    @ViewBuilder
-    private func face(number: String, name: String, colour: Color, density: RowDensity) -> some View {
-        let number = Text(verbatim: number)
-            .foregroundStyle(colour)
+    /// "▼ Eruit 4 7" or "▲ Erin 12 13": the arrow, the word and the numbers, on one line of one height however many they
+    /// are, and with nobody too.
+    private var changes: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(spacing: 4) {
+                Image(systemName: side.symbol).imageScale(.small).accessibilityHidden(true)
+                Text(side == .off ? "Eruit" : "Erin")
+            }
+            .wisselLabel(.subheadline)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            ForEach(Array(changing.enumerated()), id: \.offset) { _, player in
+                Text(verbatim: player.number)
+                    .font(numberFont)
+                    .contentTransition(motion.transition)
+                    .fixedSize()
+                    .accessibilityLabel(Text(verbatim: LiveModel.label(player)))
+                    .accessibilityIdentifier("\(side == .off ? "live.off" : "live.on").\(player.number)")
+            }
+            // A number's height, kept with nobody too.
+            if changing.isEmpty { Text(verbatim: "0").font(numberFont).accessibilityHidden(true) }
+        }
+        .lineLimit(1)
+        .foregroundStyle(side.colour)
+        .opacity(changing.isEmpty ? 0 : 1)
+        .accessibilityHidden(changing.isEmpty)
+        .animation(motion.animation, value: changing.map(\.id))
+    }
+
+    /// One place of a lineup: the jersey with its number over (at the accessibility sizes, beside) the name, red with a ▼
+    /// or green with a ▲ when the player changes.
+    private func place(_ place: LineupPlace) -> some View {
+        let player = side == .off ? place.now : place.next ?? place.now
+        let changes = place.changes
+        // Beside its name at the accessibility sizes the jersey grows with the text, up to the height of a name.
+        let jerseySize = stacked ? min(64, scaledJersey) : size.jersey
+        let jersey = JerseyMark(number: player.number, size: jerseySize)
             .contentTransition(motion.transition)
-            .wisselBoardNumber(size: size.jersey * density.jerseyScale)
-            .lineLimit(1)
-            .fixedSize()
-        let name = Text(verbatim: name)
-            .font(WisselType.name(.body))
+            .foregroundStyle(changes ? side.colour : WisselColors.boardText)
+            .overlay(alignment: .topLeading) {
+                // In the corner beside the shirt's shoulder, which the drawing leaves free.
+                Image(systemName: side.symbol)
+                    .font(.system(size: jerseySize * 0.24))
+                    .foregroundStyle(side.colour)
+                    .offset(x: -jerseySize * 0.1)
+                    .opacity(changes ? 1 : 0)
+            }
+        let name = Text(verbatim: player.name)
+            .font(WisselType.name(stacked ? .body : .footnote))
+            .fontWeight(changes ? .semibold : .regular)
             .foregroundStyle(WisselColors.boardText)
             .lineLimit(1)
             .truncationMode(.tail)
-        Group {
-            if density.stacked {
-                VStack(alignment: .leading, spacing: 0) { number; name }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 6) { number; name }
+        return Button { onPlayer(player) } label: {
+            Group {
+                if stacked {
+                    HStack(spacing: 12) {
+                        jersey.padding(.leading, jerseySize * 0.1)
+                        name.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    VStack(spacing: 2) {
+                        jersey
+                        name.padding(.horizontal, 2)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             }
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(BoardButtonStyle())
+        .animation(motion.animation, value: player.id)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: LiveModel.label(player)))
+        .accessibilityValue(!changes ? Text(verbatim: "") : side == .off ? Text("Eruit") : Text("Erin"))
+        .accessibilityHint(Text("Toont de match van deze speler."))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("\(identifier).\(player.number)")
+    }
+}
+
+/// The five after the coming wissel on a board of their own (#306): in the plan's match detail, for the coach's In the
+/// zone before Wissel plays it.
+struct LineupPreview: View {
+    let places: [LineupPlace]
+    let on: [Player]
+    let onPlayer: (Player) -> Void
+
+    var body: some View {
+        Lineup(title: Text("Na de wissel"), side: .on, places: places, changing: on, motion: BoardMotion(reduceMotion: true),
+               size: .compact, identifier: "live.preview", onPlayer: onPlayer)
+            .padding(BoardSize.wide.padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .boardSurface()
+            .accessibilityElement(children: .contain)
+    }
+}
+
+/// A control on the near-black board: pressed it dims for a moment.
+private struct BoardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 

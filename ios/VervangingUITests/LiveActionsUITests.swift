@@ -92,6 +92,94 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertFalse(labels("live.court.").contains(bench))
     }
 
+    // MARK: - Match details (#306)
+
+    /// Plan, Minuten and a player open over block 5 and leave it as it is, with In the zone, another sitter and Extra
+    /// minuten prepared: the taps, the sheets, back and Sluiten. What they show and that they change nothing of the match
+    /// is checked on the model (LiveActionsModelTests, LiveModelTests). Uit in a player's detail then goes through, and is
+    /// undone by one tap.
+    @MainActor
+    func testTheMatchDetailsOpenOverTheBlockAndLeaveItAsItIs() throws {
+        try plantRoster(12)
+        try startMatch()
+        for block in 2...5 { tapWissel(expecting: "Blok \(block) van 12") }
+        let dueOn = labels("live.on.")
+        let keep = try XCTUnwrap(labels("live.off.").first)
+        chooseZone(keep)
+        let proposed = try XCTUnwrap(sitter())
+        let bench = try XCTUnwrap(dueOn.first { $0 != proposed })
+        chooseBench(bench)
+        setExtra(true)
+        let next = labels("live.next.")
+        XCTAssertTrue(next.count == 5 && next.contains(keep) && !next.contains(bench), "the proposed five: \(next)")
+        XCTAssertTrue(zoneControl("live.zone.minutes").exists, "the minutes the choice changes")
+        save("details-1-zone")
+        let before = try play()
+
+        // Plan, with the choice in it.
+        let plan = app.buttons["live.plan"]
+        reveal(plan)
+        XCTAssertGreaterThanOrEqual(min(plan.frame.height, plan.frame.width), 43.5, "Plan is a full target: \(plan.frame)")
+        plan.tap()
+        let grid = app.descendants(matching: .any)["live.plan.grid"]
+        XCTAssertTrue(grid.appears(timeout: 5), "the plan opens")
+        XCTAssertEqual(labels("live.preview.", inMatch: false), next, "the plan shows the same five")
+        let forecast = app.descendants(matching: .any)["live.forecast.\(number(keep))"]
+        XCTAssertEqual(forecast.label, "\(keep) van 16:40 naar 20:00")
+        XCTAssertTrue(app.staticTexts["live.plan.note"].label.hasPrefix("Blok 5 is omlijnd."))
+        save("details-2-plan")
+        closeDetail()
+        XCTAssertEqual(try play(), before, "closing the plan keeps block 5 and the choice")
+
+        // A jersey opens its player, with In the zone and Uit; closing leads back.
+        let jersey = app.buttons["live.court.\(number(keep))"]
+        reveal(jersey)
+        XCTAssertGreaterThanOrEqual(min(jersey.frame.height, jersey.frame.width), 43.5, "a jersey is a full target: \(jersey.frame)")
+        jersey.tap()
+        let player = app.descendants(matching: .any)["live.player"]
+        XCTAssertTrue(player.appears(timeout: 5), "the player opens")
+        XCTAssertEqual(player.label, "\(keep), Op het veld, Blijft op het veld.")
+        XCTAssertTrue(app.buttons["live.player.zone"].exists && app.buttons["live.player.uit"].exists, "their actions")
+        save("details-3-player")
+        closeDetail()
+        XCTAssertEqual(try play(), before, "closing the player keeps block 5 and the choice")
+
+        // Minuten: the players of this match, and back from one to the list. Not the Spelers tab.
+        tapReveal(app.buttons["live.allMinutes"])
+        XCTAssertTrue(app.staticTexts["live.sheet.note"].appears(timeout: 5), "Minuten opens")
+        XCTAssertEqual(labels("live.sheet.row.", inMatch: false).count, 12, "every player of the match")
+        XCTAssertFalse(app.buttons["spelers.edit.\(number(keep))"].exists, "nothing to edit here, as on Spelers")
+        save("details-4-minutes")
+        app.buttons["live.sheet.row.\(number(keep))"].tap()
+        XCTAssertTrue(player.appears(timeout: 5), "a row opens its player")
+        let inBar = app.navigationBars.buttons["Minuten tot nu"].firstMatch, inColumn = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(waitUntil { inBar.exists || inColumn.exists }, "the way back to Minuten")
+        (inBar.exists ? inBar : inColumn).tap()
+        XCTAssertTrue(app.staticTexts["live.sheet.note"].appears(timeout: 5), "back in Minuten")
+        closeDetail()
+        XCTAssertEqual(try play(), before, "Minuten keeps block 5 and the choice")
+        XCTAssertTrue(app.tabButton("Match").isSelected, "Match stays selected throughout")
+
+        // Uit from the detail: the sheet closes on the line that says so, and one tap undoes it.
+        tapReveal(app.buttons["live.court.\(number(keep))"])
+        let uit = app.buttons["live.player.uit"]
+        XCTAssertTrue(uit.appearsAndStill(timeout: 5))
+        uit.tap()
+        let gone = "\(keep) uit, "
+        XCTAssertTrue(message(startingWith: gone)?.hasPrefix(gone) == true, message() ?? "no message")
+        XCTAssertTrue(waitForVisible(app.staticTexts["live.message"]), "the line is in view")
+        undo(expecting: "Blok 5 van 12")
+        XCTAssertEqual(labels("live.court.").sorted(), before.court)
+    }
+
+    /// Sluiten in a match detail: back on the live screen.
+    @MainActor private func closeDetail() {
+        let close = app.buttons["live.detail.close"]
+        XCTAssertTrue(close.appearsAndStill(timeout: 5), "Sluiten is there")
+        close.tap()
+        XCTAssertTrue(close.waitUntilGone(), "the detail closes")
+    }
+
     // MARK: - Spelers mid-match (#303)
 
     /// Spelers mid-match: at block 5, with In the zone and Extra minuten prepared, the coach opens Spelers, renames the
@@ -461,7 +549,7 @@ final class LiveActionsUITests: XCTestCase {
     @MainActor private func pick(_ option: String, in id: String) {
         let menu = app.buttons[id]
         tapReveal(menu)
-        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", option, id)).firstMatch
+        let item = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'live.')", option)).firstMatch
         XCTAssertTrue(item.appearsAndStill(timeout: 5), "\(option) in the menu")
         item.tap()
     }
@@ -561,8 +649,10 @@ final class LiveActionsUITests: XCTestCase {
         return value.split(separator: ",").first.map(String.init)
     }
 
-    @MainActor private func labels(_ prefix: String) -> [String] {
-        XCTAssertTrue(app.staticTexts["live.subTime"].appears(timeout: 5))
+    /// The labels of the elements whose identifier starts with `prefix`, once the live screen is there (`inMatch` false:
+    /// in a match detail over it).
+    @MainActor private func labels(_ prefix: String, inMatch: Bool = true) -> [String] {
+        if inMatch { XCTAssertTrue(app.staticTexts["live.subTime"].appears(timeout: 5)) }
         return app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
             .allElementsBoundByIndex.map { $0.label }
     }

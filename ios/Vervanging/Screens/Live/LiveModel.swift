@@ -53,7 +53,23 @@ final class LiveModel {
     /// when the text is the same as before.
     private(set) var actions = 0
     /// In the zone or Extra minuten chosen for the coming wissel; nil when none is. Any action clears it, as on the web.
-    private(set) var zone: Zone?
+    private(set) var zone: Zone? {
+        didSet {
+            guard zone != oldValue else { return }
+            preview = zone.flatMap { try? state.wissel(keep: $0.keep, bench: $0.bench, extra: $0.extra) }
+        }
+    }
+    /// What the engine makes of the match at the coming wissel with ``zone`` (#306): who is on court then and the plan
+    /// after it, shown before the coach commits. Only Wissel plays it; nothing of it is saved. Nil without a choice, and
+    /// when the engine refuses it.
+    private(set) var preview: MatchState?
+    /// The five on court by their place on the board, left to right (#306): a player who stays on keeps their place, and
+    /// who comes on takes the place of who goes off. Only for the screen: the engine keeps no places. ⚠ After a relaunch
+    /// the places follow from the plan, so after an Uit in an earlier block two players may have changed places.
+    private(set) var places: [Int]
+    /// The match detail open over the live screen, if any (#306). It is only what the coach looks at: opening or closing
+    /// it changes nothing of the match.
+    private(set) var detail: LiveDetail?
     /// Goes up by one after every Wissel (or Einde match) that went through, so the screen can give its haptic once per
     /// wissel and never for an ignored second tap, a refusal or an undo (#174).
     private(set) var wissels = 0
@@ -69,12 +85,14 @@ final class LiveModel {
     init(match: LiveMatch, store: MatchStore, history: HistoryStore? = nil, message: String = "",
          now: @escaping () -> Date = Date.init) {
         setup = match.setup
-        players = match.setup.players.sorted(by: SpelersModel.byNumber)
+        let players = match.setup.players.sorted(by: SpelersModel.byNumber)
+        self.players = players
         state = match.state
         self.store = store
         self.history = history ?? HistoryStore(directory: store.fileURL.deletingLastPathComponent())
         self.message = message
         self.now = now
+        places = Self.places(in: match.state, by: players.map(\.id))
         if !repairHistory() { self.message = SetupModel.saveFailed }
     }
 
@@ -163,16 +181,6 @@ final class LiveModel {
         return canTerug ? .terug : nil
     }
 
-    /// How many rows the substitution board keeps room for in each column, so it keeps one height through the match
-    /// (#239): the most subs at one change in the plan as set up (`Planner.maxSubsFrom`, the engine's count), and at
-    /// least one. It reads only the plan as set up (`base`), which In the zone, uit, terug, undo and a relaunch never
-    /// change, so it is the same for the whole match; a later change with more players is drawn denser in the same room
-    /// (`SubstitutionBoard`). In a 12-player match In the zone at almost any block makes the next change three players
-    /// against the plan's two, so the denser rows are common there.
-    var boardRows: Int {
-        max(1, Planner.maxSubsFrom(state.base))
-    }
-
     /// The players due off at the coming wissel who can stay on (In the zone), by jersey number.
     var zoneCandidates: [Player] { (nextChange?.off ?? []).filter { !isOut($0) } }
 
@@ -184,6 +192,17 @@ final class LiveModel {
             ? String(localized: "\(Self.label(keep)) speelt een extra blok (extra minuten, niet teruggegeven), \(Self.label(bench)) blijft op de bank.")
             : String(localized: "\(Self.label(keep)) blijft in the zone op het veld, \(Self.label(bench)) blijft op de bank.")
     }
+
+    // MARK: - Match details (#306)
+
+    /// Opens a match detail: the plan, every player's minutes, or one player. Nothing of the match changes.
+    func open(_ detail: LiveDetail) {
+        guard isRunning else { return }
+        self.detail = detail
+    }
+
+    /// Closes the match detail, back to the live screen as it was.
+    func closeDetail() { detail = nil }
 
     // MARK: - Actions
 
@@ -272,11 +291,12 @@ final class LiveModel {
 
     /// Applies one engine step, saves the new state and writes its confirmation line; a refused step keeps the state
     /// and says why when the reason helps (`refusalText`), and a failed write says that saving failed. Any action
-    /// clears In the zone.
+    /// clears In the zone, and closes the match detail it was tapped in, so the coach sees the line.
     private func act(_ step: (MatchState) throws -> MatchState, confirm: (MatchState, MatchState) -> String) {
         let before = state
         confirmed = false
         zone = nil
+        detail = nil
         actions += 1
         do {
             state = try step(before)
@@ -284,6 +304,7 @@ final class LiveModel {
             message = Self.refusalText(error)
             return
         }
+        places = Self.places(places, after: state.onCourt, by: players.map(\.id))
         let saved = store.save(LiveMatch(setup: setup, state: state))
         if saved && syncHistory() {
             message = confirm(before, state)
@@ -352,7 +373,7 @@ final class LiveModel {
     static func label(_ player: Player) -> String { "#\(player.number) \(player.name)" }
 
     /// The players with these ids, by jersey number as the screen lists them.
-    private func sorted(_ ids: [Int]) -> [Player] { players.filter { ids.contains($0.id) } }
+    func sorted(_ ids: [Int]) -> [Player] { players.filter { ids.contains($0.id) } }
 
-    private func player(_ id: Int) -> Player? { players.first { $0.id == id } }
+    func player(_ id: Int) -> Player? { players.first { $0.id == id } }
 }
