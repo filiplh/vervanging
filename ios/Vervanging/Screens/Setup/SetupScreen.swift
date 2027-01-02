@@ -521,8 +521,9 @@ private struct SetupContent: View {
     private var startBar: some View {
         if opponentFocused {
             // Room for Klaar over the keyboard: on the Duo's outer screen it floats over the page, so the list brings
-            // Tegenstander above it, not only above the keyboard (round 1 of #322).
-            Color.clear.frame(height: Self.keyboardDoneRoom).accessibilityHidden(true)
+            // Tegenstander above it, not only above the keyboard (round 1 of #322). In the wide layout Klaar floats over
+            // the plan column, beside the list with Tegenstander.
+            if !isWide { Color.clear.frame(height: Self.keyboardDoneRoom).accessibilityHidden(true) }
         } else {
             HStack {
                 // The shuffle symbol only at the usual text sizes: at the accessibility sizes it would cut the label.

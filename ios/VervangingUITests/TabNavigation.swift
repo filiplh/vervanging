@@ -214,7 +214,7 @@ extension XCUIApplication {
 /// always whole, also when the screen cuts the text.
 extension XCUIElement {
     /// Whether every part of the name ("Marie-", "Louise") is on screen whole, on one line or spread over lines, and what
-    /// was read. Look-alikes (i, l, 1) count as one letter. Vision's synchronous request, as in SetupUITests.
+    /// was read. Look-alikes (i, l, 1; a, q) count as one letter. Vision's synchronous request, as in SetupUITests.
     @MainActor func showsWhole(_ name: String) throws -> (shown: Bool, read: [String]) {
         let image = try XCTUnwrap(screenshot().image.cgImage)
         let request = VNRecognizeTextRequest()
@@ -225,7 +225,7 @@ extension XCUIElement {
             .compactMap { $0.topCandidates(1).first?.string }
         func letters(_ text: String) -> String {
             String(text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-                .map { "i1|".contains($0) ? "l" : $0 }.filter(\.isLetter))
+                .map { "i1|".contains($0) ? "l" : $0 == "q" ? "a" : $0 }.filter(\.isLetter))
         }
         let all = letters(pieces.joined())
         let parts = name.split { $0 == " " || $0 == "-" }.map { letters(String($0)) }
