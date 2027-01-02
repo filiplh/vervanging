@@ -98,6 +98,9 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
 `git switch -c <type>/<N>-<short-slug> origin/main`, where `<type>` is `feat`, `fix`, `chore`, `docs`, `test`, `ci`,
 `refactor` or `spike`. Example: `fix/42-empty-list-crash`. If your brief already created the branch, use it.
 
+A branch that has an open PR (you go on with another builder's work) comes in only as
+[Addressing review findings](#addressing-review-findings-fix-rounds), step 1 says, whatever command your brief gives.
+
 ## 4. Build
 
 - **Owned paths.** Change only the paths the issue lists as owned. Paths marked `(append-only)` are shared registries:
@@ -213,7 +216,9 @@ runs you read the mode), use the broker verb that [the core's GitHub access mapp
 
 Run the [pause check](#emergency-stop) right before each push and before `gh pr create` or `gh pr ready`.
 
-1. `git fetch origin && git rebase origin/main` (an early start: no rebase); if anything came in, run step 5 again. Then `git push -u origin HEAD`.
+1. `git fetch origin && git rebase origin/main` (an early start, or a branch that has an open PR: no
+   rebase); if anything came in, run step 5 again. Then `git push -u origin HEAD`, or with an open PR
+   `git push origin HEAD:<headRefName>`.
    Prefer one complete push to many partial ones: every push to a ready PR costs CI minutes.
 2. Write the PR body from `.github/pull_request_template.md`, or from [references/pr-body.md](references/pr-body.md)
    when the repo has none. Fill in every section; write "none" rather than leaving one empty. The issue line is always
@@ -273,7 +278,28 @@ helper models.
 
 When the task is "address review findings on PR #N":
 
-1. Work in your own worktree (step 1 applies). `gh pr checkout <N>` and confirm the local head matches the PR head.
+1. Work in your own worktree: first its check (step 1.1). Then, before setup or any other file of the worktree runs, the
+   PR's branch comes in through the trust check, and by no other command. Run all three lines from your own worktree:
+
+   ```sh
+   ! git --no-pager config --get-regexp '^hook\..*\.command$' && git -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add --detach <scratch folder>/trust-<N> refs/remotes/origin/HEAD
+   sh <scratch folder>/trust-<N>/.factory/bin/factory review-checkout <N> --head <headRefOid> --fix
+   git worktree remove --force <scratch folder>/trust-<N>
+   ```
+
+   `<headRefOid>` is the PR's full head, read right before (`gh pr view <N> --json headRefOid`). Your worktree may stand
+   on the PR's own commits, whose copy of the tool cannot vouch for them, so the default branch's copy decides. Git's
+   hooks folder and file monitor are off in the first line, which does nothing when git's configuration defines a hook of
+   its own, and prints that hook. The check confirms what it confirms for a review: the PR is open, and that SHA is its
+   head and the tip of its branch in this repository, not in a fork. Then it puts your worktree on that branch at that
+   SHA, with its upstream. Your branch only moves forward, so a merge the lead pushed comes in here too. Where another
+   worktree still has the branch, yours gets a name of its own (`<headRefName>-resume`), so push to the PR's branch by
+   name, as step 5 says. Once the first line exited 0, run the third on every ending. Then do the rest of step 1.
+   - **Only exit 0 goes on.** On any other exit run nothing of the PR (no setup, check or test) and push nothing. Two
+     refusals you settle yourself, and then run the check again: a head that moved since you read it (read it again), and
+     your own changes or commits that the tool names (do what its message says). On any other, stop and report "Fix round
+     on PR #<N> not done: <the reason>".
+   - **In the factory repo itself** the tool is `core/bin/factory`.
 2. Read the latest review comment and the earlier ones (`gh pr view <N> --comments`). The findings to handle are the
    P0–P2 findings your brief lists, or, without a list, every open P0–P2 finding in the latest review.
 3. Check each finding against the current head before you change anything. Then either:
@@ -287,7 +313,7 @@ When the task is "address review findings on PR #N":
    as urgent when it is a security or data-loss problem. P3 findings are fixed only when trivial and inside the owned
    paths; otherwise they become follow-ups.
 4. Run step 5 again (verify, required checks, honest evidence).
-5. After the [pause check](#emergency-stop), push to the **same branch** with a normal push. Never force-push or
+5. After the [pause check](#emergency-stop), push to the **same branch** with a normal push: `git push origin HEAD:<headRefName>`. Never force-push or
    rewrite pushed history, and never open a new PR. If the branch must catch up with main, merge `origin/main` into
    it, and only when the brief asks or the PR has a conflict.
 6. Report with the fix-round section of [references/report.md](references/report.md): one row per finding with its

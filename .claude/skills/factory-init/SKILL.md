@@ -87,16 +87,18 @@ Rules that hold throughout:
    | neither | **fresh install** |
    | `factory:` (or the lock's `version:`) equals the source version | **re-run**: derive every answer from the existing files (step 4) and ask only what they do not answer |
    | another version | stop: moving a repo to another core version is `factory-update`'s job |
-   | an open PR titled `chore: install factory <version>` | continue on its branch (step 7) instead of opening a second one |
+   | an open PR titled `chore: install factory <version>` | continue on its branch (step 1.5, then step 7) instead of opening a second one |
 
    Independently of the case, an existing `AGENTS.md`, `CLAUDE.md` with content, CI workflows, `.claude/skills`,
    `.claude/agents`, `.claude/settings.json`, `.codex/config.toml` or `.factory/` make it a **brownfield** repo: follow
    [references/brownfield.md](references/brownfield.md) as well. It starts with a dry run that surveys what is there,
    before the questions.
-5. **A worktree.** `git fetch origin`, then
-   `git worktree add -b chore/factory-install-<version> <scratch>/factory-install origin/<default>`
-   (or on the open install PR's branch), after the pause check above. Everything below reads and
-   writes there; `<target>` is that worktree.
+5. **A worktree.** `git fetch origin`, on a fresh install also `git remote set-head origin --auto` (the trust checks read the
+   name it sets, which a new repository often lacks), then
+   `git worktree add -b chore/factory-install-<version> <scratch>/factory-install origin/<default>`, after the pause check
+   above. An open install PR's branch comes in only as
+   [briefs.md › Going on with an open PR of a skill](../../../.factory/reference/briefs.md#going-on-with-an-open-pr-of-a-skill)
+   says, also when someone else pushed to it. Everything below reads and writes there; `<target>` is that worktree.
    Remove it when you are done.
 
 Tell the person in two or three lines: the repo, the case, the version, and that you will ask a few questions.
@@ -230,7 +232,8 @@ the person, then run it with `--adopt <N>` or `--not-status <N>` ([references/br
 1. In `<target>`: `git add -A`, then `git status --short`. Nothing to commit (a re-run with no change): there is no
    PR to open; tell the person the factory is installed and current, and list anything the labels or status steps
    changed. Remove the worktree and stop.
-2. Commit with the message `chore: install factory <version>`, then `git push -u origin chore/factory-install-<version>`.
+2. Commit with the message `chore: install factory <version>`, then `git push -u origin chore/factory-install-<version>`,
+   or with an open install PR `git push origin HEAD:<headRefName>`.
    **A push refused because the token may not change workflows** (a `workflow` scope or permission error): the
    commit is ready; ask the person to push that branch from their own terminal, then continue.
 3. Open the PR against the default branch: title `chore: install factory <version>`, body from
@@ -262,7 +265,8 @@ the person, then run it with `--adopt <N>` or `--not-status <N>` ([references/br
    `models.tiers.standard.review` from `<target>/factory.yaml`, else from `<target>/.factory/defaults.yaml` (model
    policy › Reviews: a model and a provider other than the ones this session runs on; on the core defaults, Codex).
    Start it with the runtime adapter (`<target>/.factory/runtime/t3.md`: `resolve`, then `start`), with the reviewer
-   brief of `.factory/reference/briefs.md` › Review filled in for this PR, as "Review PR #<P>". Then the usual rules
+   brief of `.factory/reference/briefs.md` › Review filled in for this PR (on a fresh install with the changes of its
+   "Install PR of a new repository"), as "Review PR #<P>". Then the usual rules
    apply: P0–P2 findings are fixed on the branch (verify evidence again on the new head, and the re-review the model
    policy names), and the person merges only with a review marker on the current head and no open P0–P2. When no
    runtime can start the reviewer, say so in the PR and in step 8: the PR waits for that review, with its spec.

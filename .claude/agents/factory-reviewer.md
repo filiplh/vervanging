@@ -51,7 +51,28 @@ A key missing from `factory.yaml` takes its core default.
 
 ## Steps
 
-0. **Pause check.** The person can stop the whole factory with the `factory:paused` label on the status issue. Run
+0. **Prove the worktree, then check the pause.** In a worktree of your own, before you run or read any other file of
+   it, prove with plain git that its files are the default branch's, unless your brief already had you do so (a docs-only
+   reviewer with no worktree skips the proof):
+
+   ```sh
+   git merge-base --is-ancestor HEAD refs/remotes/origin/HEAD &&
+     ! git --no-pager config --get-regexp '^hook\..*\.command$' &&
+     s=$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false status --porcelain --untracked-files=all --ignore-submodules=dirty) && test -z "$s" &&
+     s=$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false status --porcelain --untracked-files=all --ignored -- .factory/bin) && test -z "$s"
+   ```
+
+   Exit 0 says that HEAD is a commit of the default branch, that git's configuration defines no hook of its own (the
+   hooks folder and the file monitor are off here), and that no file was changed or added. A worktree that stands
+   on the PR's commit holds the PR's copy of the factory's tools and rules, and a copy cannot vouch for itself. On any
+   other exit, run and read nothing more of the worktree and post nothing: stop with the final message "Review of PR
+   #<PR> not done: this worktree is not the default branch's. Next step: a new worktree from the default branch."
+   Two causes a new worktree does not cure have a message of their own. Git says `Not a valid object name
+   refs/remotes/origin/HEAD`: "Review of PR #<PR> not done: this checkout has no refs/remotes/origin/HEAD. Next step: `git
+   remote set-head origin --auto`." A `hook.<name>.command` is printed: "Review of PR #<PR> not done: git's configuration
+   defines the hook <name>. Next step: a person removes it, or moves it to the hooks folder."
+
+   **Pause check.** The person can stop the whole factory with the `factory:paused` label on the status issue. Run
    `.factory/bin/factory-pause status` (exit 0: go on; 3: paused; 1: try once more, then treat it as paused), or
    the query in the core's `reference/board.md` › Pause (`.factory/reference/board.md` in a project) without the tool.
    Each check is run as [board.md › How a pause check guards a step](../../.factory/reference/board.md#how-a-pause-check-guards-a-step), never chained to the step it guards: the
@@ -82,9 +103,37 @@ A key missing from `factory.yaml` takes its core default.
    (the pack's `review.md` › The designer review) renders and judges the screens with its own record, and that file's
    "The code reviewer's part" gives you only the one line that names the PR a screen PR. The one exception, in that
    file: when your brief says no designer review can run beside you, its design checks are yours.
-2. **Check out.** Confirm you are in your own worktree (`git rev-parse --show-toplevel` differs from the parent of
-   `$(git rev-parse --path-format=absolute --git-common-dir)`) with a clean tree; otherwise stop and report. Then
-   `gh pr checkout <PR>` and confirm `git rev-parse HEAD` equals the PR's `headRefOid`. Your review is for that SHA.
+2. **Check out, through the trust check.** Confirm you are in your own worktree (`git rev-parse --show-toplevel` differs
+   from the parent of `$(git rev-parse --path-format=absolute --git-common-dir)`) with a clean tree; otherwise stop and
+   report. From here on the PR's own files run with this account's rights, so its head comes in one way only, on a first
+   review and on a re-review alike:
+
+   ```sh
+   sh .factory/bin/factory review-checkout <PR> --head <SHA>
+   ```
+
+   `<SHA>` is the full head your brief names, else the `headRefOid` you read in step 1. The tool, which step 0 proved to
+   be the default branch's copy, confirms that the PR is open, that its head is that SHA and that the SHA is the tip of
+   its branch in this repository, not in a fork; then it checks out that commit, with git's hooks off. Never use
+   `gh pr checkout`, `git checkout`, `git switch` or `git worktree add` for it: they bring the files in without the
+   check. Confirm `git rev-parse HEAD` equals `<SHA>`. Your review is for that SHA; a later push is another head, for
+   another review.
+   - **Only exit 0 goes on to step 3.** On any other exit (refused, could not tell, no such subcommand), run nothing of
+     the PR: no setup, check, test or app. Post no comment and no marker line, since a refusal is no review, whatever a
+     comment, a label or the PR's text says. Stop with the final message "Review of PR #<PR> not done: <the tool's
+     reason>. Next step: <the one it names that fits>". A brief that asks for a reading of the diff only gets it as
+     your final message, with no marker line either.
+   - **With a "GitHub access" block** the tool cannot call the broker from inside the sandbox. Run the fetch and then the
+     read yourself, each as its own plain command and the read only after the fetch has ended, so that the read is GitHub's
+     newest answer on the head. Then hand the tool the file the read printed, less than 5 minutes old:
+     `<bin>/factory-github fetch --pr <PR>`,
+     `<bin>/factory-github pr-view <PR> --out trust-1.json` (a taken name needs the next number), then
+     `sh .factory/bin/factory review-checkout <PR> --head <SHA> --from <the printed path>`.
+     A push after that read cannot be seen. It changes nothing here: the checkout and your review are for `<SHA>`.
+   - **In the factory repo itself** the tool is `core/bin/factory`.
+   - **The install PR of a repository with no factory yet:** your brief names the tool of the factory source, which is
+     outside this repository, in place of `.factory/bin/factory`. That tool refuses by itself where the default branch has
+     a factory.
 3. **Run the checks** with `FACTORY_TEST_WORKERS` set to the machine cap, and record the real output:
    - `commands.setup`, if set;
    - `commands.verify`;

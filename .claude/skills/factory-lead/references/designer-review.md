@@ -14,6 +14,9 @@ Read it when you start the reviews of a PR in a project whose default branch's `
   [model policy](../../../../.factory/reference/model-policy.md#reviews) › Reviews gives it: a model different from the
   builder's for the first one, and from every fixer's in the round (yours when you fixed it) for a re-review. Its
   role is `design_review`, in the runtime's start and in the usage ledger; it takes a reviewer slot.
+- **Its checkout** goes through the same trust check as the code review's: the brief names the PR's full head SHA, and
+  a designer review that comes back "not done" rendered nothing and has no record
+  ([briefs.md › When the trust check refuses](../../../../.factory/reference/briefs.md#when-the-trust-check-refuses)).
 - **Its record** is its own kind (`<!-- factory:design … -->`, the code review's keys). Act on it like a code review:
   `merge`, a fix round for open P0–P2, rework, a new comment for a bad marker (`.factory/bin/factory markers --posted
   --design <PR> <comment>` reads it back). It never replaces the code review's record, and the code review's never

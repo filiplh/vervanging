@@ -105,7 +105,9 @@ either side.
 ## 3. Write
 
 Write in a branch named the way `AGENTS.md` says (else `docs/plan-<log slug>`) in your own worktree, never on the
-default branch.
+default branch. When that branch has an open PR, it comes in only as
+[briefs.md › Going on with an open PR of a skill](../../../.factory/reference/briefs.md#going-on-with-an-open-pr-of-a-skill)
+says, also when you come back to it for review findings or comments (§6).
 
 **Citing a log entry.** Every place that carries a decision, assumption or parked item links it:
 `[<log slug> D4](<relative path to the log>#decisions)`, with `#assumptions-to-test` for `A<n>` and `#parked` for

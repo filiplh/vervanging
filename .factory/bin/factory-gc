@@ -6,6 +6,8 @@
 #   factory-gc --apply --remove-worktrees
 #                                    move the eligible worktrees into quarantine instead; nothing is deleted
 #   factory-gc --purge-quarantine    list what is in quarantine; with --apply, delete what has rested long enough
+#   factory-gc --judge-again         list the worktrees in quarantine whose files changed there; with --apply, judge these
+#                                    again, and give each one that qualifies a new record and a full rest
 #
 # Options:
 #   --apply               act; without it nothing is changed
@@ -16,6 +18,9 @@
 #   --purge-quarantine    the second step, for a person to run: delete quarantined worktrees with their git dirs and
 #                         branches. Only those that have rested --min-age minutes and are still exactly as they were
 #                         moved. Needs no network.
+#   --judge-again         for a person who wants the worktrees back in the clean-up that every purge keeps because their files
+#                         changed in quarantine. Nothing is deleted or moved. Never part of another run, and an agent
+#                         gives it --apply only when the owner asked for that in this project (see "Judged again")
 #   --include-detached    also consider worktrees without a branch (skipped by default; see below)
 #   --no-fetch            dry run without git fetch: uses the commits already here, so results may be stale
 #                         (gh is still asked for PR and issue state). Not allowed with --apply.
@@ -154,6 +159,25 @@
 #   A record without a "rest" line is of an older version, and then the file's time alone counts, as it did there. Up to
 #   v0.129.2 that is the moment after the move and its checks; since v0.129.6, and until this line came, the moment just
 #   before the move, so that rest can be short by the time the move and its checks took, or by a pause of the machine in it.
+#   Judged again. --judge-again is a separate run too, and nothing starts it but a person's command: no other option includes it,
+#   and the nightly clean-up does not use it. It goes through the records in quarantine and takes those alone whose worktree the
+#   purge keeps since its files are not as listed: all that the purge compares before that (the folder, git dir, lock,
+#   processes, HEAD, branch, git status) must hold. Without --apply it lists them, with what is seen of the change and what
+#   would happen. What changed is then something that git ignores, or only a file's times: by the rules above that is no work, and
+#   it goes with its worktree when a purge deletes that later. With --apply each goes through steps 1 to 4 and the checks of a
+#   worktree without a record, where it is, and under the locks its old record is compared once more. Then the new record
+#   takes the place of the old one in one rename, with "rest pending" and the old path, and its rest starts as the last step. So
+#   a run that is stopped at any moment leaves the old record as it was, or the new one whole. The new one is written in the
+#   worktree's git dir first (factory-gc-record); one that a stopped run left there means nothing, and goes with that git dir.
+#   What it does with the others:
+#     - unchanged (resting, or rested): nothing, so its rest does not start again;
+#     - its files changed, but it is not eligible (an open PR, changed in the last --min-age minutes, another repository in it
+#       with something of its own, ...): it keeps the record it had, and the output says why;
+#     - it has uncommitted or untracked work or a new commit, its branch changed, it is in use or locked, a deletion of it
+#       began ("began worktree"), or its record does not fit or cannot be read: not judged, its record stays as it is, and the
+#       output says what the purge says of it;
+#     - a record without its worktree: left to the purge. A worktree without a record: left to --remove-worktrees.
+#   One without a branch is judged only with --include-detached, as everywhere.
 #   What is not found counts as gone only when the folder it was in could be read; a record is dropped only when the
 #   worktree is not in quarantine any more.
 #   Lock files are created through the same walk and hold this run's token. One is released by renaming it to a
@@ -205,7 +229,7 @@
 #     A file system mounted inside the tree is a second device, and refused; a copy or a restore of the files has
 #     other inodes and change times, and differs. In quarantine itself, before and after the move, the numbers must be
 #     equal as they are.
-#   - One volume per run: --remove-worktrees --apply and --purge-quarantine keep the git directory open from start to
+#   - One volume per run: --remove-worktrees --apply, --purge-quarantine and --judge-again keep the git directory open from start to
 #     end, and act only while that open folder and the one at its path are the same on the same device. So the volume
 #     cannot be unmounted without force, its number cannot pass to another, and after a forced unmount, or another
 #     volume mounted over it, everything left is refused. Only this script's shells hold that folder open: git and gh,
@@ -222,8 +246,8 @@
 #     times moved, folder after folder, in the half hour after the Storage pane of System Settings was opened. An
 #     overwrite that puts the modification time back leaves the same trace, and nothing recorded tells them apart, so
 #     such a worktree is kept, with a reason that says what is seen (newer change times) and that other changes cannot
-#     be ruled out. To free one: look at it, then move it back with git worktree move; the next --remove-worktrees run
-#     judges it from scratch and makes a new record.
+#     be ruled out. To free one: --judge-again; or look at it, then move it back with git worktree move, and the next
+#     --remove-worktrees run judges it from scratch and makes a new record.
 #   - Processes: the commands that look up the id run in a tree of their own, which is ended with its children when
 #     the time is up or the run is stopped by a signal. Not ended: a child whose own parent was gone by then (it
 #     detached itself), one left by a command that ended in time, and anything after kill -9 of this script. Without a
@@ -252,7 +276,7 @@
 #
 # Needs: a POSIX shell, git 2.17 or later (files ref storage for --apply), gh (authenticated; not for
 # --purge-quarantine), find with -maxdepth and -mmin, test -ef, and stat -c or stat -f for device and inode
-# (dependency folders fall back to ls -di and df -P). --remove-worktrees and --purge-quarantine need a stat that
+# (dependency folders fall back to ls -di and df -P). --remove-worktrees, --purge-quarantine and --judge-again need a stat that
 # prints change times with fractions of a second (GNU stat -c %.9Z or BSD stat -f %Fc) and refuse to run without.
 # Optional: lsof or /proc, to see running processes; without them it relies on locks and --min-age. ps, to stop a slow
 # lookup of a disk's id with its children.
@@ -274,6 +298,7 @@ QNAME=factory-gc-quarantine
 APPLY=0
 REMOVE=0
 PURGE=0
+JUDGE=0
 DETACHED=0
 NO_FETCH=0
 VERBOSE=0
@@ -286,7 +311,7 @@ REMOTE=origin
 if [ -n "${FACTORY_GC_DIRS+x}" ]; then DIRS=$FACTORY_GC_DIRS; else DIRS=$DEFAULT_DIRS; fi
 STOP_FILE=${FACTORY_GC_STOP_FILE:-}
 
-usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; }
 bad() { printf '%s\n' "$prog: $*" >&2; exit 64; }
 die() { printf '%s\n' "$prog: $*; stopping, nothing was changed" >&2; exit 1; }
 is_num() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
@@ -296,6 +321,7 @@ while [ $# -gt 0 ]; do
     --apply) APPLY=1 ;;
     --remove-worktrees) REMOVE=1 ;;
     --purge-quarantine) PURGE=1 ;;
+    --judge-again) JUDGE=1 ;;
     --include-detached) DETACHED=1 ;;
     --no-fetch) NO_FETCH=1 ;;
     --sizes) SIZES=1 ;;
@@ -325,6 +351,11 @@ set +f
 [ "$DEPTH" -ge 1 ] || bad "--depth must be 1 or more"
 [ "$NO_FETCH" = 0 ] || [ "$APPLY" = 0 ] || bad "--no-fetch is for dry runs only; --apply needs fresh commits"
 case $STOP_FILE in '' | /*) ;; *) bad "FACTORY_GC_STOP_FILE needs an absolute path" ;; esac
+if [ "$JUDGE" = 1 ]; then
+  [ "$REMOVE$PURGE" = 00 ] || bad "--judge-again is a run of its own; do not combine it with --remove-worktrees or --purge-quarantine"
+  [ -z "$ROOT_IN" ] || bad "--judge-again looks at all that is in quarantine; leave --root out"
+  REMOVE=1 # the worktree is judged as a whole, by the rules for one that goes into quarantine
+fi
 if [ "$PURGE" = 1 ]; then
   [ "$REMOVE" = 0 ] || bad "--purge-quarantine is a run of its own; do not combine it with --remove-worktrees"
   [ "$NO_FETCH" = 0 ] || bad "--purge-quarantine never fetches; leave --no-fetch out"
@@ -998,8 +1029,9 @@ pin() {
     if [ -n "$ROOT" ]; then
       case $P in "$ROOT"/*) ;; *) CAT=outside; return 1 ;; esac
     fi
-    # In quarantine: not considered, except a worktree without a record by a run that makes records.
-    case $P in "$QDIR"/*) if [ "$REMOVE" = 0 ] || has_record "${P#"$QDIR"/}"; then CAT=quarantined; return 1; fi ;; esac
+    # In quarantine: not considered, except a worktree without a record by a run that makes records, and by --judge-again one
+    # that changed_one found changed.
+    case $P in "$QDIR"/*) if [ "$REMOVE" = 0 ] || { [ "$JUDGE" = 0 ] && has_record "${P#"$QDIR"/}"; }; then CAT=quarantined; return 1; fi ;; esac
   fi
   cd -P -- "$P" 2>/dev/null || { CAT=missing; return 1; }
   pinned_at "$P" || { CAT=unsafe; return 1; } # swapped while we got here
@@ -1213,7 +1245,7 @@ stays() {
     _k_do="Leave it where it is: git moves no worktree with submodules, and work in them is kept in its git dir, which git clears in time once somebody moved it by hand. Push from there what you want to keep"
   fi
   case $1 in
-    look) _k=$3 ;;
+    look | changed) _k=$3 ;;
     dirty) _k="it has uncommitted or untracked work or missing files, or git was told not to check a file, or it could not tell" ;;
     head) _k="its HEAD or branch changed, or cannot be read" ;;
     detached) _k="it has no branch" ;;
@@ -1301,7 +1333,19 @@ add_line() {
 # start_rest <record file>: notes in it that the rest starts now, and sets REST to that time. The caller has done every check
 # that comes before the rest.
 start_rest() { REST=$(date +%s) && is_num "$REST" && add_line "$1" "rest $REST"; }
+# replace_record: the new record $_q_rec takes the place of the one that was judged, $OLD_REC, in one rename. Until then the old
+# one is there, untouched. Our locks keep every other run out that replaces or ends a record; one that wrote into it is seen here.
+replace_record() (
+  in_common && walk_into "worktrees/$_q_n" && rm -f ./factory-gc-record || exit 1
+  (set -C; printf '%s\n' "$_q_rec" > ./factory-gc-record) || exit 1
+  _e_id=$(devino ./factory-gc-record) && in_quarantine || exit 1
+  _e_new="../worktrees/$_q_n/factory-gc-record"
+  [ "$(devino "$_e_new")" = "$_e_id" ] && [ "$(cat "$_e_new")" = "$_q_rec" ] \
+    && [ -f "./$_q_n.info" ] && [ ! -L "./$_q_n.info" ] && [ "$(cat "./$_q_n.info")" = "$OLD_REC" ] \
+    && mv -f "$_e_new" "./$_q_n.info"
+) 2> /dev/null
 undo_move() { # <why>: moves the worktree of quarantine() back, then drops its record, and refuses
+  [ "$JUDGE" = 0 ] || refuse "$1. It keeps the record it had"
   _q_back=$(move_back "$_q_n" "$_q_from")
   # Left there without a record, it is judged again by the next run; back at its place, it needs none.
   if at_other_place "$_q_n" "$GD_ID" || [ -d "$QDIR/$_q_n" ]; then drop_record "$_q_n"; fi
@@ -1310,7 +1354,8 @@ undo_move() { # <why>: moves the worktree of quarantine() back, then drops its r
 
 # quarantine <registered path>: in the pinned worktree, under the locks, after the decisive check. Records the worktree,
 # moves it into the quarantine folder and checks it again there. Deletes nothing. A worktree that is there already,
-# without a record, gets one in the same way, without the move.
+# without a record, gets one in the same way, without the move. With --judge-again it has one, which is replaced when every check
+# is done.
 quarantine() {
   _q_from=$1; _q_at=$P; _q_root=$ROOT_ID; _q_gd=$GD_ID; _q_head=$HEAD_OID; _q_ref=$BRANCH_REF
   _q_here=0
@@ -1348,10 +1393,10 @@ quarantine() {
     printf '%s\n' "ref $BRANCH_REF"
     printf '%s\n' "list $_q_list"
     [ -z "$VOL_ID" ] || printf '%s\n' "vol $VOL_ID"
-    if [ "$_q_here" = 0 ]; then printf '%s\n' "from $_q_from"; else echo "from a place that was not recorded"; fi
+    if [ "$_q_here" = 0 ]; then printf '%s\n' "from $_q_from"; else printf '%s\n' "from ${MOVED_FROM:-a place that was not recorded}"; fi
     echo "rest pending"
   )
-  (in_quarantine && set -C && printf '%s\n' "$_q_rec" > "./$_q_n.info") 2> /dev/null || refuse "its record could not be written"
+  [ "$JUDGE" = 1 ] || (in_quarantine && set -C && printf '%s\n' "$_q_rec" > "./$_q_n.info") 2> /dev/null || refuse "its record could not be written"
   hook before-move "$_q_from"
 
   # The move: git finds the worktree by its path, renames it (it never copies) and updates its own records.
@@ -1391,15 +1436,19 @@ quarantine() {
   if { [ "$SEES_PROCS" = 1 ] && [ "$SEES_NOW" = 0 ]; } || has_process; then
     undo_move "a process is running in it, or the list of processes could not be searched"
   fi
+  if [ "$JUDGE" = 1 ]; then
+    ignore_signals # from here on it gets its new record and its rest, or it keeps the old record
+    replace_record || undo_move "its record changed since it was judged, or the new one could not be written"
+  fi
   # The last check. A purge that looked just before the move can have dropped the record, as one whose worktree is gone.
-  [ "$(in_quarantine && cat "./$_q_n.info" 2> /dev/null)" = "$_q_rec" ] || undo_move "its record is gone or changed"
+  [ "$JUDGE" = 1 ] || [ "$(in_quarantine && cat "./$_q_n.info" 2> /dev/null)" = "$_q_rec" ] || undo_move "its record is gone or changed"
   # Every check is done, so the move stands, whatever comes now: only here its rest starts. A signal from here on no longer
   # makes this worktree count as refused; the run itself still stops. Without the line the next purge starts the rest. When
   # another run dropped the record since the look, the worktree is there without one, and the next clean-up judges it anew.
   ignore_signals
   _q_note=
   (in_quarantine && start_rest "./$_q_n.info") || _q_note=". Its rest has not started, since its record could not be written; a later run starts it"
-  if [ "$_q_here" = 0 ]; then printf '%s\n' "moved to $QDIR/$_q_n$_q_note"; else echo "it was there already, without a record$_q_note"; fi
+  if [ "$JUDGE" = 1 ]; then printf '%s\n' "${_q_note#. }"; elif [ "$_q_here" = 0 ]; then printf '%s\n' "moved to $QDIR/$_q_n$_q_note"; else echo "it was there already, without a record$_q_note"; fi
 }
 
 still_eligible() { # refuses with what classify said
@@ -1417,6 +1466,7 @@ change() (
   completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; ignore_signals; release_locks; exit "$rc"' EXIT
   trap 'ignore_signals; echo "stopped by a signal"; exit 1' HUP INT TERM
   hook act-start "$1"
+  [ "$JUDGE" = 0 ] || read_old "${1##*/}" || refuse "its record could not be read"
   READ_FAILED=
   refresh_github || refuse "GitHub state could not be read again: $READ_FAILED"
   classify "$1" < /dev/null
@@ -1427,6 +1477,9 @@ change() (
   cd / # out of the worktree, or this shell would count as a process inside it
   read_processes
   [ "$SEES_PROCS" = 0 ] || [ "$SEES_NOW" = 1 ] || refuse "cannot see running processes any more"
+  if [ "$JUDGE" = 1 ]; then # its files still differ from its record: another run can have judged it again meanwhile
+    _h_why=$(changed_one "${1##*/}" < /dev/null) || refuse "$_h_why"
+  fi
   classify "$1" < /dev/null # the decisive check: from scratch, under the locks
   still_eligible
   { [ "$gd" = "$locked_gd" ] && [ "$GD_ID" = "$locked_gd_id" ] && [ "$ROOT_ID" = "$locked_root" ] \
@@ -1512,7 +1565,7 @@ check_quarantined() {
   { read_head && [ "$HEAD_OID" = "$r_head" ] && [ "$BRANCH_REF" = "$r_ref" ]; } || { differs head; return; }
   is_clean || { differs dirty; return; }
   _c_list=$(listing) || { differs unlisted; return; }
-  [ "$_c_list" = "$r_list" ] || { differs look "$(what_changed)"; return; }
+  [ "$_c_list" = "$r_list" ] || { differs changed "$(what_changed)"; return; }
   MOVED_FROM=$r_from
   no_inner_work || { differs "$CAT" "$HELD"; return; }
 }
@@ -1726,12 +1779,10 @@ check_git_dir() {
   return 1
 }
 
-# purge_one <name>: prints the outcome. Exit 0: deleted (or, in a dry run, would be). 1: kept. 3: has not rested long
-# enough. 4: no longer in quarantine; its record was dropped. A subshell, so its cd and locks stay inside.
-purge_one() (
-  completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; ignore_signals; release_locks; exit "$rc"' EXIT
-  trap 'ignore_signals; echo "stopped by a signal"; exit 1' HUP INT TERM
-  n=$1
+# open_record: in the quarantine folder, which it enters: reads the record of $n into r_*, and takes today's device number for the
+# recorded one where that may be. gone=1: no worktree has that name here. Ends the subshell it is called in, with the reason,
+# when the record cannot be read or does not fit this disk.
+open_record() {
   on_volume || keep later "not looked at"
   in_quarantine || keep later "the quarantine folder could not be entered"
   { [ -f "./$n.info" ] && [ ! -L "./$n.info" ] && [ -r "./$n.info" ]; } || keep record "its record cannot be read"
@@ -1745,7 +1796,7 @@ purge_one() (
     && [ -n "$r_head" ] && [ -n "$r_list" ] && { [ -z "$r_vol" ] || is_volume_id "$r_vol"; }; } \
     || keep record "its record cannot be read"
   r_rest=$(rest_of "./$n.info") && [ -n "$r_rest" ] || keep later "when its rest started could not be read"
-  gone=0; put_back=0
+  gone=0
   names_here || keep later "the quarantine folder could not be read"
   named "$n" || gone=1
   if [ -n "$r_vol" ] && [ -n "$VOL_ID" ] && [ "$r_vol" != "$VOL_ID" ]; then
@@ -1754,6 +1805,16 @@ purge_one() (
   # WALK_DEV is the device of the quarantine folder, which in_quarantine above entered in this shell.
   # shellcheck disable=SC2031
   [ "$(dev_of "$r_root")" = "$WALK_DEV" ] || renumbered "$WALK_DEV" || keep "$SEEN" "$WHY"
+}
+
+# purge_one <name>: prints the outcome. Exit 0: deleted (or, in a dry run, would be). 1: kept. 3: has not rested long
+# enough. 4: no longer in quarantine; its record was dropped. A subshell, so its cd and locks stay inside.
+purge_one() (
+  completed=; trap 'rc=$?; set +e; [ "$rc" != 0 ] || [ -n "$completed" ] || rc=1; ignore_signals; release_locks; exit "$rc"' EXIT
+  trap 'ignore_signals; echo "stopped by a signal"; exit 1' HUP INT TERM
+  n=$1
+  open_record
+  put_back=0
   if [ "$gone" = 1 ]; then
     if at_other_place "$n" "$r_gd"; then settle "git has it at another place, and it is there"; fi
     if trash=$(private_name "$r_root"); then
@@ -1818,13 +1879,46 @@ purge_one() (
   completed=1; exit 0
 )
 
+# --- Judge again: for a person ---------------------------------------------------------------------------------------
+# read_old <name>: OLD_REC is the record that is there, and MOVED_FROM the old path that it holds.
+OLD_REC=
+read_old() {
+  OLD_REC=$(in_quarantine && cat "./$1.info" 2> /dev/null) && [ -n "$OLD_REC" ] || return 1
+  MOVED_FROM=$(printf '%s\n' "$OLD_REC" | awk '/^from / && !n++ { print substr($0, 6) }')
+}
+# seen_changes: in the pinned worktree: what can be seen of a change since its record was last written. What is gone, or changed
+# before that moment, cannot be named.
+seen_changes() {
+  _u_i="$QDIR/$n.info"
+  find . ! -path ./.git ! -type d -newermm "$_u_i" -print0 2> /dev/null | tr '\n\0' '\001\n' > "$TMP/newer" || true
+  _u_f=$(grep -c . "$TMP/newer") || true
+  _u_c=$(find . ! -path ./.git ! -type d -newercm "$_u_i" ! -newermm "$_u_i" -print0 2> /dev/null | tr -cd '\0' | wc -c | tr -d ' ')
+  _u_d=$(find . ! -path . -type d -newermm "$_u_i" -print0 2> /dev/null | tr -cd '\0' | wc -c | tr -d ' ')
+  if [ "$_u_f$_u_c$_u_d" = 000 ]; then echo "nothing in it has a newer time than its record, so something may be gone"; return; fi
+  [ "$_u_f" = 0 ] || _u_f="$_u_f, such as $(shown "$(head -n 1 "$TMP/newer")")"
+  printf '%s\n' "files written since its record was made: $_u_f; files with only a newer change time: $_u_c; folders in which something was added, renamed or removed: $_u_d"
+}
+# changed_one <name>: whether the purge keeps that worktree because its files changed, and for nothing it compares before them. Needs
+# a process list. Exit 0: yes, and it prints what is seen. 3: it is as recorded. 1: another reason, printed. A subshell.
+changed_one() (
+  n=$1
+  open_record
+  [ "$gone" = 0 ] || refuse "it is not at its place. The purge settles that, or says what to do"
+  { [ -d "./$n" ] && [ ! -L "./$n" ] && [ "$(devino "./$n")" = "$r_root" ]; } || keep look "it is not the worktree that was quarantined"
+  [ "$r_began" != worktree ] || keep look "a deletion of it did not finish, so part of it may be gone"
+  cd /
+  SEEN=
+  if check_quarantined; then echo "its files are as its record says, so it keeps that record and its rest"; exit 3; fi
+  [ "$SEEN" = changed ] || refuse "$WHY"
+  seen_changes
+)
+
 shown() { case $1 in *[[:cntrl:]]*) printf '(name with control characters)' ;; *) printf '"%s"' "$1" ;; esac; }
 avail() { df -Pk "$MAIN" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
 
-purge_main() {
-  mode="dry run"
-  [ "$APPLY" = 0 ] || mode=apply
-  printf '%s\n' "$prog: $QDIR (purge, $mode; only what has rested $MIN_AGE min)"
+# list_quarantine: what is in quarantine into $TMP/qlist, the names that have a record into $TMP/qnames. Ends the run when there is
+# nothing, or when it cannot be read.
+list_quarantine() {
   (in_common) || die "the git directory cannot be entered, or its disk was replaced since the start"
   if ! (in_quarantine) 2> /dev/null; then
     on_volume || die "the disk this run started on is gone or was replaced"
@@ -1834,6 +1928,66 @@ purge_main() {
   fi
   (in_quarantine && ls -A) > "$TMP/qlist" 2> /dev/null || die "the quarantine folder cannot be read"
   sed -n 's/\.info$//p' "$TMP/qlist" > "$TMP/qnames"
+}
+
+judge_main() {
+  mode="dry run"
+  [ "$NO_FETCH" = 0 ] || mode="dry run, --no-fetch: may be stale"
+  [ "$APPLY" = 0 ] || mode=apply
+  printf '%s\n' "$prog: $QDIR (judge again, $mode; only worktrees whose files changed in quarantine)"
+  list_quarantine
+  : > "$TMP/eligible"
+  n_q=$(grep -c . "$TMP/qnames" || true); k=0
+  n_no=0; n_same=0; n_other=0; n_det=0
+  while IFS= read -r qn; do
+    k=$((k + 1)); progress_count "$k" "$n_q" "checking $n_q quarantined worktrees"
+    case $qn in '' | */* | *[[:cntrl:]]*) continue ;; esac
+    if out=$(changed_one "$qn" < /dev/null); then
+      if read_old "$qn"; then classify "$QDIR/$qn" < /dev/null; cd /; else CAT=unsure; HELD="its record could not be read just now"; fi
+      if [ "$CAT" = eligible ]; then
+        printf '%s\t%s\n' "$HEAD_OID" "$QDIR/$qn" >> "$TMP/eligible"
+        printf '  qualifies for a new record %s: it has no work of its own and its pull request is done. Seen: %s\n' "$(shown "$QDIR/$qn")" "$out"
+      else
+        n_no=$((n_no + 1))
+        if [ "$CAT" = detached ]; then n_det=$((n_det + 1)); why="it has no branch, and this run was not told to judge those too"
+        else why=$(stays "$CAT" "$QDIR/$qn" "$HELD"); fi
+        printf '  keeps the record it had %s: its files changed, and it does not qualify: %s. Seen: %s\n' "$(shown "$QDIR/$qn")" "${why%.}" "$out"
+      fi
+    elif [ $? = 3 ]; then
+      n_same=$((n_same + 1)); [ "$VERBOSE" = 0 ] || printf '  unchanged %s: %s\n' "$(shown "$QDIR/$qn")" "$out"
+    else
+      n_other=$((n_other + 1)); printf '  not judged %s: %s\n' "$(shown "$QDIR/$qn")" "$out"
+    fi
+  done < "$TMP/qnames"
+  total=$(wc -l < "$TMP/eligible" | tr -d ' ')
+  [ "$n_det" = 0 ] || printf '%s\n' "$n_det of them have no branch: --include-detached has those judged too."
+  [ "$total" = 0 ] || echo "What changed in those that qualify is something that git ignores, or only a file's times. That does not count as work, so those files go with their worktree when a later purge deletes it."
+  others="$n_no whose files changed do not qualify, $n_same are unchanged and $n_other are not judged for another reason; these keep their record"
+  if [ "$APPLY" = 0 ]; then
+    printf '%s\n' "Dry run: $total quarantined worktrees would get a new record and rest in full ($others). Run with --judge-again --apply to do it."
+    [ "$NO_FETCH" = 0 ] || echo "Nothing was fetched (--no-fetch), so these counts may be stale."
+    completed=1; exit 0
+  fi
+  done_n=0; refused=0; k=0; n_left=0
+  while IFS="$TAB" read -r oid path; do
+    if time_is_up; then n_left=$((total - k)); break; fi
+    k=$((k + 1)); progress_count "$k" "$total" "judging $total worktrees again"
+    if why=$(change "$path" "$oid"); then
+      done_n=$((done_n + 1)); printf '  new record %s: %s\n' "$(shown "$path")" "${why:-its rest starts now}"
+    else
+      refused=$((refused + 1)); printf '  refused %s: %s\n' "$(shown "$path")" "$why"
+    fi
+  done < "$TMP/eligible"
+  say_left "$n_left" "$total"
+  printf '%s\n' "Gave $done_n quarantined worktrees a new record and a full rest ($refused refused; $others). Nothing was deleted."
+  [ "$refused" -eq 0 ]
+}
+
+purge_main() {
+  mode="dry run"
+  [ "$APPLY" = 0 ] || mode=apply
+  printf '%s\n' "$prog: $QDIR (purge, $mode; only what has rested $MIN_AGE min)"
+  list_quarantine
   before=$(avail)
   n_del=0; n_kept=0; n_wait=0
   n_q=$(grep -c . "$TMP/qnames" || true); k=0
@@ -1908,8 +2062,8 @@ if [ "$APPLY" = 1 ]; then
     *) die "--apply supports only the files ref storage" ;;
   esac
 fi
-if [ "$PURGE" = 1 ] || { [ "$APPLY" = 1 ] && [ "$REMOVE" = 1 ]; }; then
-  [ -n "$LIST_FMT" ] || die "--remove-worktrees and --purge-quarantine need a stat that prints change times with fractions of a second (GNU stat -c %.9Z or BSD stat -f %Fc)"
+if [ "$PURGE" = 1 ] || [ "$JUDGE" = 1 ] || { [ "$APPLY" = 1 ] && [ "$REMOVE" = 1 ]; }; then
+  [ -n "$LIST_FMT" ] || die "--remove-worktrees, --purge-quarantine and --judge-again need a stat that prints change times with fractions of a second (GNU stat -c %.9Z or BSD stat -f %Fc)"
   bind_volume
 fi
 
@@ -1960,6 +2114,11 @@ dropped=$(($(wc -l < "$TMP/done-shas") - $(wc -l < "$TMP/done-here")))
 { cat "$TMP/done-here"; printf '%s\n' "^$REF"; } | G rev-list --stdin > "$TMP/done-commits" 2>/dev/null \
   || die "git rev-list of finished PRs failed"
 { printf '%s\n' "^$REF"; sed 's/^/^/' "$TMP/done-here"; } > "$TMP/known-roots"
+
+if [ "$JUDGE" = 1 ]; then
+  judge_main
+  completed=1; exit 0   # a judge_main that refused something ended the script already (set -e)
+fi
 
 # --- Scan ----------------------------------------------------------------------------------------------------------
 size_kb() { # total size of the dependency folders (or the whole worktree) of the pinned worktree

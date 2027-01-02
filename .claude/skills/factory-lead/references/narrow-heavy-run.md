@@ -19,12 +19,22 @@ test is wrong. Run only the test files the report names, never the whole heavy c
 
 ## Run it
 
-Check the [emergency stop](../SKILL.md#emergency-stop) before you queue and again before you start the tests. If it is
+Check the [emergency stop](../SKILL.md#emergency-stop) before step 1 and again before you start the tests. If it is
 on while the run waits, drop the run: [clean up](#clean-up-on-every-ending).
 
-1. Make a temporary worktree of the PR head, outside the root checkout: `git fetch origin`, then
-   `git worktree add --detach <scratch dir>/narrow-<P> <headRefOid>`. Run every command below from it. The heavy queue
-   holds one ticket per worktree, so this run then never takes the place of a gate you queued from another one.
+1. Make the trust check on the PR head, in the root checkout, once the proof at the top of the
+   [Review brief](../../../../.factory/reference/briefs.md#review) has passed there:
+
+   ```sh
+   sh .factory/bin/factory review-checkout <P> --head <headRefOid> --check
+   ```
+
+   Only when it exits 0, make a temporary worktree of that head, from there and outside it:
+   `git worktree add --detach <scratch dir>/narrow-<P> <headRefOid>`.
+   On any other exit there is no narrow run: make no worktree, run nothing, post no result, and go on as
+   [When the trust check refuses](../../../../.factory/reference/briefs.md#when-the-trust-check-refuses) says.
+   Run every command below from the new worktree. The heavy queue holds one ticket per worktree, so this run then never
+   takes the place of a gate you queued from another one.
 2. Write a script in your scratch folder that starts with `set -e`, then runs `commands.setup` (if set), then the test
    command for those files.
 3. Run the script through the runtime's `heavy-gate` recipe, as two background commands:
@@ -89,8 +99,10 @@ Read the output of the failed run first, then [clean up](#clean-up-on-every-endi
 
 The result belongs to the head it ran on, and the comment names that head.
 
-- **Before the tests start:** check the PR head when you wake. If it moved, check out the new head in the worktree and
-  run on that one. When the new head no longer needs the run, drop it: [clean up](#clean-up-on-every-ending).
+- **Before the tests start:** check the PR head when you wake. If it moved, make the trust check of
+  [Run it](#run-it), step 1, for the new head, in the root checkout. Only when it exits 0, check out that SHA in the
+  worktree and run on that one; otherwise [clean up](#clean-up-on-every-ending). When the new head no longer needs the
+  run, drop it: [clean up](#clean-up-on-every-ending).
 - **While they run:** let the run finish, and post it for the head it ran on. Check a failure against the new head
   before you send it back, since the push may have fixed it. Run again only when the new commits change those tests or
   the code they test, and the new report leaves them unrun again. A plain merge of the default branch needs no new run.
