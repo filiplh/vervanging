@@ -227,10 +227,10 @@ struct PlanGrid: View {
     /// At the accessibility sizes a number takes its segment's width less ``accessibleNumberInset``, not the gap: taking
     /// the gap too, the numbers shrank only to the width of segment and gap, so on the inner screen upright at
     /// Accessibility L "10", "11" and "12" touched and read as "101112" (#180). Now at least the gap and the inset lie
-    /// between two numbers, each still centred over its segments. From XXL on too (#306): at XXXL "10", "11" and "12" touched
-    /// on the phone. The sizes up to XL are as before.
+    /// between two numbers, each still centred over its segments. At XXL and XXXL a
+    /// number keeps to its segment (#306): there "10", "11" and "12" touched on the phone. Up to XL they are as before.
     private var blockNumbers: some View {
-        blockCells(spill: typeSize >= .xxLarge ? -Self.accessibleNumberInset : Self.segmentGap) { b in
+        blockCells(spill: stacked ? -Self.accessibleNumberInset : typeSize >= .xxLarge ? 0 : Self.segmentGap) { b in
             Text(verbatim: "\(b + 1)").tracking(0).monospacedDigit().lineLimit(1)
                 .minimumScaleFactor(0.4)
                 .accessibilityIdentifier("\(identifier).block.\(b + 1)")
