@@ -171,16 +171,6 @@
         }
       }
     },
-    "Aanwezig en basisvijf": {
-      "localizations": {
-        "nl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aanwezig en basisvijf"
-          }
-        }
-      }
-    },
     "Aanwezig: %lld · Basisvijf: %lld van %lld": {
       "localizations": {
         "nl": {
@@ -417,16 +407,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "In the zone"
-          }
-        }
-      }
-    },
-    "Kies precies %lld spelers voor de basisvijf om het plan te zien.": {
-      "localizations": {
-        "nl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Kies precies %lld spelers voor de basisvijf om het plan te zien."
           }
         }
       }
@@ -1277,6 +1257,226 @@
           "stringUnit": {
             "state": "translated",
             "value": "Speler verwijderen"
+          }
+        }
+      }
+    },
+    "Opstelling": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opstelling"
+          }
+        }
+      }
+    },
+    "Basisvijf": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Basisvijf"
+          }
+        }
+      }
+    },
+    "Tik om te wijzigen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tik om te wijzigen"
+          }
+        }
+      }
+    },
+    "Iedereen speelt": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iedereen speelt"
+          }
+        }
+      }
+    },
+    "%lld van %lld": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld van %lld"
+          }
+        }
+      }
+    },
+    "Vrij": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vrij"
+          }
+        }
+      }
+    },
+    "Vrije plek in de basisvijf": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vrije plek in de basisvijf"
+          }
+        }
+      }
+    },
+    "Kies een andere speler voor deze plek.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kies een andere speler voor deze plek."
+          }
+        }
+      }
+    },
+    "Zet deze speler in de basisvijf.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zet deze speler in de basisvijf."
+          }
+        }
+      }
+    },
+    "Kies spelers": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kies spelers"
+          }
+        }
+      }
+    },
+    "Iedereen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iedereen"
+          }
+        }
+      }
+    },
+    "Iedereen aanwezig.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iedereen aanwezig."
+          }
+        }
+      }
+    },
+    "Niemand aanwezig, ook niemand in de basisvijf.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Niemand aanwezig, ook niemand in de basisvijf."
+          }
+        }
+      }
+    },
+    "Tik op een naam voor aanwezigheid of op B voor de basisvijf.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tik op een naam voor aanwezigheid of op B voor de basisvijf."
+          }
+        }
+      }
+    },
+    "Basisvijf wijzigen": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Basisvijf wijzigen"
+          }
+        }
+      }
+    },
+    "Wie komt er in de basisvijf voor %@?": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wie komt er in de basisvijf voor %@?"
+          }
+        }
+      }
+    },
+    "Wie maakt er plaats voor %@?": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wie maakt er plaats voor %@?"
+          }
+        }
+      }
+    },
+    "%@ vervangt %@ in de basisvijf.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ vervangt %@ in de basisvijf."
+          }
+        }
+      }
+    },
+    "Alle vijf spelers spelen de hele match.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle vijf spelers spelen de hele match."
+          }
+        }
+      }
+    },
+    "%lld blokken van %@": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld blokken van %@"
+          }
+        }
+      }
+    },
+    "Kies nog 1 speler voor de basisvijf om het plan te zien.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kies nog 1 speler voor de basisvijf om het plan te zien."
+          }
+        }
+      }
+    },
+    "Kies nog %lld spelers voor de basisvijf om het plan te zien.": {
+      "localizations": {
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kies nog %lld spelers voor de basisvijf om het plan te zien."
           }
         }
       }

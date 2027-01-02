@@ -1,10 +1,11 @@
 import SwiftUI
 import VervangingCore
 
-/// The match setup on one screen (plan decisions #7, #10, #19, #20): who is present, the basisvijf, the schema, the
-/// history switch, the opponent, the plan grid with swaps, and Start. Copy and behaviour follow the web app's setup
-/// screen (`setupScreen` in `public/js/setup.js`). On the Duo's inner screen the plan sits beside the rest (#105), the
-/// whole plan in view without scrolling (#179). Start sits in a bar pinned to the bottom, always in view (#150).
+/// Opstelling, the match setup on one screen (plan decisions #7, #10, #19, #20; #305, the owner's approved proposal): the
+/// schema, the basisvijf on its board, the plan grid with swaps, the history switch, the opponent, and Start. Who is
+/// present is edited in a sheet over it, Aanwezig, from the button in the bar. Rules and refusals follow the web app's
+/// setup screen (`setupScreen` in `public/js/setup.js`). On the Duo's inner screen the plan sits beside the rest (#105),
+/// the whole plan in view without scrolling (#179). Start sits in a bar pinned to the bottom, always in view (#150).
 struct SetupScreen: View {
     let rosterStore: RosterStore
     let setupStore: SetupStore
@@ -58,15 +59,19 @@ struct SetupScreen: View {
                 Color.clear
             }
         }
+        // The screen shows Opstelling as its title (`SetupContent`); Match stays its name in the navigation stack, which
+        // is what the live screen's back button says.
         .navigationTitle("Match")
         // The roster can change on the Spelers screen in between, and the team history when a match ends or is cleared
         // (#104): open setup again from the stored roster and history then, as the web app draws its setup again from
-        // the store each time the Match screen opens. The history file sits beside the setup file.
+        // the store each time the Match screen opens. What the coach had prepared goes on over a change of the roster
+        // (#305); a change of the history starts the next setup. The history file sits beside the setup file.
         .onAppear {
             let roster = rosterStore.load()
             let matches = HistoryStore(directory: setupStore.fileURL.deletingLastPathComponent()).load().matches
             if model?.roster != roster || model?.history.matches != matches {
-                model = SetupModel(roster: roster, store: setupStore, matches: matches)
+                let draft = model?.history.matches == matches ? model : nil
+                model = SetupModel(roster: roster, store: setupStore, matches: matches, draft: draft)
             }
         }
         #if DEBUG
@@ -83,6 +88,8 @@ private struct SetupContent: View {
     let runningMatch: (() -> Void)?
 
     @State private var askingToReplace = false
+    /// The sheet over the screen: Aanwezig, or Basisvijf wijzigen (#305).
+    @State private var editor: SetupEditor?
     /// The wide layout, for the iPhone Duo's inner screen (#105): chosen from the window's size.
     @State private var layout = WideLayout.Kind.phone
     /// The wide layout's plan column (#179): the height between its bars, the height of what the column holds above the
@@ -97,12 +104,18 @@ private struct SetupContent: View {
     /// The text's height in Terug naar de match and Naar Spelers: with the bordered style's own padding each button is
     /// a 44 pt tap target (#167).
     static let buttonLabelHeight: CGFloat = 30
+    /// The height Klaar over the keyboard takes, with a margin.
+    private static let keyboardDoneRoom: CGFloat = 56
+    /// The margins of text in the list: the boards take the list's whole width, and text starts just inside their edge.
+    private static let textInsets = EdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4)
+
+    /// A roster too small for a match: the screen leads to Spelers, and Aanwezig and Start wait.
+    private var tooFew: Bool { model.players.count < SetupModel.onCourt }
+    /// Whether the plan stands beside the setup; with too few players there is no plan to show there.
+    private var isWide: Bool { layout.isWide && !tooFew }
 
     var body: some View {
-        if model.players.count < SetupModel.onCourt {
-            tooFewPlayers
-        } else {
-            columns
+        columns
             .measuresWideLayout($layout)
             // VoiceOver reads a new message, such as "Lotte en Fien geruild." after a swap or why a swap was refused,
             // while its focus stays on the plan row that was tapped (#180).
@@ -110,17 +123,38 @@ private struct SetupContent: View {
             #if DEBUG
             .background(alignment: .topTrailing) { AnnouncementProbe() }
             #endif
-            // A large title stands over the left column only and would leave an empty band above the plan, so the wide
-            // layout has a small title and both columns start right under it (#143).
-            .navigationBarTitleDisplayMode(layout.isWide ? .inline : .automatic)
-            // The keyboard for Tegenstander gets a way down (#143, as on Spelers in #145): Klaar above the keyboard, and
-            // dragging the setup down hides it (on each list, `scrollDismissesKeyboard`).
+            // The title stands in the bar beside Aanwezig, as in the proposal, in every layout: the schema and the basisvijf
+            // start right under it, and in the wide layout the plan too (#143).
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .title) {
+                    Text("Opstelling")
+                        .font(.title.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                ToolbarItem(placement: .primaryAction) { attendanceButton }
+                // The keyboard for Tegenstander gets a way down (#143, as on Spelers in #145): Klaar above the keyboard,
+                // and dragging the setup down hides it (on each list, `scrollDismissesKeyboard`).
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     // ⚠ "Klaar" is new copy (also on Spelers, #145), to confirm with the owner.
                     Button("Klaar") { opponentFocused = false }
                         .accessibilityIdentifier("setup.keyboardDone")
+                }
+            }
+            .sheet(item: $editor) { editor in
+                switch editor {
+                case .attendance:
+                    AttendanceSheet(model: model)
+                case let .replaceStarter(player):
+                    ReplaceStarterSheet(question: String(localized: "Wie komt er in de basisvijf voor \(player.name)?"),
+                                        candidates: model.bench) { model.replaceStarter(player.id, with: $0.id) }
+                case let .bringIn(player):
+                    ReplaceStarterSheet(question: String(localized: "Wie maakt er plaats voor \(player.name)?"),
+                                        candidates: model.starters) { model.replaceStarter($0.id, with: player.id) }
                 }
             }
             // Asked before anything is saved, so Annuleren keeps the running match and its setup untouched.
@@ -129,26 +163,63 @@ private struct SetupContent: View {
                 Button("Nieuwe match", role: .destructive, action: startNow)
                 Button("Annuleren", role: .cancel) {}
             }
-        }
     }
 
-    /// Everything before the plan: back to a running match, who is present, the schema, the history and the opponent.
-    @ViewBuilder
-    private var setupSections: some View {
-        if let runningMatch {
-            Section { backToMatch(runningMatch) }
-                .listRowBackground(WisselColors.page)
-        }
-        attendanceSection
-        scheduleSection
-        historySection
-        opponentSection
+    private func openAttendance() { edit(.attendance) }
+
+    /// Opens a sheet over the screen, with the keyboard for Tegenstander down.
+    private func edit(_ next: SetupEditor) {
+        opponentFocused = false
+        editor = next
     }
 
-    /// The phone layout is one list: the setup, then the plan, with Start in a bar under it. The wide layout puts the
-    /// setup in a narrower list on the left and the plan beside it, so the whole plan grid and Start are in view without
-    /// scrolling on the Duo's inner screen (decision #41). Each column keeps its content inside its own margins, so a
-    /// clear gap sets the two apart (#143). ⚠ Column widths and gap chosen by the agent.
+    /// Aanwezig with how many are present, in the bar: it opens the sheet with everyone.
+    private var attendanceButton: some View {
+        Button(action: openAttendance) {
+            HStack(spacing: 6) {
+                Text("Aanwezig")
+                Text(verbatim: String(model.present.count)).font(WisselType.number(.body))
+            }
+            .lineLimit(1)
+        }
+        .disabled(tooFew)
+        .accessibilityLabel(Text("Aanwezig"))
+        .accessibilityValue(Text("\(model.present.count) van \(model.players.count) spelers"))
+        .accessibilityIdentifier("setup.attendance")
+    }
+
+    /// Everything besides the plan, over it on the phone: back to a running match, the schema and the basisvijf; on the
+    /// inner screen also the bench. With too few players on the roster the schema leaves and the way to Spelers comes.
+    private var lineupSection: some View {
+        Section {
+            if let runningMatch { backToMatch(runningMatch).listRowInsets(Self.textInsets) }
+            if !tooFew { schedulePicker.listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)) }
+            // At the accessibility sizes the board fills the screen, so the way to Spelers comes before it.
+            if tooFew, typeSize.isAccessibilitySize { toSpelers.listRowInsets(Self.textInsets) }
+            StartingFiveBoard(starters: model.starters, canReplace: !tooFew && !model.bench.isEmpty, canFill: !tooFew,
+                              onReplace: { player in edit(.replaceStarter(player)) }, onFill: openAttendance)
+                // Room over and under it, or the section's rounded corners cut the board's.
+                .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 12, trailing: 0))
+            if tooFew, !typeSize.isAccessibilitySize { toSpelers.listRowInsets(Self.textInsets) }
+            if isWide, !model.bench.isEmpty {
+                BenchGrid(players: model.bench, onPick: bringIn)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 20, trailing: 0))
+            }
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(WisselColors.page)
+    }
+
+    /// A tap on the bench: into an open spot of the basisvijf, or, when all five are taken, asking who makes room.
+    private func bringIn(_ player: Player) {
+        if model.canToggleStart(player.id) { model.toggleStart(player.id) } else { edit(.bringIn(player)) }
+    }
+
+    /// The phone layout is one list: the schema and the basisvijf, the plan right under them, then the history switch and
+    /// the opponent, with Start in a bar under it. The wide layout puts all but the plan in a narrower list on the left
+    /// and the plan beside it, so the whole plan grid and Start are in view without scrolling on the Duo's inner screen
+    /// (decision #41). Each column keeps its content inside its own margins, so a clear gap sets the two apart (#143).
+    /// ⚠ Column widths and gap chosen by the agent.
     ///
     /// Both layouts share this one structure, so the setup list is the same list in each and survives a switch between
     /// them (#253). A switch comes while the system still animates the screen's turn (seen in the simulator, where the
@@ -159,21 +230,35 @@ private struct SetupContent: View {
         GeometryReader { proxy in
             HStack(spacing: 0) {
                 List {
-                    setupSections
-                    if !layout.isWide { planSection }
+                    lineupSection
+                    if !tooFew {
+                        if !isWide { planSection }
+                        historySection
+                        opponentSection
+                    }
                 }
+                .listSectionSpacing(.compact)
+                .contentMargins(.top, 8, for: .scrollContent)
                 .wisselPage()
                 .scrollDismissesKeyboard(.interactively)
-                .contentMargins(.leading, layout.isWide ? 16 : nil, for: .scrollContent)
-                .contentMargins(.trailing, layout.isWide ? 12 : nil, for: .scrollContent)
-                .frame(width: layout.isWide ? min(332, max(296, proxy.size.width * 0.4)) : nil)
+                .contentMargins(.leading, isWide ? 16 : loneMargin(proxy.size.width), for: .scrollContent)
+                .contentMargins(.trailing, isWide ? 12 : loneMargin(proxy.size.width), for: .scrollContent)
+                .frame(width: isWide ? min(332, max(296, proxy.size.width * 0.4)) : nil)
+                // The bar has the page behind it, as on Spelers (#304), so the list needs no edge effect there.
+                .scrollEdgeEffectHidden(true, for: .bottom)
                 // In the wide layout Start sits under the plan column instead (#150).
-                .safeAreaBar(edge: .bottom) {
-                    if !layout.isWide { startBar }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !isWide { startBar }
                 }
-                if layout.isWide { planColumn }
+                if isWide { planColumn }
             }
         }
+    }
+
+    /// The side margins when the setup stands alone on the inner screen (too few players, so no plan beside it): it keeps
+    /// the width of a phone, in the middle, as in the proposal. Elsewhere the system's own margins.
+    private func loneMargin(_ width: CGFloat) -> CGFloat? {
+        layout.isWide ? max(16, (width - 500) / 2) : nil
     }
 
     /// The plan column of the wide layout (#179): "Plan", a message, and the dot-matrix plan with its rows as tall as
@@ -184,15 +269,8 @@ private struct SetupContent: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Plan")
-                        .font(.headline)
-                        .foregroundStyle(WisselColors.muted)
-                        .accessibilityAddTraits(.isHeader)
-                    if let missing = model.missing {
-                        Text(missing)
-                            .foregroundStyle(WisselColors.muted)
-                            .accessibilityIdentifier("setup.note")
-                    }
+                    planHeading
+                    if let missing = model.missing { missingPlan(missing) }
                     setupMessage
                     if let plan = model.plan {
                         PlanGrid(rows: model.rows, blocks: plan.blocks, blocksPerQuarter: plan.blocksPerQuarter,
@@ -225,15 +303,14 @@ private struct SetupContent: View {
             fitPlan()
         }
         .onChange(of: planRows) { fitPlan() }
-        // The system's hard edge under the Start bar, as under the Wissel bar on the live screen (#175): with 15
-        // players turned the hint under the plan sits behind the bar until scrolled to, and must not show through the
-        // glass.
-        .scrollEdgeEffectStyle(.hard, for: .bottom)
+        // The bar has the page behind it: with 15 players turned the hint under the plan sits behind the bar until
+        // scrolled to, and must not show through the glass.
+        .scrollEdgeEffectHidden(true, for: .bottom)
         .scrollDismissesKeyboard(.interactively)
         .background(WisselColors.page)
         .accessibilityIdentifier("setup.planColumn")
         // Under the plan column only, so the plan stays right above Start (#150).
-        .safeAreaBar(edge: .bottom) { startBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { startBar }
     }
 
     /// The space above and below the plan column's content.
@@ -245,7 +322,7 @@ private struct SetupContent: View {
     /// Picks the plan's row pitch for the room the column has, less what it holds besides the rows. That other part
     /// does not change with the pitch, so the next measurement gives the same pitch and the layout settles at once.
     private func fitPlan() {
-        guard layout.isWide, !typeSize.isAccessibilitySize, planRoom > 0, planRows > 0 else {
+        guard isWide, !typeSize.isAccessibilitySize, planRoom > 0, planRows > 0 else {
             if planPitch != PlanGrid.fullPitch { planPitch = PlanGrid.fullPitch }
             return
         }
@@ -255,80 +332,54 @@ private struct SetupContent: View {
 
     /// "Terug naar de match", while a match is running (P1-2 in docs/spikes/2026-ui-review.md).
     private func backToMatch(_ action: @escaping () -> Void) -> some View {
-        // Not glass: glass is for the bars, not for screen content (#167).
-        Button(action: action) { Text("Terug naar de match").frame(minHeight: Self.buttonLabelHeight) }
-            .buttonStyle(.borderedProminent)
-            .frame(maxWidth: .infinity)
+        // The other page buttons' look: white on the system blue, as before, is under 4.5:1 in both modes.
+        pageButton("Terug naar de match", fillsWidth: true, action: action)
             .accessibilityIdentifier("setup.backToMatch")
     }
 
-    private var tooFewPlayers: some View {
-        VStack(spacing: 16) {
-            if let runningMatch { backToMatch(runningMatch) }
+    /// Fewer than five players on the roster: what is missing, and the way to Spelers. At the accessibility sizes the button
+    /// comes first, so it is in view without scrolling, as on an empty Spelers (#304).
+    private var toSpelers: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if typeSize.isAccessibilitySize { toSpelersButton }
             Text("Voeg eerst minstens \(SetupModel.onCourt) spelers toe bij Spelers.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(WisselColors.muted)
+                .foregroundStyle(WisselColors.ink)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("setup.tooFew")
-            Button(action: onShowSpelers) { Text("Naar Spelers").frame(minHeight: Self.buttonLabelHeight) }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("setup.toSpelers")
+            if !typeSize.isAccessibilitySize { toSpelersButton }
         }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WisselColors.page)
     }
 
-    // MARK: - Aanwezig en basisvijf
-
-    /// The players as a table (#176): the column labels, then one row per player. The rows set their own height (the
-    /// 44 pt "B" key), so the list adds no padding above or below them.
-    private var attendanceSection: some View {
-        Section {
-            AttendanceHeader()
-                .listRowInsets(Self.tableInsets)
-                .listRowSeparator(.hidden)
-            ForEach(model.players) { player in
-                AttendanceRow(player: player,
-                              isPresent: model.isPresent(player.id),
-                              inStart: model.isStarter(player.id),
-                              canToggleStart: model.canToggleStart(player.id),
-                              onTogglePresent: { model.togglePresent(player.id) },
-                              onToggleStart: { model.toggleStart(player.id) })
-                    .listRowInsets(Self.tableInsets)
-                    .listRowSeparator(.hidden)
-            }
-        } header: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Aanwezig en basisvijf")
-                    .foregroundStyle(WisselColors.muted)
-                Text("Aanwezig: \(model.present.count) · Basisvijf: \(model.start.count) van \(SetupModel.onCourt)")
-                    .font(.footnote)
-                    .foregroundStyle(WisselColors.muted)
-                    .accessibilityIdentifier("setup.counts")
-            }
-        }
-        .listRowBackground(WisselColors.page)
+    private var toSpelersButton: some View {
+        pageButton("Naar Spelers", action: onShowSpelers).accessibilityIdentifier("setup.toSpelers")
     }
 
-    /// The table's row margins: none above and below, and the list's usual 16 pt at the sides, which also keeps the
-    /// wide layout's gap between the two columns (#143).
-    private static let tableInsets = EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+    /// A button in the page that leads on: outlined ink, as amber is for the one action at the bottom; not glass (#167).
+    private func pageButton(_ title: LocalizedStringKey, fillsWidth: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .fontWeight(fillsWidth ? .semibold : .regular)
+                .foregroundStyle(WisselColors.ink)
+                .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: Self.buttonLabelHeight)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 22))
+    }
 
     // MARK: - Schema and history
 
-    private var scheduleSection: some View {
-        Section {
-            Picker("Schema", selection: Binding(get: { model.schedule }, set: { model.setSchedule($0) })) {
-                Text("Gelijke minuten").tag("equal")
-                Text("Blokken van 5 minuten").tag("five")
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-            .foregroundStyle(WisselColors.ink)
-        } header: {
-            Text("Schema").foregroundStyle(WisselColors.muted)
+    /// Gelijke minuten or Blokken van 5 minuten, side by side; under each other where half the width cuts the second: at
+    /// the accessibility text sizes, and in the inner screen's narrow column upright.
+    @ViewBuilder
+    private var schedulePicker: some View {
+        let picker = Picker("Schema", selection: Binding(get: { model.schedule }, set: { model.setSchedule($0) })) {
+            Text("Gelijke minuten").tag("equal")
+            Text("Blokken van 5 minuten").tag("five")
         }
-        .listRowBackground(WisselColors.page)
+        .labelsHidden()
+        .foregroundStyle(WisselColors.ink)
+        if typeSize.isAccessibilitySize || layout == .portrait { picker.pickerStyle(.inline) } else { picker.pickerStyle(.segmented) }
     }
 
     private var historySection: some View {
@@ -337,8 +388,9 @@ private struct SetupContent: View {
                    isOn: Binding(get: { model.history.useHistory }, set: { model.setUseHistory($0) }))
                 .foregroundStyle(WisselColors.ink)
                 .accessibilityIdentifier("setup.useHistory")
+                .listRowInsets(Self.textInsets)
         } header: {
-            Text("Vorige matchen").foregroundStyle(WisselColors.muted)
+            Text("Vorige matchen").foregroundStyle(WisselColors.ink).listRowInsets(.horizontal, 4)
         } footer: {
             Group {
                 let count = model.history.matches.count
@@ -351,6 +403,7 @@ private struct SetupContent: View {
                 }
             }
             .foregroundStyle(WisselColors.muted)
+            .listRowInsets(.horizontal, 4)
             .accessibilityIdentifier("setup.historyNote")
         }
         .listRowBackground(WisselColors.page)
@@ -369,41 +422,70 @@ private struct SetupContent: View {
                     if new.count > 40 { model.opponent = String(new.prefix(40)) }
                 }
                 .accessibilityIdentifier("setup.opponent")
+                .listRowInsets(Self.textInsets)
         }
         .listRowBackground(WisselColors.page)
     }
 
     // MARK: - Plan
 
-    /// The phone's plan: a section of the one list.
+    /// "Plan" and its blocks: "12 × 3:20".
+    private var planHeading: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Plan")
+                .font(.headline)
+                .foregroundStyle(WisselColors.ink)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if let plan = model.plan {
+                Text(verbatim: "\(plan.blocks) × \(formatSeconds(plan.blockSeconds))")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(WisselColors.muted)
+                    .accessibilityLabel(Text("\(plan.blocks) blokken van \(formatSeconds(plan.blockSeconds))"))
+                    .accessibilityIdentifier("setup.blocks")
+            }
+        }
+    }
+
+    /// Instead of the plan: what is still missing for one, and the way to Aanwezig.
+    private func missingPlan(_ missing: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(missing)
+                .foregroundStyle(WisselColors.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("setup.note")
+            pageButton("Kies spelers", action: openAttendance).accessibilityIdentifier("setup.choosePlayers")
+        }
+    }
+
+    /// The phone's plan: a section of the one list, right under the basisvijf.
     private var planSection: some View {
         Section {
-            if let missing = model.missing {
-                Text(missing)
-                    .foregroundStyle(WisselColors.muted)
-                    .accessibilityIdentifier("setup.note")
-            } else if model.plan != nil {
-                swapHint
+            VStack(alignment: .leading, spacing: 8) {
+                planHeading
+                if let missing = model.missing {
+                    missingPlan(missing)
+                } else if model.plan != nil, model.message.isEmpty {
+                    // A message takes the hint's place, as in the proposal, so the rows under it hardly move with a pick.
+                    swapHint.fixedSize(horizontal: false, vertical: true)
+                }
+                setupMessage
             }
-            setupMessage
+            .listRowInsets(Self.textInsets)
             if let plan = model.plan {
-                // The board is the row itself: it sits on the page with the list's margins, and the grid inside it
-                // keeps the 10 pt it had from the card's edge before (#143).
                 PlanGrid(rows: model.rows, blocks: plan.blocks, blocksPerQuarter: plan.blocksPerQuarter,
                          starters: plan.start.count, selected: model.selected, onTap: model.tapRow)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 12, trailing: 0))
             }
-        } header: {
-            Text("Plan").foregroundStyle(WisselColors.muted)
         }
+        .listRowSeparator(.hidden)
         .listRowBackground(WisselColors.page)
     }
 
-    /// How to swap two rows of the plan.
+    /// How to swap two rows of the plan; with exactly five players there is nothing to swap.
     private var swapHint: some View {
-        Text("Tik twee spelers aan om hun rijen te ruilen: twee van de basisvijf, of twee die er niet in staan.")
+        Text(model.everyonePlays ? "Alle vijf spelers spelen de hele match."
+            : "Tik twee spelers aan om hun rijen te ruilen: twee van de basisvijf, of twee die er niet in staan.")
             .font(.footnote)
             .foregroundStyle(WisselColors.muted)
             .accessibilityIdentifier("setup.note")
@@ -437,7 +519,12 @@ private struct SetupContent: View {
     /// choice.
     @ViewBuilder
     private var startBar: some View {
-        if !opponentFocused {
+        if opponentFocused {
+            // Room for Klaar over the keyboard: on the Duo's outer screen it floats over the page, so the list brings
+            // Tegenstander above it, not only above the keyboard (round 1 of #322). In the wide layout Klaar floats over
+            // the plan column, beside the list with Tegenstander.
+            if !isWide { Color.clear.frame(height: Self.keyboardDoneRoom).accessibilityHidden(true) }
+        } else {
             HStack {
                 // The shuffle symbol only at the usual text sizes: at the accessibility sizes it would cut the label.
                 Button(action: model.anotherPlan) {
@@ -445,7 +532,8 @@ private struct SetupContent: View {
                         .labelStyle(AnotherPlanLabelStyle(showsIcon: !typeSize.isAccessibilitySize))
                 }
                 .buttonStyle(.glass)
-                .disabled(model.plan == nil)
+                // With exactly five players every plan is the same one.
+                .disabled(model.plan == nil || model.everyonePlays)
                 .accessibilityShowsLargeContentViewer()
                 .accessibilityIdentifier("setup.anotherPlan")
                 Spacer()
@@ -470,6 +558,7 @@ private struct SetupContent: View {
             .padding(.vertical, 6)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("setup.actions")
+            .setupBar()
         }
     }
 
@@ -496,13 +585,22 @@ private struct AnotherPlanLabelStyle: LabelStyle {
     }
 }
 
-private extension View {
+extension View {
     /// The Wisselbord page behind a setup list: white in light mode, black in dark mode, instead of the grouped grey.
     /// Its rows may be as low as 44 pt, so the table's rows are the height of their targets, as in the spike's proof.
     func wisselPage() -> some View {
         scrollContentBackground(.hidden)
             .background(WisselColors.page)
             .environment(\.defaultMinListRowHeight, AttendanceTable.target)
+    }
+
+    /// A bar pinned under a setup list: the page behind it, down to the screen's edge, with a hairline above, as under
+    /// Spelers' action (#304), so a row half behind the bar does not show through the glass.
+    func setupBar() -> some View {
+        background(WisselColors.page, ignoresSafeAreaEdges: .bottom)
+            .overlay(alignment: .top) {
+                Rectangle().fill(WisselColors.muted.opacity(0.35)).frame(height: 0.5).accessibilityHidden(true)
+            }
     }
 }
 

@@ -184,14 +184,126 @@ struct SetupModelTests {
         let roster = Self.roster(6)
         let model = model(roster)
         let ids = roster.players.map(\.id)
-        #expect(model.missing == "Kies precies 5 spelers voor de basisvijf om het plan te zien.")
+        #expect(model.missing == "Kies nog 5 spelers voor de basisvijf om het plan te zien.")
         pickFive(model, Array(ids.prefix(4)))
+        #expect(model.missing == "Kies nog 1 speler voor de basisvijf om het plan te zien.")
         #expect(!model.canStart)
         #expect(model.startMatch() == nil)
         model.togglePresent(ids[4])
         model.togglePresent(ids[5])
         #expect(model.missing == "Vink minstens 5 aanwezige spelers aan.")
         #expect(!model.canToggleStart(ids[4]), "an absent player cannot be in the basisvijf")
+    }
+
+    // MARK: - Aanwezig and the basisvijf (#305)
+
+    @Test func tickingAStarterOffFreesTheSpotAndASixthStarterIsRefused() {
+        let roster = Self.roster(8)
+        let ids = roster.players.map(\.id)
+        let model = model(roster)
+        pickFive(model, Array(ids.prefix(5)))
+        #expect(model.plan != nil)
+        #expect(!model.canToggleStart(ids[5]))
+        model.toggleStart(ids[5])
+        #expect(model.start == Array(ids.prefix(5)), "no sixth starter")
+
+        model.togglePresent(ids[0])
+        #expect(model.start == Array(ids[1..<5]))
+        #expect(model.plan == nil)
+        #expect(!model.bench.map(\.id).contains(ids[0]), "an absent player is no substitute")
+        model.toggleStart(ids[0])
+        #expect(!model.isStarter(ids[0]), "an absent player cannot start")
+        model.toggleStart(ids[5])
+        #expect(model.plan != nil)
+    }
+
+    @Test func everyoneOrNobody() {
+        let roster = Self.roster(7)
+        let ids = roster.players.map(\.id)
+        let model = model(roster)
+        pickFive(model, Array(ids.prefix(5)))
+        model.togglePresent(ids[6])
+        #expect(!model.allPresent)
+        model.setAllPresent(true)
+        #expect(model.allPresent)
+        #expect(model.start == Array(ids.prefix(5)), "Iedereen keeps the basisvijf")
+        #expect(model.rows.count == 7)
+        model.setAllPresent(false)
+        #expect(model.present.isEmpty && model.start.isEmpty && model.plan == nil)
+        #expect(model.missing == "Vink minstens 5 aanwezige spelers aan.")
+    }
+
+    @Test func replacingAStarterKeepsTheAttendanceAndMakesThePlannersPlan() throws {
+        let roster = Self.roster(9)
+        let ids = roster.players.map(\.id)
+        let model = model(roster, seed: 11)
+        pickFive(model, Array(ids.prefix(5)))
+        model.togglePresent(ids[8])
+        let present = model.present
+        model.replaceStarter(ids[2], with: ids[6])
+        let five = [ids[0], ids[1], ids[6], ids[3], ids[4]]
+        #expect(model.start == five)
+        #expect(model.present == present)
+        #expect(model.plan == (try Planner.makePlan(players: Self.idsByNumber(roster, present: present), start: five, seed: 11)))
+        #expect(model.message == "Speler7 vervangt Speler3 in de basisvijf.")
+
+        // Refused, with everything as it was: an absent player, another starter, a player who does not start.
+        let plan = model.plan
+        model.replaceStarter(ids[0], with: ids[8])
+        model.replaceStarter(ids[0], with: ids[1])
+        model.replaceStarter(ids[2], with: ids[5])
+        #expect(model.start == five)
+        #expect(model.plan == plan)
+    }
+
+    @Test func theBenchAndTheStartersAreByNumber() {
+        let roster = Self.roster(9)
+        let model = model(roster)
+        pickFive(model, Array(roster.players.map(\.id).suffix(5)))
+        #expect(model.starters == model.starters.sorted(by: SpelersModel.byNumber))
+        #expect(model.bench == model.bench.sorted(by: SpelersModel.byNumber))
+        #expect((model.starters + model.bench).sorted(by: SpelersModel.byNumber) == model.players)
+        #expect(!model.everyonePlays)
+        for player in model.bench { model.togglePresent(player.id) }
+        #expect(model.everyonePlays)
+        #expect(model.rows.allSatisfy { $0.seconds == 2400 })
+    }
+
+    // MARK: - The draft after a change on Spelers (#305)
+
+    @Test func theDraftGoesOnAfterAChangedRoster() throws {
+        var roster = Self.roster(9)
+        let ids = roster.players.map(\.id)
+        let draft = model(roster, seed: 3)
+        draft.togglePresent(ids[8])
+        pickFive(draft, Array(ids.prefix(5)))
+        draft.setSchedule("five")
+        draft.opponent = "Gent"
+        draft.tapRow(ids[5])
+        draft.tapRow(ids[6])
+        let swapped = try #require(draft.plan)
+
+        // A changed name keeps everything, the swapped rows too.
+        roster.players[0].name = "Anders"
+        let renamed = SetupModel(roster: roster, store: store, draft: draft, newSeed: { 99 })
+        #expect(renamed.plan == swapped)
+        #expect(renamed.present == draft.present && renamed.start == draft.start)
+        #expect(renamed.schedule == "five" && renamed.opponent == "Gent" && renamed.seed == 3)
+        #expect(renamed.rows.contains { $0.player.name == "Anders" })
+
+        // A new player is present, with a plan made for everyone.
+        roster = roster.adding(name: "Nieuw", number: "77")
+        let new = try #require(roster.players.last)
+        let grown = SetupModel(roster: roster, store: store, draft: renamed, newSeed: { 99 })
+        #expect(grown.isPresent(new.id) && !grown.isPresent(ids[8]))
+        #expect(grown.plan == (try Planner.makePlan(players: Self.idsByNumber(roster, present: grown.present),
+                                                    start: Array(ids.prefix(5)), schedule: "five", seed: 3)))
+
+        // A removed starter leaves an open spot.
+        roster.players.removeAll { $0.id == ids[1] }
+        let shrunk = SetupModel(roster: roster, store: store, draft: grown, newSeed: { 99 })
+        #expect(shrunk.start == [ids[0], ids[2], ids[3], ids[4]])
+        #expect(!shrunk.present.contains(ids[1]) && shrunk.plan == nil)
     }
 
     // MARK: - The last setup

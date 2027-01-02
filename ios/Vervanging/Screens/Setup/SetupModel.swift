@@ -53,7 +53,12 @@ final class SetupModel {
     /// `matches` is the team history: the ended matches stored in the history file, which `SetupScreen` reads through
     /// `HistoryStore` and passes in (empty when there are none, or in a test); the switch comes from the setup file.
     /// `newSeed` gives the seed for the first plan and for every "Ander plan".
-    init(roster: Roster, store: SetupStore, matches: [HistoryMatch] = [], newSeed: @escaping () -> Int = SetupModel.randomSeed) {
+    ///
+    /// `draft` is the setup that was open before the roster changed on Spelers (#305): what the coach had prepared goes
+    /// on, for the players still on the roster. A player added in between is present, as in the approved proposal, and
+    /// a plan with swapped rows stays when the same players are present in the same order with the same basisvijf.
+    init(roster: Roster, store: SetupStore, matches: [HistoryMatch] = [], draft: SetupModel? = nil,
+         newSeed: @escaping () -> Int = SetupModel.randomSeed) {
         self.roster = roster
         self.store = store
         self.newSeed = newSeed
@@ -65,6 +70,18 @@ final class SetupModel {
         start = Self.initialStartingFive(present, last.startingFive)
         seed = newSeed()
         history = History(useHistory: last.useHistory, matches: matches)
+        if let draft {
+            let known = Set(draft.players.map(\.id))
+            self.present = Set(players.map(\.id).filter { !known.contains($0) || draft.present.contains($0) })
+            start = draft.start.filter(self.present.contains)
+            schedule = draft.schedule
+            opponent = draft.opponent
+            seed = draft.seed
+            if start == draft.start, presentIds == draft.presentIds {
+                plan = draft.plan
+                return
+            }
+        }
         // A remembered basisvijf of five shows its plan at once, as on the web.
         replan()
     }
@@ -121,13 +138,21 @@ final class SetupModel {
 
     var rows: [PlanRow] { plan.map { Self.rows($0, players: players) } ?? [] }
 
-    /// Why there is no plan yet, in the web app's words; nil when there is one or the planner refused.
+    /// The basisvijf so far, by number.
+    var starters: [Player] { players.filter { start.contains($0.id) } }
+    /// Who is present and not in the basisvijf, by number: the eligible substitutes.
+    var bench: [Player] { players.filter { present.contains($0.id) && !start.contains($0.id) } }
+    /// Exactly five present: they all play the whole match, so there is nobody to swap in and no other plan.
+    var everyonePlays: Bool { plan != nil && present.count == Self.onCourt }
+
+    /// Why there is no plan yet, with how many starters are still missing (#305); nil when there is one or the planner
+    /// refused.
     var missing: String? {
         if present.count < Self.onCourt { return String(localized: "Vink minstens \(Self.onCourt) aanwezige spelers aan.") }
-        if plan == nil && start.count != Self.onCourt {
-            return String(localized: "Kies precies \(Self.onCourt) spelers voor de basisvijf om het plan te zien.")
-        }
-        return nil
+        let open = Self.onCourt - start.count
+        if plan != nil || open == 0 { return nil }
+        return open == 1 ? String(localized: "Kies nog 1 speler voor de basisvijf om het plan te zien.")
+            : String(localized: "Kies nog \(open) spelers voor de basisvijf om het plan te zien.")
     }
 
     var canStart: Bool { plan != nil }
@@ -158,6 +183,27 @@ final class SetupModel {
         }
         message = ""
         replan()
+    }
+
+    var allPresent: Bool { present.count == players.count }
+
+    /// Iedereen or Niemand in Aanwezig: everyone present (the basisvijf stays), or nobody, which also empties the
+    /// basisvijf.
+    func setAllPresent(_ all: Bool) {
+        present = all ? Set(players.map(\.id)) : []
+        if !all { start = [] }
+        message = ""
+        replan()
+    }
+
+    /// Puts a present player on the spot of a starter (#305): the attendance and the other four stay, and the plan is made
+    /// again. Nothing happens when `off` does not start, or `on` is absent or starts already.
+    func replaceStarter(_ off: Int, with on: Int) {
+        guard let spot = start.firstIndex(of: off), present.contains(on), !start.contains(on) else { return }
+        start[spot] = on
+        message = ""
+        replan()
+        if plan != nil { message = String(localized: "\(name(on)) vervangt \(name(off)) in de basisvijf.") }
     }
 
     func setSchedule(_ name: String) {

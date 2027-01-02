@@ -1,16 +1,17 @@
 import SwiftUI
 import VervangingCore
 
-/// The players as a table in the Wisselbord look (#176, plan decision #49): the columns Nr, Naam, Aanwezig and Basis,
-/// a check box for present and a "B" key for the basisvijf. Both show their state by shape and fill, not by colour
+/// The players as a table in the Wisselbord look (#176, plan decision #49), in the sheet Aanwezig (#305): the columns Nr
+/// (on a jersey, as on Spelers), Naam, Aanwezig and Basis, a check box for present and a "B" key for the basisvijf. Both show their state by shape and fill, not by colour
 /// alone: a filled box with a check against an empty box, a filled "B" key against an outlined one.
 ///
 /// Each row's controls are tap targets of at least 44 pt. A present row's own frame stays one line high (the UI tests
 /// read that as "the name is on one line", #152) and its tap target reaches 4 pt above and below it, over the whole
 /// row; the "B" key is a 44 × 44 pt button.
 ///
-/// At the accessibility text sizes the fixed columns would leave no room for the name, so the "B" key moves under
-/// the check box, as Basis did in #200, and the header follows.
+/// From XXL the fixed columns would leave no room for the name, so the "B" key moves under the check box, as Basis did in
+/// #200, and the header follows; at the accessibility sizes the header leaves, so the players come sooner. A name is
+/// never cut: one that does not fit its line goes on to the next (round 1 of #322; before, #152 kept it on one line).
 enum AttendanceTable {
     /// The present row's own height at the default text size.
     static let lineHeight: CGFloat = 36
@@ -18,6 +19,10 @@ enum AttendanceTable {
     static let targetOutset: CGFloat = 4
     /// The smallest side of a tap target.
     static let target: CGFloat = 44
+
+    /// Whether a player's controls go under the name, and the basisvijf's spots under each other: from XXL, where a name
+    /// such as Marie-Louise no longer fits beside them.
+    static func stacks(_ size: DynamicTypeSize) -> Bool { size >= .xxLarge }
 }
 
 /// The column widths, shared by the header and the rows so the columns line up. They grow with the text.
@@ -36,7 +41,7 @@ struct AttendanceHeader: View {
 
     var body: some View {
         Group {
-            if typeSize.isAccessibilitySize {
+            if AttendanceTable.stacks(typeSize) {
                 VStack(alignment: .trailing, spacing: 2) {
                     HStack(spacing: Columns.spacing) {
                         Text("Nr")
@@ -82,7 +87,7 @@ struct AttendanceRow: View {
 
     var body: some View {
         Group {
-            if typeSize.isAccessibilitySize {
+            if stacked {
                 VStack(alignment: .trailing, spacing: 0) {
                     presentButton
                     basisButton
@@ -97,29 +102,28 @@ struct AttendanceRow: View {
         .tableRule()
     }
 
-    private var stacked: Bool { typeSize.isAccessibilitySize }
+    private var stacked: Bool { AttendanceTable.stacks(typeSize) }
 
     private var presentButton: some View {
         Button(action: onTogglePresent) {
             HStack(spacing: Columns.spacing) {
-                Text(verbatim: player.number)
-                    .font(WisselType.number(.title2))
-                    .foregroundStyle(WisselColors.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                // As tall as the row's own line at the default size; larger text leaves the room to the name.
+                JerseyMark(number: player.number, size: min(columns.number - 4, 44))
+                    .foregroundStyle(isPresent ? WisselColors.ink : WisselColors.muted)
                     .frame(width: stacked ? nil : columns.number, alignment: .leading)
-                    .fixedSize(horizontal: stacked, vertical: false)
-                // One line: the name cut with … where the row runs out (#152).
                 Text(verbatim: player.name)
                     .font(WisselType.name())
                     .foregroundStyle(isPresent ? WisselColors.ink : WisselColors.muted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: isPresent ? "checkmark.square.fill" : "square")
                     .font(.title2)
                     .foregroundStyle(isPresent ? WisselColors.ink : WisselColors.muted)
+                    // Beside the name: its symbol grows no further than AX1, or Josephine breaks at AX5.
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .frame(width: stacked ? nil : columns.present)
+                    .frame(minWidth: stacked ? AttendanceTable.target : 0)
             }
             .frame(minHeight: AttendanceTable.lineHeight)
             .contentShape(.interaction, TallerTarget(outset: AttendanceTable.targetOutset))
@@ -141,6 +145,7 @@ struct AttendanceRow: View {
             Image(systemName: inStart ? "b.square.fill" : "b.square")
                 .font(.title2.weight(inStart ? .bold : .regular))
                 .foregroundStyle(inStart ? WisselColors.ink : WisselColors.muted)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .frame(minWidth: max(stacked ? 0 : columns.basis, AttendanceTable.target),
                        minHeight: AttendanceTable.target)
                 .contentShape(Rectangle())

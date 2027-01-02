@@ -1,8 +1,9 @@
 import Vision
 import XCTest
 
-/// The match setup screen (#101): attendance and basisvijf, the schema, the history switch, the plan grid with swaps,
-/// the web app's refusals before Start, and the last match's attendance and basisvijf pre-ticked on the next setup.
+/// The match setup screen (#101), Opstelling (#305): Aanwezig in its sheet, the basisvijf on its board, the schema, the
+/// history switch, the plan grid with swaps, the refusals before Start, the draft across a trip to Spelers, and the last
+/// match's attendance and basisvijf pre-ticked on the next setup.
 ///
 /// Every test gives the app its own storage folder through `VERVANGING_STORAGE_DIR` and a fixed first seed through
 /// `VERVANGING_SEED` (both read by debug builds only), so the roster is known and the plan is the same every run. The
@@ -23,12 +24,15 @@ final class SetupUITests: XCTestCase {
         storageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("setup-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+        XCUIDevice.shared.appearance = ProcessInfo.processInfo.environment["VERVANGING_APPEARANCE"] == "dark"
+            ? .dark : .light
         app = XCUIApplication()
         app.launchEnvironment["VERVANGING_STORAGE_DIR"] = storageDir.path
         app.launchEnvironment["VERVANGING_SEED"] = "7"
     }
 
     @MainActor override func tearDown() async throws {
+        XCUIDevice.shared.appearance = .light
         app?.terminate()
         if let storageDir { try? FileManager.default.removeItem(at: storageDir) }
     }
@@ -39,9 +43,8 @@ final class SetupUITests: XCTestCase {
     func testTwelvePlayersEqualMinutesGiveATwelveByTwelveGridWithFiveBlocksEach() throws {
         try plantRoster(12)
         openSetup()
-        XCTAssertTrue(counts().appears(timeout: 5))
         XCTAssertEqual(countsText(), "Aanwezig: 12 · Basisvijf: 0 van 5", "everyone is ticked before the first match")
-        XCTAssertEqual(note(), "Kies precies 5 spelers voor de basisvijf om het plan te zien.")
+        XCTAssertEqual(note(), "Kies nog 5 spelers voor de basisvijf om het plan te zien.")
 
         pickBasisvijf(["4", "7", "8", "10", "11"])
         let equal = app.buttons["Gelijke minuten"]
@@ -54,6 +57,7 @@ final class SetupUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["setup.block.\(b)"].appears(timeout: 5), "block column \(b)")
         }
         XCTAssertFalse(app.staticTexts["setup.block.13"].exists)
+        XCTAssertEqual(app.staticTexts["setup.blocks"].label, "12 blokken van 3:20")
         let rows = gridRows()
         XCTAssertEqual(rows.count, 12)
         for row in rows {
@@ -65,6 +69,12 @@ final class SetupUITests: XCTestCase {
         for row in rows.prefix(5) { XCTAssertEqual(blocks(row).first, 1, "\(row.label) starts") }
         reveal(app.buttons["setup.start"])
         XCTAssertTrue(app.buttons["setup.start"].isEnabled)
+
+        // The other schema for the same twelve: 8 blocks of 5:00.
+        tapReveal(app.buttons["Blokken van 5 minuten"])
+        XCTAssertTrue(app.staticTexts["setup.blocks"].waitUntil(NSPredicate(format: "label == '8 blokken van 5:00'")))
+        reveal(app.descendants(matching: .any)["setup.grid"])
+        XCTAssertEqual(gridRows().map { blocks($0).count }.reduce(0, +), 40, "five on court in each of the 8 blocks")
     }
 
     @MainActor
@@ -76,6 +86,7 @@ final class SetupUITests: XCTestCase {
         reveal(app.descendants(matching: .any)["setup.grid"])
         XCTAssertTrue(app.staticTexts["setup.block.8"].appears(timeout: 5))
         XCTAssertFalse(app.staticTexts["setup.block.9"].exists)
+        XCTAssertEqual(app.staticTexts["setup.blocks"].label, "8 blokken van 5:00")
         for row in gridRows() {
             XCTAssertEqual(blocks(row).count, 4, row.label)
             XCTAssertEqual(minutes(row), "20:00", row.label)
@@ -136,31 +147,250 @@ final class SetupUITests: XCTestCase {
 
         // Basisvijf incomplete.
         pickBasisvijf(["4", "7", "8", "10"])
-        XCTAssertEqual(note(), "Kies precies 5 spelers voor de basisvijf om het plan te zien.")
+        XCTAssertEqual(note(), "Kies nog 1 speler voor de basisvijf om het plan te zien.")
         reveal(app.buttons["setup.start"])
         XCTAssertFalse(app.buttons["setup.start"].isEnabled)
         XCTAssertFalse(app.descendants(matching: .any)["setup.grid"].exists)
 
         // Fewer than 5 present.
-        tapReveal(present("11"))
-        tapReveal(present("12"))
+        togglePresent("11", "12")
         XCTAssertEqual(note(), "Vink minstens 5 aanwezige spelers aan.")
         XCTAssertEqual(countsText(), "Aanwezig: 4 · Basisvijf: 4 van 5")
         reveal(app.buttons["setup.start"])
         XCTAssertFalse(app.buttons["setup.start"].isEnabled)
+        app.openAttendance()
+        app.revealInAttendance(basis("11"))
         XCTAssertFalse(basis("11").isEnabled, "an absent player cannot be in the basisvijf")
+        app.closeAttendance()
         XCTAssertFalse(FileManager.default.fileExists(atPath: setupFile.path), "nothing is saved without a start")
     }
 
     @MainActor
     func testFewerThanFivePlayersOnTheRosterLeadsToSpelers() throws {
+        // `TEST_RUNNER_VERVANGING_TEXT_SIZE`, as in WideLayoutUITests, for the PR's screenshots.
+        try checkFewerThanFivePlayers(size: ProcessInfo.processInfo.environment["VERVANGING_TEXT_SIZE"])
+    }
+
+    /// At the largest text size the board alone fills the screen; the way to Spelers comes before it.
+    @MainActor
+    func testFewerThanFivePlayersLeadsToSpelersAtTheLargestTextSize() throws {
+        try checkFewerThanFivePlayers(size: "UICTContentSizeCategoryAccessibilityXXXL")
+    }
+
+    @MainActor private func checkFewerThanFivePlayers(size: String?) throws {
         try plantRoster(4)
+        if let size { app.launchArguments += ["-UIPreferredContentSizeCategoryName", size] }
         openSetup()
         let tooFew = app.staticTexts["setup.tooFew"]
         XCTAssertTrue(tooFew.appears(timeout: 5))
         XCTAssertEqual(tooFew.label, "Voeg eerst minstens 5 spelers toe bij Spelers.")
+        XCTAssertTrue(app.buttons["setup.start"].exists, "Start is there")
+        XCTAssertFalse(app.buttons["setup.start"].isEnabled, "and off")
+        XCTAssertFalse(app.buttons["setup.attendance"].isEnabled, "Aanwezig waits for five players")
+        XCTAssertEqual(vacancies(), 5, "five open spots")
+        XCTAssertFalse(app.descendants(matching: .any)["setup.grid"].exists)
+        save("setup-too-few")
+        XCTAssertTrue(isReachable(app.buttons["setup.toSpelers"]), "the way to Spelers is in view without scrolling")
         app.buttons["setup.toSpelers"].tap()
         XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 5))
+    }
+
+    // MARK: - Aanwezig, the board and a new starter (#305)
+
+    /// Aanwezig shows who is present in the bar and opens the sheet: Niemand empties it and the basisvijf, Iedereen ticks
+    /// everyone again, a sixth starter is refused, and ticking a starter off frees the spot. The board shows the open
+    /// spots and how many are picked, the line under it how many are missing; an open spot leads to Aanwezig too. With
+    /// five the plan is there and Start is on.
+    @MainActor
+    func testAanwezigFillsTheBoardAndFreesASpot() throws {
+        try plantRoster(8)
+        openSetup()
+        let attendance = app.buttons["setup.attendance"], start = app.buttons["setup.start"]
+        XCTAssertEqual(attendance.label, "Aanwezig")
+        XCTAssertEqual(attendance.value as? String, "8 van 8 spelers")
+        XCTAssertEqual(vacancies(), 5)
+        XCTAssertEqual(status(), "0 van 5")
+        save("setup-empty-five")
+
+        app.openAttendance()
+        save("setup-attendance")
+        let everyone = app.buttons["setup.everyone"], counts = app.staticTexts["setup.counts"]
+        for number in ["4", "7"] { app.toggleInAttendance(basis(number)) }
+        XCTAssertEqual(everyone.label, "Niemand")
+        everyone.tap()
+        XCTAssertTrue(counts.waitUntil(NSPredicate(format: "label == 'Aanwezig: 0 · Basisvijf: 0 van 5'")), counts.label)
+        XCTAssertEqual(everyone.label, "Iedereen")
+        XCTAssertFalse(basis("4").isEnabled, "nobody present, nobody in the basisvijf")
+        everyone.tap()
+        XCTAssertTrue(counts.waitUntil(NSPredicate(format: "label == 'Aanwezig: 8 · Basisvijf: 0 van 5'")), counts.label)
+        for number in ["4", "7", "8", "10", "11"] { app.toggleInAttendance(basis(number)) }
+        XCTAssertFalse(basis("12").isEnabled, "no sixth starter")
+        XCTAssertFalse(basis("12").isSelected)
+        app.toggleInAttendance(present("8"))
+        XCTAssertTrue(counts.waitUntil(NSPredicate(format: "label == 'Aanwezig: 7 · Basisvijf: 4 van 5'")), counts.label)
+        XCTAssertFalse(basis("8").isSelected, "the absent player's spot is free")
+        XCTAssertFalse(basis("8").isEnabled, "and the absent player cannot start")
+        XCTAssertTrue(basis("12").isEnabled, "someone else can")
+        save("setup-attendance-absent-starter")
+        app.closeAttendance()
+
+        XCTAssertEqual(attendance.value as? String, "7 van 8 spelers")
+        XCTAssertEqual(starters(), ["#4 Lotte", "#7 Fien", "#10 Noor", "#11 Lien"])
+        XCTAssertEqual(vacancies(), 1)
+        XCTAssertEqual(status(), "4 van 5")
+        XCTAssertEqual(note(), "Kies nog 1 speler voor de basisvijf om het plan te zien.")
+        XCTAssertFalse(start.isEnabled)
+        save("setup-one-open-spot")
+
+        tapReveal(app.buttons["setup.vacancy.5"])
+        XCTAssertTrue(app.buttons["setup.attendance.done"].appearsAndStill(timeout: 5), "an open spot leads to Aanwezig")
+        app.toggleInAttendance(basis("12"))
+        app.closeAttendance()
+        XCTAssertEqual(vacancies(), 0)
+        XCTAssertTrue(start.isEnabled, "five start, so Start is on")
+        reveal(app.descendants(matching: .any)["setup.grid"])
+        XCTAssertEqual(gridRows().prefix(5).map(\.label), starters(), "the plan goes with the basisvijf")
+        XCTAssertEqual(gridRows().count, 7)
+    }
+
+    /// A tap on a jersey asks who comes in and offers the whole bench, and only the bench. Annuleren keeps the basisvijf; a
+    /// pick puts that player on the spot, with the plan made again and the attendance as it was.
+    @MainActor
+    func testAJerseyIsReplacedByASubstitute() throws {
+        try plantRoster(15)
+        openSetup()
+        pickBasisvijf(["4", "7", "8", "10", "11"])
+        XCTAssertEqual(status(), "Tik om te wijzigen")
+        tapReveal(app.buttons["setup.starter.8"])
+        let cancel = app.buttons["setup.replace.cancel"], question = app.staticTexts["setup.replace.question"]
+        XCTAssertTrue(cancel.appearsAndStill(timeout: 5))
+        XCTAssertEqual(question.label, "Wie komt er in de basisvijf voor Mila?")
+        save("setup-replace")
+        cancel.tap()
+        XCTAssertTrue(cancel.waitUntilGone())
+        XCTAssertEqual(starters(), ["#4 Lotte", "#7 Fien", "#8 Mila", "#10 Noor", "#11 Lien"], "Annuleren changes nothing")
+
+        tapReveal(app.buttons["setup.starter.8"])
+        XCTAssertTrue(cancel.appearsAndStill(timeout: 5))
+        let offered = app.buttons.matching(NSPredicate(format: "identifier MATCHES 'setup.replace.[0-9]+'"))
+        var seen: [String] = []
+        for _ in 0..<6 where seen.count < 10 {
+            for label in offered.allElementsBoundByIndex.map(\.label) where !seen.contains(label) { seen.append(label) }
+            app.collectionViews["setup.replace.list"].swipeUp(velocity: .slow)
+        }
+        XCTAssertEqual(seen, ["#5 Zoë", "#6 Roos", "#9 Kato", "#12 Anna", "#13 Elise", "#14 Hanne", "#15 Jade", "#17 Nina",
+                              "#21 Lore", "#23 Marie"], "the bench, by number")
+        let marie = app.buttons["setup.replace.23"]
+        XCTAssertTrue(marie.appearsAndStill(timeout: 5))
+        marie.tap()
+        XCTAssertTrue(marie.waitUntilGone(), "the pick closes the sheet")
+        XCTAssertEqual(starters(), ["#4 Lotte", "#7 Fien", "#10 Noor", "#11 Lien", "#23 Marie"])
+        let replaced = "Marie vervangt Mila in de basisvijf."
+        XCTAssertEqual(message(becoming: replaced), replaced)
+        save("setup-replaced")
+        XCTAssertEqual(gridRows().count, 15, "Mila is still present")
+        XCTAssertEqual(gridRows().prefix(5).map(\.label), starters(), "the plan follows")
+        XCTAssertEqual(countsText(), "Aanwezig: 15 · Basisvijf: 5 van 5")
+        tapReveal(app.buttons["setup.start"])
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5))
+        XCTAssertEqual(try storedSetup()["startingFive"] as? [Int], [1, 2, 4, 5, 11])
+    }
+
+    /// Exactly five present: they all play all twelve blocks, there is nobody to swap in, and Start is on.
+    @MainActor
+    func testFivePlayersPlayTheWholeMatch() throws {
+        try plantRoster(6)
+        openSetup()
+        togglePresent("12")
+        pickBasisvijf(["4", "7", "8", "10", "11"])
+        XCTAssertEqual(status(), "Iedereen speelt")
+        for number in ["4", "7", "8", "10", "11"] { XCTAssertFalse(app.buttons["setup.starter.\(number)"].isEnabled) }
+        reveal(app.descendants(matching: .any)["setup.grid"])
+        for row in gridRows() {
+            XCTAssertEqual(blocks(row), Array(1...12), row.label)
+            XCTAssertEqual(minutes(row), "40:00", row.label)
+        }
+        XCTAssertEqual(note(), "Alle vijf spelers spelen de hele match.")
+        XCTAssertFalse(app.buttons["setup.anotherPlan"].isEnabled, "there is no other plan")
+        XCTAssertTrue(app.buttons["setup.start"].isEnabled)
+        save("setup-five-players")
+    }
+
+    /// The draft waits while the coach is on Spelers, also when a name changes there and a player is added: the attendance,
+    /// the basisvijf, the schema, the opponent and swapped rows. It is not saved: a launch opens with the last started
+    /// match's attendance and basisvijf.
+    @MainActor
+    func testTheDraftWaitsDuringATripToSpelersAndALaunchRestoresTheSavedAttendance() throws {
+        try plantRoster(9)
+        let saved: [String: Any] = ["version": 1, "useHistory": false, "attendance": [1, 2, 3, 4, 5, 6, 7, 8],
+                                    "startingFive": [1, 2, 3, 4, 5]]
+        try JSONSerialization.data(withJSONObject: saved).write(to: setupFile)
+        openSetup()
+        XCTAssertEqual(countsText(), "Aanwezig: 8 · Basisvijf: 5 van 5", "as at the last start")
+        togglePresent("7", "15")   // Fien leaves, which frees a spot, and Jade comes.
+        pickBasisvijf(["12"])
+        tapReveal(app.buttons["Blokken van 5 minuten"])
+        let opponent = app.textFields["setup.opponent"]
+        tapReveal(opponent)
+        opponent.typeText("Gent")
+        app.buttons["setup.keyboardDone"].tap()
+        let bench = Array(gridRows().dropFirst(5))
+        let a = bench[0].label, b = bench[1].label
+        tapReveal(row(a))
+        tapReveal(row(b))
+        let swapped = "\(name(a)) en \(name(b)) geruild."
+        XCTAssertEqual(message(becoming: swapped), swapped)
+        let plan = gridRows().map { "\($0.label) \($0.value as? String ?? "")" }
+
+        func checkDraft(_ when: String, renamed: Bool = false, players: Int = 9) {
+            let lotte = renamed ? "#4 Lotje" : "#4 Lotte"
+            reveal(app.buttons["setup.starter.4"])
+            XCTAssertEqual(starters(), [lotte, "#8 Mila", "#10 Noor", "#11 Lien", "#12 Anna"], when)
+            XCTAssertTrue(app.buttons["Blokken van 5 minuten"].isSelected, when)
+            XCTAssertEqual(app.buttons["setup.attendance"].value as? String, "\(players - 1) van \(players) spelers", when)
+            reveal(opponent)
+            XCTAssertEqual(opponent.value as? String, "Gent", when)
+        }
+        app.openTab("Spelers")
+        openSetupTab()
+        checkDraft("after a look at Spelers")
+        XCTAssertEqual(gridRows().map { "\($0.label) \($0.value as? String ?? "")" }, plan, "with the swapped rows")
+
+        app.openTab("Spelers")
+        app.buttons["spelers.edit.4"].tap()
+        let field = app.textFields["spelers.sheet.name"]
+        XCTAssertTrue(field.appearsAndStill(timeout: 5))
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5) + "Lotje")
+        app.buttons["spelers.sheet.save"].tap()
+        XCTAssertTrue(field.waitUntilGone())
+        openSetupTab()
+        checkDraft("after a changed name", renamed: true)
+        XCTAssertEqual(gridRows().map { "\($0.label) \($0.value as? String ?? "")" },
+                       plan.map { $0.replacingOccurrences(of: "Lotte", with: "Lotje") }, "with the swapped rows")
+
+        app.openTab("Spelers")
+        app.buttons["spelers.add"].tap()
+        let newName = app.textFields["spelers.name"], newNumber = app.textFields["spelers.number"]
+        XCTAssertTrue(newName.appearsAndStill(timeout: 5))
+        newName.typeText("Saar")
+        newNumber.tap()
+        newNumber.typeText("30")
+        app.buttons["spelers.submit"].tap()
+        XCTAssertTrue(newName.waitUntil(NSPredicate(format: "value == 'Voornaam'")), "added")
+        app.buttons["spelers.addSheet.done"].tap()
+        XCTAssertTrue(newName.waitUntilGone())
+        openSetupTab()
+        checkDraft("after a new player", renamed: true, players: 10)
+        XCTAssertEqual(gridRows().count, 9, "the new player is present")
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Spelers"].appears(timeout: 10))
+        openSetupTab()
+        XCTAssertEqual(countsText(), "Aanwezig: 8 · Basisvijf: 5 van 5", "the saved attendance, not the draft")
+        XCTAssertEqual(starters(), ["#4 Lotje", "#7 Fien", "#8 Mila", "#10 Noor", "#11 Lien"])
+        XCTAssertTrue(app.buttons["setup.start"].isEnabled)
     }
 
     // MARK: - The last match's attendance and basisvijf (#56)
@@ -169,7 +399,7 @@ final class SetupUITests: XCTestCase {
     func testLastAttendanceAndBasisvijfArePreTickedOnTheNextSetup() throws {
         try plantRoster(8)
         openSetup()
-        tapReveal(present("13"))   // Elise is absent
+        togglePresent("13")   // Elise is absent
         pickBasisvijf(["4", "7", "11", "12", "14"])
         tapReveal(app.buttons["setup.start"])
         XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5), "Start opens the live screen (#102)")
@@ -183,13 +413,15 @@ final class SetupUITests: XCTestCase {
         app.terminate()
         app.launch()
         openSetupFromTheRunningMatch()
-        XCTAssertTrue(counts().appears(timeout: 5))
         XCTAssertEqual(countsText(), "Aanwezig: 7 · Basisvijf: 5 van 5")
+        app.openAttendance()
         XCTAssertFalse(present("13").isSelected, "Elise stays unticked")
         for number in ["4", "7", "8", "10", "11", "12", "14"] {
             XCTAssertTrue(present(number).isSelected, "#\(number) present")
         }
         for number in ["4", "7", "11", "12", "14"] { XCTAssertTrue(basis(number).isSelected, "#\(number) in the basisvijf") }
+        app.closeAttendance()
+        XCTAssertEqual(starters(), ["#4 Lotte", "#7 Fien", "#11 Lien", "#12 Anna", "#14 Hanne"], "on the board")
         reveal(app.descendants(matching: .any)["setup.grid"])
         XCTAssertEqual(gridRows().count, 7, "the plan is shown at once")
     }
@@ -296,6 +528,7 @@ final class SetupUITests: XCTestCase {
     func testTheTableHasItsColumnLabels() throws {
         try plantRoster(6)
         openSetup()
+        app.openAttendance()
         let header = app.descendants(matching: .any)["setup.tableHeader"]
         XCTAssertTrue(header.appears(timeout: 5))
         XCTAssertEqual(header.label, "Nr, Naam, Aanwezig, Basis")
@@ -311,8 +544,9 @@ final class SetupUITests: XCTestCase {
         openSetup()
 
         // Present: 3 pt above the row, then 3 pt below it.
+        app.openAttendance()
         let row = present("12")
-        reveal(row)
+        app.revealInAttendance(row)
         XCTAssertTrue(row.isSelected)
         XCTAssertLessThan(row.frame.height, 44, "the row's own frame is one line")
         tap(row, dy: row.frame.minY - 3)
@@ -323,14 +557,21 @@ final class SetupUITests: XCTestCase {
         // Basis: the whole key is at least 44 × 44 pt.
         for number in numbers.prefix(9) {
             let key = basis(number)
-            reveal(key)
+            app.revealInAttendance(key)
             // 43.5: the frames come back with rounding errors (43.99999…), as in WideLayoutUITests.
             XCTAssertGreaterThanOrEqual(key.frame.width, 43.5, "#\(number) Basis is \(key.frame.width) pt wide")
             XCTAssertGreaterThanOrEqual(key.frame.height, 43.5, "#\(number) Basis is \(key.frame.height) pt tall")
         }
 
+        XCTAssertGreaterThanOrEqual(app.buttons["setup.everyone"].frame.height, 43.5)
+        app.closeAttendance()
+
+        // The board's spots, open and taken.
+        for index in 1...5 { assertFullSizeTarget(app.buttons["setup.vacancy.\(index)"]) }
+
         // Plan rows: a tap 3 pt above one bench row picks it, a tap 3 pt below another swaps them.
         pickBasisvijf(["4", "7", "8", "10", "11"])
+        for number in ["4", "7", "8", "10", "11"] { assertFullSizeTarget(app.buttons["setup.starter.\(number)"]) }
         tapReveal(app.buttons["Blokken van 5 minuten"])
         reveal(app.descendants(matching: .any)["setup.grid"])
         let bench = Array(gridRows().dropFirst(5))
@@ -341,9 +582,17 @@ final class SetupUITests: XCTestCase {
         tap(a, dy: a.frame.minY - 3)
         let picked = "\(aLabel) gekozen. Tik de speler aan om mee te ruilen."
         XCTAssertEqual(message(becoming: picked), picked)
+        b.waitUntilStill()   // The message moves the rows a little.
+        reveal(b)
         tap(b, dy: b.frame.maxY + 3)
         let swapped = "\(name(aLabel)) en \(name(bLabel)) geruild."
         XCTAssertEqual(message(becoming: swapped), swapped)
+    }
+
+    @MainActor private func assertFullSizeTarget(_ element: XCUIElement) {
+        XCTAssertTrue(element.appears(timeout: 5), "\(element) is there")
+        XCTAssertGreaterThanOrEqual(element.frame.width, 43.5, "\(element.identifier) is \(element.frame.width) pt wide")
+        XCTAssertGreaterThanOrEqual(element.frame.height, 43.5, "\(element.identifier) is \(element.frame.height) pt tall")
     }
 
     /// Taps the screen at the element's horizontal middle and the given height.
@@ -369,7 +618,7 @@ final class SetupUITests: XCTestCase {
         try checkAttendanceRows(nameLength: nil)
         checkStartBarHeight()
 
-        pickBasisvijfCarefully(["4", "7", "8", "10", "11"])
+        pickBasisvijf(["4", "7", "8", "10", "11"])
         scrollToPlan()
         let labels = gridRows().map(\.label)
         XCTAssertEqual(labels.count, 15)
@@ -394,22 +643,150 @@ final class SetupUITests: XCTestCase {
         openSetup()
         try checkAttendanceRows(nameLength: 2)
         checkStartBarHeight()
-        pickBasisvijfCarefully(["4", "7", "8", "10", "11"])
+        pickBasisvijf(["4", "7", "8", "10", "11"])
         scrollToPlan()
         XCTAssertEqual(gridRows().count, 15, "the plan is shown")
     }
 
-    /// Taps each Basis button until it shows it is in the basisvijf: with rows this tall the list can still be gliding
-    /// after `reveal`'s last swipe, and a tap then only stops it.
-    @MainActor private func pickBasisvijfCarefully(_ numbers: [String]) {
-        for number in numbers {
-            let button = basis(number)
-            for _ in 0..<3 where !(button.exists && button.isSelected) {
-                tapReveal(button)
-                _ = button.waitUntil(NSPredicate(format: "isSelected == true"), timeout: 2)
+    // MARK: - Names, contrast and the keyboard (round 1 of #322)
+
+    private static let sizes = ["L", "XXXL", "AccessibilityM", "AccessibilityXXXL"]
+
+    /// Every name within the app's limit of 20 letters can be read whole, under its jersey on the board and in Aanwezig, at
+    /// the default text size, XXXL, AX1 and AX5: Marie-Louise and Marie-Claire once both showed "Marie…". Read from each
+    /// element's picture, as its label is always whole.
+    @MainActor
+    func testEveryNameWithinTheLimitIsReadable() throws {
+        let long = [("4", "Charlotte"), ("7", "Elisabeth"), ("8", "Marie-Louise"), ("10", "Marie-Claire"),
+                    ("11", "Anne-Sophie Vermeule"), ("12", "Josephine"), ("13", "Maximiliaan-Theodoor"), ("14", "Alexandra")]
+        let players = long.enumerated().map { ["id": $0 + 1, "name": $1.1, "number": $1.0] as [String: Any] }
+        let roster: [String: Any] = ["version": 1, "nextId": long.count + 1, "players": players]
+        let arguments = app.launchArguments
+        for size in Self.sizes {
+            try JSONSerialization.data(withJSONObject: roster).write(to: storageDir.appendingPathComponent("roster.json"))
+            app.launchArguments = arguments + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"]
+            openSetup()
+            app.openAttendance()
+            save("names-\(size)-attendance")
+            for (number, name) in long {
+                app.revealInAttendance(present(number))
+                let (shown, read) = try present(number).showsWhole(name)
+                XCTAssertTrue(shown, "\(size): Aanwezig shows \(name) whole, read \(read)")
             }
-            XCTAssertTrue(button.isSelected, "#\(number) in the basisvijf")
+            for (number, _) in long.prefix(5) { app.toggleInAttendance(basis(number)) }
+            app.closeAttendance()
+            reveal(app.buttons["setup.starter.4"])
+            save("names-\(size)-board")
+            for (number, name) in long.prefix(5) {
+                let jersey = app.buttons["setup.starter.\(number)"]
+                reveal(jersey)
+                let (shown, read) = try jersey.showsWhole(name)
+                XCTAssertTrue(shown, "\(size): the board shows \(name) whole, read \(read)")
+            }
+            // Two that were not on the board yet.
+            app.tapBasis(["4", "7", "12", "13"])
+            reveal(app.buttons["setup.starter.13"])
+            for (number, name) in [long[5], long[6]] {
+                let (shown, read) = try app.buttons["setup.starter.\(number)"].showsWhole(name)
+                XCTAssertTrue(shown, "\(size): the board shows \(name) whole, read \(read)")
+            }
+            app.terminate()
         }
+    }
+
+    /// At the largest text size Aanwezig opens with the first player in view.
+    @MainActor
+    func testAanwezigOpensOnAPlayerAtTheLargestTextSize() throws {
+        try plantRoster(12)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        openSetup()
+        app.openAttendance()
+        let first = present("4")
+        XCTAssertTrue(first.appears(timeout: 5))
+        XCTAssertLessThanOrEqual(first.frame.maxY, app.attendanceArea.maxY + 1, "the first player is in view")
+    }
+
+    /// With a long opponent typed, Klaar over the keyboard lies clear of the field. On the Duo's outer screen it floats over
+    /// the page and once hid the end of the text. That showed only with the keys on screen: a simulator that types from the
+    /// Mac's keyboard keeps them below the screen, and Klaar lower, so the Duo needs its software keyboard for this.
+    @MainActor
+    func testKlaarLiesClearOfTheOpponentWhileTyping() throws {
+        try plantRoster(9)
+        let arguments = app.launchArguments
+        for size in Self.sizes {
+            app.launchArguments = arguments + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"]
+            openSetup()
+            // With the plan above it, so the field is at the end of a long list.
+            pickBasisvijf(["4", "7", "8", "10", "11"])
+            let field = app.textFields["setup.opponent"], done = app.buttons["setup.keyboardDone"]
+            tapReveal(field)
+            field.typeText("Koninklijke Basketbalclub Oostende Dames")
+            XCTAssertTrue(done.appearsAndStill(timeout: 5))
+            field.waitUntilStill()
+            save("opponent-\(size)")
+            XCTAssertFalse(field.frame.intersects(done.frame), "\(size): the field \(field.frame) is clear of Klaar \(done.frame)")
+            XCTAssertTrue(field.isHittable, "\(size): the field is in view")
+            done.tap()
+            XCTAssertTrue(app.buttons["setup.start"].appears(timeout: 5), "the Start bar is back")
+            app.terminate()
+        }
+    }
+
+    /// The words on Terug naar de match reach WCAG's 4.5:1 on their button, in light and dark mode. White on the system's
+    /// blue was 3.5:1 and 3.2:1.
+    @MainActor
+    func testTerugNaarDeMatchHasEnoughContrast() throws {
+        try plantRoster(6)
+        openSetup()
+        pickBasisvijf(["4", "7", "8", "10", "11"])
+        tapReveal(app.buttons["setup.start"])
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5))
+        let button = app.buttons["setup.backToMatch"]
+        for (mode, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            // Launched again in each mode: on the Duo simulator a running app kept the mode it had.
+            app.terminate()
+            XCUIDevice.shared.appearance = mode
+            app.launch()
+            openSetupFromTheRunningMatch()
+            reveal(button)
+            save("running-\(name)")
+            let (ratio, fill) = try textContrast(button.screenshot())
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(name): the contrast is \(ratio)")
+            XCTAssertEqual(fill < 0.5, mode == .dark, "the button is the \(name) one: its luminance is \(fill)")
+        }
+    }
+
+    /// The WCAG contrast of the text in a picture of a button: between the colour most of the middle band has (the
+    /// button, its luminance is `fill`) and the colour furthest from it there (the middle of a letter's stroke).
+    @MainActor private func textContrast(_ shot: XCUIScreenshot) throws -> (ratio: Double, fill: Double) {
+        let image = try XCTUnwrap(shot.image.cgImage)
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        func luminance(_ i: Int) -> Double {
+            let linear = (0..<3).map { c -> Double in
+                let v = Double(pixels[i + c]) / 255
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        var counts: [Int: Int] = [:], values: [Double] = []
+        // Inside the button's rounded ends and edges.
+        for y in stride(from: height / 4, to: height * 3 / 4, by: 1) {
+            for x in stride(from: width / 8, to: width * 7 / 8, by: 1) {
+                let value = luminance((y * width + x) * 4)
+                values.append(value)
+                counts[Int(value * 1000), default: 0] += 1
+            }
+        }
+        let fill = Double(try XCTUnwrap(counts.max { $0.value < $1.value }).key) / 1000
+        return (values.map { (max($0, fill) + 0.05) / (min($0, fill) + 0.05) }.max() ?? 1, fill)
     }
 
     /// Scrolls down until the plan's rows are there: at these sizes the grid is taller than the screen, which `reveal`
@@ -419,17 +796,19 @@ final class SetupUITests: XCTestCase {
         for _ in 0..<40 where !planRow.exists { app.swipeUp() }
     }
 
-    /// Every attendance row, scrolled clear of the Start bar, shows its name: the whole name, or its first
+    /// Every attendance row, scrolled into view in the sheet, shows its name: the whole name, or its first
     /// `nameLength` letters.
     @MainActor private func checkAttendanceRows(nameLength: Int?) throws {
+        app.openAttendance()
         for (index, number) in numbers.enumerated().sorted(by: { Int($0.element)! < Int($1.element)! }) {
             let row = present(number)
-            reveal(row)
+            app.revealInAttendance(row)
             let name = names[index]
             let start = nameLength.map { String(name.prefix($0)) } ?? name
-            let shown = try recognizedLines(row)
+            let shown = try recognizedLines(row, inTheClear: true)
             XCTAssertTrue(shown.contains { folded($0).contains(folded(start)) }, "#\(number) shows \(start), recognized \(shown)")
         }
+        app.closeAttendance()
         XCTAssertEqual(countsText(), "Aanwezig: 15 · Basisvijf: 0 van 5", "reading the rows tapped none of them")
     }
 
@@ -444,8 +823,9 @@ final class SetupUITests: XCTestCase {
 
     /// The lines of text the system recognizes in a screenshot of the element. Vision's synchronous request, so the
     /// test stays synchronous: an async test that fails with `continueAfterFailure` off hangs in its tear-down.
-    @MainActor private func recognizedLines(_ element: XCUIElement) throws -> [String] {
-        _ = nudgeIntoTheClear(element)
+    /// An element of the setup itself is first brought clear of its bars.
+    @MainActor private func recognizedLines(_ element: XCUIElement, inTheClear: Bool = false) throws -> [String] {
+        if !inTheClear { _ = nudgeIntoTheClear(element) }
         let shot = element.screenshot()
         let image = try XCTUnwrap(shot.image.cgImage)
         let request = VNRecognizeTextRequest()
@@ -547,14 +927,34 @@ final class SetupUITests: XCTestCase {
         XCTAssertTrue(app.tabButton("Spelers").isHittable, "Spelers is there on setup")
     }
 
-    @MainActor private func counts() -> XCUIElement { app.staticTexts["setup.counts"] }
-
-    /// The counts line under the attendance heading, scrolled back to the top of the list first.
+    /// The counts line over the players in Aanwezig, which is opened for it and closed again.
     @MainActor private func countsText() -> String? {
-        let text = counts()
-        for _ in 0..<16 where !(text.exists && text.isHittable) { app.swipeDown(velocity: .fast) }
-        return text.exists ? text.label : nil
+        app.openAttendance()
+        let text = app.staticTexts["setup.counts"]
+        let label = text.appears(timeout: 5) ? text.label : nil
+        app.closeAttendance()
+        return label
     }
+
+    /// Ticks these players on or off in Aanwezig.
+    @MainActor private func togglePresent(_ numbers: String...) {
+        app.openAttendance()
+        for number in numbers { app.toggleInAttendance(present(number)) }
+        app.closeAttendance()
+    }
+
+    /// The jerseys on the board, left to right (one under the other at the accessibility sizes).
+    @MainActor private func starters() -> [String] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.starter.'")).allElementsBoundByIndex.map(\.label)
+    }
+
+    /// How many open spots the board shows.
+    @MainActor private func vacancies() -> Int {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.vacancy.'")).count
+    }
+
+    @MainActor private func status() -> String { app.staticTexts["setup.five.status"].label }
+
     @MainActor private func present(_ number: String) -> XCUIElement { app.buttons["setup.present.\(number)"] }
     @MainActor private func basis(_ number: String) -> XCUIElement { app.buttons["setup.basis.\(number)"] }
     @MainActor private func row(_ label: String) -> XCUIElement {
@@ -582,7 +982,7 @@ final class SetupUITests: XCTestCase {
     }
 
     @MainActor private func pickBasisvijf(_ numbers: [String]) {
-        for number in numbers { tapReveal(basis(number)) }
+        app.tapBasis(numbers)
     }
 
     /// A row's value is "5 blokken: 1, 2, 5, 6, 9 · 16:40".
@@ -640,6 +1040,20 @@ final class SetupUITests: XCTestCase {
 
     @MainActor private func waitFor(_ element: XCUIElement, value: String) -> Bool {
         element.waitUntil(NSPredicate(format: "value == %@", value))
+    }
+
+    /// Keeps a screenshot with the test result, and writes it to `TEST_RUNNER_VERVANGING_SHOTS` when that is set, as
+    /// WideLayoutUITests does.
+    @MainActor private func save(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        guard let folder = ProcessInfo.processInfo.environment["VERVANGING_SHOTS"], !folder.isEmpty else { return }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try? shot.pngRepresentation.write(to: url.appendingPathComponent("\(name).png"))
     }
 
     @MainActor private func storedSetup() throws -> [String: Any] {

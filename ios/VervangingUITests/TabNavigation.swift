@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 /// Opening a tab the same way in every UI test file (#254).
@@ -122,6 +123,116 @@ extension XCUIApplication {
     }
 }
 
+/// Opstelling's own way to the players (#305): the sheet Aanwezig, with a check box for present and a "B" key for the
+/// basisvijf per player. Every UI test that needs a basisvijf goes through it, as a coach does. Taps go to the middle of
+/// what they tap and are checked by what they change, so the same steps work in the scaled debug canvas, where XCUITest
+/// reads controls as not hittable.
+extension XCUIApplication {
+    /// The sheet's list.
+    @MainActor var attendanceList: XCUIElement { collectionViews["setup.attendance.list"] }
+
+    /// Opens Aanwezig with the button in Opstelling's bar and waits until the sheet holds still.
+    @MainActor func openAttendance(file: StaticString = #filePath, line: UInt = #line) {
+        let button = buttons["setup.attendance"]
+        // On the Duo's outer screen the bar scrolls away with the page, and is back at the top.
+        if !button.appears(timeout: 5) {
+            for _ in 0..<16 where !button.exists { collectionViews.firstMatch.swipeDown(velocity: .fast) }
+        }
+        XCTAssertTrue(button.appears(timeout: 5), "Aanwezig is on Opstelling", file: file, line: line)
+        button.waitUntilStill()
+        button.tapMiddle()
+        XCTAssertTrue(buttons["setup.attendance.done"].appearsAndStill(timeout: 5), "Aanwezig opens", file: file, line: line)
+        XCTAssertTrue(attendanceList.appears(timeout: 5), "with the players", file: file, line: line)
+    }
+
+    /// Klaar: the sheet closes and Opstelling is back.
+    @MainActor func closeAttendance(file: StaticString = #filePath, line: UInt = #line) {
+        let done = buttons["setup.attendance.done"]
+        done.tapMiddle()
+        XCTAssertTrue(done.waitUntilGone(), "Klaar closes Aanwezig", file: file, line: line)
+        buttons["setup.start"].waitUntilStill()
+    }
+
+    /// Opens Aanwezig, taps the "B" key of each player until it shows the other state, and closes the sheet with Klaar.
+    /// With a basisvijf of five the plan is there afterwards.
+    @MainActor func tapBasis(_ numbers: [String], file: StaticString = #filePath, line: UInt = #line) {
+        openAttendance(file: file, line: line)
+        for number in numbers { toggleInAttendance(buttons["setup.basis.\(number)"], file: file, line: line) }
+        closeAttendance(file: file, line: line)
+    }
+
+    /// Brings a player's check box or "B" key into view in the open sheet, taps it and waits until it changed.
+    @MainActor func toggleInAttendance(_ key: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        revealInAttendance(key, file: file, line: line)
+        let before = key.isSelected
+        key.tapMiddle()
+        XCTAssertTrue(key.waitUntil(NSPredicate(format: "isSelected == %@", NSNumber(value: !before))),
+                      "\(key.identifier) changes with a tap", file: file, line: line)
+    }
+
+    /// Where the sheet's rows show clear of its bars: under its title (which the Duo's outer screen scrolls away) and above
+    /// Klaar.
+    @MainActor var attendanceArea: CGRect {
+        let list = attendanceList.frame, title = navigationBars["Aanwezig"]
+        let top = title.exists ? max(list.minY, title.frame.maxY) : list.minY
+        return CGRect(x: list.minX, y: top, width: list.width,
+                      height: max(0, buttons["setup.attendance.done"].frame.minY - 6 - top))
+    }
+
+    /// Drags the sheet's list, slowly and holding before it lets go so it does not glide on, until the element lies
+    /// wholly between the sheet's title and Klaar. The drags run in the list's margin, beside the rows' controls.
+    @MainActor func revealInAttendance(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let list = attendanceList
+        XCTAssertTrue(list.appears(timeout: 5), "Aanwezig is open", file: file, line: line)
+        let rows = buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.present.'"))
+        // A row the list has not made yet lies further down, or, once the end is reached, further up.
+        var lookingUp = false
+        for _ in 0..<40 {
+            let area = attendanceArea, top = area.minY, bottom = area.maxY
+            let exists = element.exists, before = rows.firstMatch.exists ? rows.firstMatch.frame : .null
+            var shift = (lookingUp ? 1 : -1) * (bottom - top) / 2
+            if exists {
+                let frame = element.frame
+                if frame.minY >= top, frame.maxY <= bottom { return }
+                shift = frame.minY < top ? top - frame.minY + 24 : bottom - frame.maxY - 24
+            }
+            let limit = (bottom - top) * 0.6
+            let step = min(max(shift, -limit), limit)
+            // Just beside the rows: on a turned phone a drag from the screen's side does not scroll (#232).
+            let x = before.isNull ? area.minX + 6 : before.minX - 8
+            let start = coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: x, dy: (top + bottom) / 2 - step / 2))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
+                        thenHoldForDuration: 0.3)
+            if !exists, !lookingUp, rows.firstMatch.exists, rows.firstMatch.frame == before { lookingUp = true }
+        }
+        XCTFail("could not bring \(element) into view in Aanwezig", file: file, line: line)
+    }
+}
+
+/// Reading what an element shows from its picture, with the system's text recognition (round 1 of #322): its label is
+/// always whole, also when the screen cuts the text.
+extension XCUIElement {
+    /// Whether every part of the name ("Marie-", "Louise") is on screen whole, on one line or spread over lines, and what
+    /// was read. Look-alikes (i, l, 1; a, q) count as one letter. Vision's synchronous request, as in SetupUITests.
+    @MainActor func showsWhole(_ name: String) throws -> (shown: Bool, read: [String]) {
+        let image = try XCTUnwrap(screenshot().image.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let pieces = (request.results ?? []).sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }
+            .compactMap { $0.topCandidates(1).first?.string }
+        func letters(_ text: String) -> String {
+            String(text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                .map { "i1|".contains($0) ? "l" : $0 == "q" ? "a" : $0 }.filter(\.isLetter))
+        }
+        let all = letters(pieces.joined())
+        let parts = name.split { $0 == " " || $0 == "-" }.map { letters(String($0)) }
+        return (parts.allSatisfy(all.contains), pieces)
+    }
+}
+
 /// Waits that answer at once when the thing is already there (#287).
 ///
 /// `waitForExistence(timeout:)` and `XCTNSPredicateExpectation` do their first check a full second after they start,
@@ -169,6 +280,9 @@ extension XCUIElement {
         } while Date() < end
         return !exists
     }
+
+    /// Taps where the element is drawn: in the scaled debug canvas XCUITest reads the app's controls as not hittable.
+    @MainActor func tapMiddle() { coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
 
     /// Waits until the element's frame holds still between two reads 0.2 s apart (a sheet or bar that is still sliding
     /// in or out has no settled frame, and a tap, a swipe or a screenshot of it then goes wrong). Gives up after the
