@@ -1,0 +1,11 @@
+#!/bin/sh
+# Only the UI pack session gets this PATH. Its boot step waits for full readiness.
+set -eu
+if [ "$#" -eq 5 ] && [ "$1" = simctl ] && [ "$2" = --set ] && [ "$4" = boot ]; then
+    exec /usr/bin/python3 -I -B "$(dirname "$0")/../ready.py" --set "$3" "$5"
+fi
+# The pack follows boot with bootstatus -b. A second boot would skip admission.
+if [ "$#" -eq 6 ] && [ "$1" = simctl ] && [ "$2" = --set ] && [ "$4" = bootstatus ] && [ "$6" = -b ]; then
+    exec /usr/bin/xcrun simctl --set "$3" bootstatus "$5"
+fi
+exec /usr/bin/xcrun "$@"

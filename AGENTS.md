@@ -59,7 +59,7 @@ Core skills find the plan, the decisions, the spike write-ups and the grill file
   gets no ui lines: it changes only for bug fixes, and its screens are not checked by the packs.
 - Colour modes for ui: light and dark
 - Simulator devices for ui: iPhone 17 Pro (iOS 27.2); iPhone Duo (iOS 27.2)
-- Simulator build for ui: xcodebuild build -project ios/Vervanging.xcodeproj -scheme Vervanging -destination "generic/platform=iOS Simulator" -derivedDataPath ios/DerivedData -quiet && echo ios/DerivedData/Build/Products/Debug-iphonesimulator/Vervanging.app
+- Simulator build for ui: xcodebuild build -jobs 4 -project ios/Vervanging.xcodeproj -scheme Vervanging -destination "generic/platform=iOS Simulator" -derivedDataPath ios/DerivedData -quiet && echo ios/DerivedData/Build/Products/Debug-iphonesimulator/Vervanging.app
 
 The commands every agent uses are in `factory.yaml` › `commands` (`setup`, `verify`, `serve`, `checks`). Run them
 from the repo root of your worktree; never invent another way to run the tests.
@@ -79,8 +79,33 @@ from the repo root of your worktree; never invent another way to run the tests.
 
 ### Tests
 
-<!-- fill in: which layer gets which kind of test, where tests live, how to run one test file (needed for heavy
-     checks: agents run only the tests they touch), and fixtures that must never contain real data. -->
+The heavy `swift` check in `factory.yaml` runs the rules package, then the app and UI tests on one existing
+iPhone 17 Pro on the latest compatible runtime. It reuses that device and leaves it booted. For a focused run,
+use `.factory/bin/factory lock heavy -- python3 -B ios/simulator/run_tests.py --only Target/Class/testName`.
+Repeat `--only` for more tests in that run. The full check already holds the heavy slot.
+
+Limit each local build to four jobs, including one-off commands. Use `--jobs 4` with `swift build`,
+`swift run` and `swift test`, and `-jobs 4` with `xcodebuild`. Test worker counts are separate.
+
+#### Simulator startup on this Mac
+
+Hold one `.factory/bin/factory lock heavy --` slot for the whole run. The guard serializes starts across
+worktrees, Vervanging and phonehome. It waits for three two-second samples with at least 35% Mac CPU idle
+and at most half a core per running simulator before a boot. It checks the selected device again before use.
+If the guard defers a run, wait for the other work to finish. Never bypass it with a direct boot or parallel clones.
+
+Start a device only for a case that needs it. Reuse it for the rest of the batch and group text sizes in one
+UI pack session. If two devices are running, start a third only when the required device or isolation boundary
+rules out reuse. Set `SIMULATOR_ALLOW_THIRD=1` for that command alone and record why. Never start a fourth.
+
+- For a private screenshot batch, pass the exact ID to
+  `python3 -B ios/simulator/ready.py --set "$set" "$udid"` before each batch on that device.
+  Keep the private device between related batches, quit the app between cases and clean up your devices at the end.
+- For the UI pack, run `.factory/bin/factory lock heavy -- python3 -I -B "$guard/ready.py" session "$helper" …`
+  with the pack's usual arguments. Builders set `guard="$PWD/ios/simulator"` and
+  `helper="$PWD/.factory/packs/ui/simulator-session.sh"`. Reviewers and validators take both from the trusted
+  base branch, keeping `ready.py` and executable `bin/xcrun` under `$guard`. Keep the pack's preflight,
+  fresh private set per session, evidence rules and cleanup. Never reuse another session's devices.
 
 ### Dependencies and licences
 
