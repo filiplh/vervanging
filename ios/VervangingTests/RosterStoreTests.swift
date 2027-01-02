@@ -3,7 +3,7 @@ import Testing
 @testable import Vervanging
 
 /// The roster file with damaged or extreme contents (#100, review of #117), from the file through the Spelers screen's
-/// model and back: read off the screen until #325.
+/// model and back, and the add sheet's refusals in the order the coach met them: read off the screen until #325.
 @MainActor
 struct RosterStoreTests {
     let directory: URL
@@ -27,6 +27,23 @@ struct RosterStoreTests {
     func stored() throws -> (version: Int?, nextId: Int?, players: [[String: Any]]) {
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [String: Any])
         return (object["version"] as? Int, object["nextId"] as? Int, try #require(object["players"] as? [[String: Any]]))
+    }
+
+    @Test func zeroSevenForATakenSevenAndNoNumberAreRefusedAndNothingIsSaved() throws {
+        let spelers = launch()
+        #expect(spelers.submit(name: "Lotte", number: "7"))
+        func refused(_ name: String, _ number: String, _ message: String) {
+            spelers.addName = name
+            spelers.addNumber = number
+            #expect(!spelers.submitTyped())
+            #expect(spelers.message == message)
+        }
+        refused("   ", "8", "Vul een voornaam in.")
+        refused("Fien", "7", "Rugnummer 7 is al van Lotte.")
+        refused("Fien", "07", "Rugnummer 07 is al van Lotte.")
+        refused("Fien", "", "Vul een rugnummer van 0 tot 99 in.")
+        #expect(spelers.sortedPlayers.map(\.name) == ["Lotte"])
+        #expect(try stored().players.count == 1, "nothing refused was saved")
     }
 
     @Test func anUnreadableFileStartsAnEmptyRosterAndIsReplacedOnTheNextChange() throws {

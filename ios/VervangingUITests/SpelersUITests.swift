@@ -510,7 +510,7 @@ final class SpelersUITests: XCTestCase {
         expectMessage("Rugnummer 7 is al van Lotte.")
         expectValue(field("spelers.name"), "Fien", "a refused entry stays in the form")
 
-        // 07 for a taken 7, and no number: SpelersModelTests (#325).
+        // 07 for a taken 7, and no number: RosterStoreTests (#325).
         closeAddSheet()
         expectCount(1)
         expectGone(row("8"))

@@ -266,7 +266,7 @@ final class EndUITests: XCTestCase {
         XCTAssertTrue(waitFor(element("spelers.seasonNote"), label: "Speeltijd dit seizoen: nog geen matchen bewaard."))
         closeSeason()
         expectSeason("Nog geen matchen")
-        // One row; every player's total is in HistoryStoreTests (wisGeschiedenisResetsTheTotalsAndRemembersWhen).
+        // One row; every player's total is in WholeMatchTests (#325).
         let total = element("spelers.total.4")
         reveal(total)
         XCTAssertEqual(total.label, "speeltijd 0:00 min", "#4 back to 0")
