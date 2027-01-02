@@ -147,7 +147,7 @@ extension LiveModel {
             + all.filter { $0.changes && $0.id != zone.keep && $0.id != zone.bench }
     }
 
-    /// The planned minutes the coach's choice changes, by number: "Speeltijd: #4 16:40 → 20:00 · #12 16:40 → 13:20", or
+    /// The planned minutes the coach's choice changes, by number: "Speeltijd: #4 16:40 → 20:00, #12 16:40 → 13:20", or
     /// that it changes none. Nil without a choice.
     var forecastText: String? {
         guard !forecast.isEmpty else { return nil }
@@ -155,7 +155,7 @@ extension LiveModel {
         guard !changed.isEmpty else { return Self.sameMinutes }
         // No-break spaces, so a line never ends between a player's old and new minutes.
         let list = changed.map { "#\($0.player.number)\u{A0}\(formatSeconds($0.before))\u{A0}→\u{A0}\(formatSeconds($0.after))" }
-        return String(localized: "Speeltijd: \(list.joined(separator: " · "))")
+        return String(localized: "Speeltijd: \(list.joined(separator: ", "))")
     }
 
     /// ``forecastText`` as VoiceOver reads it, with the names.

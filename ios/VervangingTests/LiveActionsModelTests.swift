@@ -383,7 +383,7 @@ struct LiveActionsModelTests {
         #expect(forecast.reduce(0) { $0 + $1.after - $1.before } == 0, "a block more for one is a block less for others")
         #expect(forecast.dropFirst(2).allSatisfy { $0.changes }, "the others only when their minutes change")
         let text = try #require(model.forecastText).replacingOccurrences(of: "\u{A0}", with: " ")
-        #expect(text.hasPrefix("Speeltijd: #\(keep.number) 16:40 → 20:00 · #"))
+        #expect(text.hasPrefix("Speeltijd: #\(keep.number) 16:40 → 20:00, #"))
         #expect(model.forecastSpoken?.hasPrefix("Speeltijd: \(LiveModel.label(keep)) van 16:40 naar 20:00, ") == true)
 
         let planned = Dictionary(uniqueKeysWithValues: model.planRows.map { ($0.id, $0.seconds) })
