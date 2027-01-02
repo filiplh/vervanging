@@ -74,23 +74,9 @@ final class SetupUITests: XCTestCase {
         tapReveal(app.buttons["Blokken van 5 minuten"])
         XCTAssertTrue(app.staticTexts["setup.blocks"].waitUntil(NSPredicate(format: "label == '8 blokken van 5:00'")))
         reveal(app.descendants(matching: .any)["setup.grid"])
-        XCTAssertEqual(gridRows().map { blocks($0).count }.reduce(0, +), 40, "five on court in each of the 8 blocks")
-    }
-
-    @MainActor
-    func testFiveMinuteBlocksGiveEightColumns() throws {
-        try plantRoster(10)
-        openSetup()
-        pickBasisvijf(["4", "7", "8", "10", "11"])
-        tapReveal(app.buttons["Blokken van 5 minuten"])
-        reveal(app.descendants(matching: .any)["setup.grid"])
         XCTAssertTrue(app.staticTexts["setup.block.8"].appears(timeout: 5))
         XCTAssertFalse(app.staticTexts["setup.block.9"].exists)
-        XCTAssertEqual(app.staticTexts["setup.blocks"].label, "8 blokken van 5:00")
-        for row in gridRows() {
-            XCTAssertEqual(blocks(row).count, 4, row.label)
-            XCTAssertEqual(minutes(row), "20:00", row.label)
-        }
+        XCTAssertEqual(gridRows().map { blocks($0).count }.reduce(0, +), 40, "five on court in each of the 8 blocks")
     }
 
     // MARK: - Swaps

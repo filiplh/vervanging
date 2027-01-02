@@ -1,10 +1,11 @@
 import XCTest
 
-/// The live actions (#103): In the zone (with the proposed sitter, which the coach can change) keeps a player on and
-/// gives the block back later, Extra minuten keeps it without give-back, Uit on court brings a replacement on at once
-/// and on the bench takes the player out of later blocks, Terug brings them back from the next block, a refusal says
-/// why, and each of these is undone by one tap. The line under the last action comes into view after a Wissel, an undo
-/// or a failed save, also when the coach had scrolled down the minutes table (PR #130 review).
+/// The live actions (#103): In the zone (with the proposed sitter, which the coach can change) and Extra minuten keep a
+/// player on, Uit on court brings a replacement on at once and on the bench changes nobody on court, Terug takes effect
+/// from the next block, a refusal says why, and Uit and Terug are undone by one tap. What these do to the minutes at the
+/// end, and the undo of a wissel with In the zone, are in WholeMatchTests (#325). The line under the last action comes
+/// into view after a Wissel, an undo or a failed save, also when the coach had scrolled down the minutes table (PR #130
+/// review).
 ///
 /// Every test gives the app its own storage folder through `VERVANGING_STORAGE_DIR` and a fixed first seed through
 /// `VERVANGING_SEED` (both read by debug builds only). The checks wait for elements instead of reading them at once.
@@ -46,7 +47,7 @@ final class LiveActionsUITests: XCTestCase {
     // MARK: - In the zone and Extra minuten
 
     @MainActor
-    func testInTheZoneKeepsThePlayerOnWithTheChosenSitterAndGivesTheBlockBackLater() throws {
+    func testInTheZoneKeepsThePlayerOnWithTheChosenSitter() throws {
         try plantRoster(12)
         try startMatch()
         let off = labels("live.off.")
@@ -70,21 +71,10 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertFalse(labels("live.court.").contains(other), "\(other) stays on the bench")
         XCTAssertTrue(labels("live.court.").contains(proposed), "the proposed sitter came on after all")
         XCTAssertFalse(zoneControl("live.zone.note").exists, "the choice was applied and cleared")
-
-        // The zone block shows in the minutes once played, and is given back later: everyone ends at 16:40.
-        tapWissel(expecting: "Blok 3 van 12")
-        XCTAssertEqual(minutes(overviewCell(number(keep))), "6:40", "two blocks played")
-        XCTAssertEqual(minutes(overviewCell(number(other))), "0:00", "the sitter's block went to \(keep)")
-        playToTheEnd(from: 3)
-        for number in numbers {
-            let row = tableRow(number)
-            reveal(row)
-            XCTAssertEqual(minutes(row), "16:40", "#\(number): the block was given back")
-        }
     }
 
     @MainActor
-    func testExtraMinutenKeepsTheBlockWithoutGivingItBack() throws {
+    func testExtraMinutenKeepsThePlayerOnAndSwitchingBackKeepsTheSitter() throws {
         try plantRoster(12)
         try startMatch()
         let keep = try XCTUnwrap(labels("live.off.").first)
@@ -100,10 +90,6 @@ final class LiveActionsUITests: XCTestCase {
         tapWissel(expecting: "Blok 2 van 12")
         XCTAssertTrue(labels("live.court.").contains(keep))
         XCTAssertFalse(labels("live.court.").contains(bench))
-        playToTheEnd(from: 2)
-        let row = tableRow(number(keep))
-        reveal(row)
-        XCTAssertEqual(minutes(row), "20:00", "planned 16:40 plus the extra block, not given back")
     }
 
     // MARK: - Spelers mid-match (#303)
@@ -319,7 +305,7 @@ final class LiveActionsUITests: XCTestCase {
     // MARK: - Uit and terug
 
     @MainActor
-    func testUitOnCourtBringsOnAPlayerDueOnAndTerugBringsThemBackFromTheNextBlock() throws {
+    func testUitOnCourtBringsOnAPlayerDueOnAndTerugWaitsForTheNextBlock() throws {
         try plantRoster(12)
         try startMatch()
         let dueOn = labels("live.on.")
@@ -345,17 +331,10 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertEqual(message(becoming: wanted), wanted)
         XCTAssertEqual(rowValue(number(player)), "3:20", "no longer uit")
         XCTAssertFalse(labels("live.court.").contains(player), "not back in the current block")
-
-        var block = 2
-        while !labels("live.court.").contains(player) {
-            block += 1
-            XCTAssertLessThanOrEqual(block, 12, "\(player) never came back on")
-            tapWissel(expecting: "Blok \(block) van 12")
-        }
     }
 
     @MainActor
-    func testUitOnTheBenchTakesThePlayerOutOfLaterBlocksAndBelowFiveSaysWhy() throws {
+    func testUitOnTheBenchKeepsTheCourtAndBelowFiveSaysWhy() throws {
         try plantRoster(6)
         try startMatch()
         let court = labels("live.court.")
@@ -378,39 +357,18 @@ final class LiveActionsUITests: XCTestCase {
         add(shot)
         XCTAssertTrue(inView, "the reason comes into view")
         XCTAssertEqual(labels("live.court."), court, "refused: nothing changed")
-
-        playToTheEnd(from: 1)
-        let row = tableRow(number(benched))
-        reveal(row)
-        XCTAssertEqual(minutes(row), "0:00", "\(benched) played no later block")
     }
 
     // MARK: - Undo
 
     @MainActor
-    func testEachActionIsUndoneByOneTap() throws {
+    func testUitAndTerugAreUndoneByOneTap() throws {
         try plantRoster(12)
         try startMatch()
         tapWissel(expecting: "Blok 2 van 12")
         let court = labels("live.court.")
         let off = labels("live.off.")
         let on = labels("live.on.")
-
-        // In the zone.
-        chooseZone(try XCTUnwrap(off.first))
-        tapWissel(expecting: "Blok 3 van 12")
-        undo(expecting: "Blok 2 van 12")
-        XCTAssertEqual(labels("live.court."), court)
-        XCTAssertEqual(labels("live.off."), off, "the plan is as before")
-        XCTAssertEqual(labels("live.on."), on)
-
-        // Extra minuten.
-        chooseZone(try XCTUnwrap(off.first))
-        setExtra(true)
-        tapWissel(expecting: "Blok 3 van 12")
-        undo(expecting: "Blok 2 van 12")
-        XCTAssertEqual(labels("live.off."), off)
-        XCTAssertEqual(labels("live.on."), on)
 
         // Uit on court.
         let player = try XCTUnwrap(court.first)
@@ -419,6 +377,8 @@ final class LiveActionsUITests: XCTestCase {
         XCTAssertFalse(labels("live.court.").contains(player))
         undo(expecting: "Blok 2 van 12")
         XCTAssertEqual(labels("live.court."), court, "\(player) is back on")
+        XCTAssertEqual(labels("live.off."), off, "the plan is as before")
+        XCTAssertEqual(labels("live.on."), on)
         XCTAssertEqual(rowValue(number(player)), "\(played), op het veld")
         XCTAssertFalse(app.staticTexts["live.replaced.\(number(player))"].exists)
 
@@ -544,13 +504,6 @@ final class LiveActionsUITests: XCTestCase {
         button.tap()
         lastWissel = Date()
         XCTAssertTrue(app.staticTexts[title].appears(timeout: 5), title)
-    }
-
-    /// Wissel from `block` up to and including Einde match.
-    @MainActor private func playToTheEnd(from block: Int) {
-        if block < 12 { for next in (block + 1)...12 { tapWissel(expecting: "Blok \(next) van 12") } }
-        tapWissel(expecting: "Einde match")
-        XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
     }
 
     @MainActor private func undo(expecting title: String) {
