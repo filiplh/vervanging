@@ -3,8 +3,9 @@ import XCTest
 /// The live actions (#103): In the zone (with the proposed sitter, which the coach can change) and Extra minuten keep a
 /// player on, Uit on court brings a replacement on at once and on the bench changes nobody on court, Terug takes effect
 /// from the next block, a refusal says why, and Uit and Terug are undone by one tap. What these do to the minutes at the
-/// end, and the undo of a wissel with In the zone, are in WholeMatchTests (#325). The line under the last action comes into view after a Wissel, an undo
-/// or a failed save, also when the coach had scrolled down the minutes table (PR #130 review).
+/// end, and the undo of a wissel with In the zone, are in WholeMatchTests (#325). The line under the last action comes
+/// into view after a Wissel, an undo or a failed save, also when the coach had scrolled down the minutes table (PR #130
+/// review).
 ///
 /// Every test gives the app its own storage folder through `VERVANGING_STORAGE_DIR` and a fixed first seed through
 /// `VERVANGING_SEED` (both read by debug builds only). The checks wait for elements instead of reading them at once.
