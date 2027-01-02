@@ -42,11 +42,14 @@ final class EndUITests: XCTestCase {
         tapWissel(expecting: "Einde match")
         XCTAssertTrue(app.staticTexts["Minuten per speler"].appears(timeout: 5))
 
-        // 12 players, 12 blocks of 3:20 with five on court: every player 5 blocks, 16:40. One row shows that the screen
-        // has the model's minutes; every player's are in WholeMatchTests (#325).
-        let row = element("live.minutes.4")
-        reveal(row)
-        XCTAssertEqual(row.value as? String, "16:40", "#4 on the end screen")
+        // 12 players, 12 blocks of 3:20 with five on court: every player 5 blocks, 16:40. The one test that
+        // brings every row of the result into reach (#325): from the last row up, scrolling only for a
+        // row that is not in reach yet.
+        for number in numbers.sorted(by: { Int($0)! > Int($1)! }) {
+            let row = element("live.minutes.\(number)")
+            if !isReachable(row) { reveal(row) }
+            XCTAssertEqual(row.value as? String, "16:40", "#\(number) on the end screen")
+        }
         let history = try storedHistory()
         XCTAssertEqual(history["version"] as? Int, 1)
         let matches = try XCTUnwrap(history["matches"] as? [[String: Any]])

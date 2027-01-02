@@ -32,35 +32,82 @@ struct WholeMatchTests {
                           matches: HistoryStore(directory: directory).load().matches, newSeed: { 7 })
     }
 
-    /// Basisvijf #4, #7, #8, #10 and #11, then Start.
+    /// The "B" key of #4, #7, #8, #10 and #11, each on after its tap.
+    func pickBasisvijf(_ setup: SetupModel) {
+        for id in 1...5 {
+            #expect(!setup.isStarter(id))
+            setup.toggleStart(id)
+            #expect(setup.isStarter(id))
+        }
+    }
+
+    /// The basisvijf, then Start: the live screen at block 1.
     func match(_ count: Int, _ clock: Clock) throws -> LiveModel {
         let setup = setup(count)
-        for id in 1...5 { setup.toggleStart(id) }
+        pickBasisvijf(setup)
         let started = try #require(setup.startMatch(now: clock.now))
-        return LiveModel.start(started, store: MatchStore(directory: directory), now: { clock.now })
+        let model = LiveModel.start(started, store: MatchStore(directory: directory), now: { clock.now })
+        #expect(model.isRunning)
+        #expect(model.blockTitle == "Blok 1 van 12")
+        return model
     }
 
-    func wissel(_ model: LiveModel, _ clock: Clock, times count: Int = 1) {
-        for _ in 0..<count {
-            clock.now += 1
-            model.tapWissel()
-        }
+    // MARK: - The steps, each with what the UI tests' helper of the same name checks
+
+    /// A tap on Wissel, which is there while the match runs, and the next block's title.
+    func wissel(_ model: LiveModel, _ clock: Clock, to block: Int) {
+        #expect(model.isRunning)
+        clock.now += 1
+        model.tapWissel()
+        #expect(model.blockTitle == "Blok \(block) van 12")
     }
 
-    /// Wissel up to and including Einde match, reading each block's title on the way and the board after the end, as the
-    /// UI tests did on every match they played.
+    /// Wissel from `block` up to and including Einde match, and the board after the end.
     func playToTheEnd(_ model: LiveModel, _ clock: Clock, from block: Int) {
         #expect(model.blockTitle == "Blok \(block) van 12")
-        if block < 12 {
-            for next in (block + 1)...12 {
-                wissel(model, clock)
-                #expect(model.blockTitle == "Blok \(next) van 12")
-            }
-        }
+        if block < 12 { for next in (block + 1)...12 { wissel(model, clock, to: next) } }
         #expect(model.isRunning)
-        wissel(model, clock)
+        clock.now += 1
+        model.tapWissel()
         #expect(!model.isRunning)
         #expect(model.boardText == "Einde match")
+    }
+
+    /// In the zone: the player is in the menu, and the note names them afterwards.
+    func chooseZone(_ model: LiveModel, _ keep: Player) throws {
+        #expect(model.zoneCandidates.contains(keep))
+        model.chooseZone(keep)
+        #expect(model.zone?.keep == keep.id)
+        #expect(try #require(model.zoneNote).hasPrefix("\(LiveModel.label(keep)) blijft in the zone op het veld, "))
+    }
+
+    /// Op de bank: the note says the player stays there.
+    func chooseBench(_ model: LiveModel, _ bench: Player) throws {
+        model.chooseBench(bench)
+        #expect(model.zone?.bench == bench.id)
+        #expect(try #require(model.zoneNote).hasSuffix("\(LiveModel.label(bench)) blijft op de bank."))
+    }
+
+    /// Extra minuten: the switch reads the new value, and the note follows.
+    func setExtra(_ model: LiveModel, _ on: Bool) throws {
+        model.setExtra(on)
+        #expect(model.zone?.extra == on)
+        #expect(try #require(model.zoneNote).contains("speelt een extra blok") == on)
+    }
+
+    /// Ongedaan maken, which is on, to the block before.
+    func undo(_ model: LiveModel, to block: Int) {
+        #expect(model.canUndo)
+        model.undo()
+        #expect(model.blockTitle == "Blok \(block) van 12")
+        #expect(model.message == "Ongedaan gemaakt.")
+    }
+
+    /// The matches in the history file as written, which has to be there and readable.
+    func storedMatches() throws -> Int {
+        let data = try Data(contentsOf: HistoryStore(directory: directory).fileURL)
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return try #require(object["matches"] as? [Any]).count
     }
 
     /// A player's minutes as the live screen and the result write them.
@@ -93,15 +140,12 @@ struct WholeMatchTests {
     @Test func undoOfTheEndOpensTheLastBlockAndTakesTheMatchOutOfTheHistory() throws {
         let clock = Clock()
         let model = try match(12, clock)
-        let history = HistoryStore(directory: directory)
         playToTheEnd(model, clock, from: 1)
-        #expect(history.load().matches.count == 1)
-        #expect(model.canUndo)
-        model.undo()
-        #expect(model.blockTitle == "Blok 12 van 12")
-        #expect(history.load().matches.isEmpty)
+        #expect(try storedMatches() == 1)
+        undo(model, to: 12)
+        #expect(try storedMatches() == 0)
         playToTheEnd(model, clock, from: 12)
-        #expect(history.load().matches.count == 1, "ending again counts it once")
+        #expect(try storedMatches() == 1, "ending again counts it once")
     }
 
     /// Wis geschiedenis with players below and above an hour, and players in no saved match: every total is 0:00 after it.
@@ -132,12 +176,12 @@ struct WholeMatchTests {
         let model = try match(12, clock)
         let change = try #require(model.nextChange)
         let keep = try #require(change.off.first)
-        model.chooseZone(keep)
+        try chooseZone(model, keep)
         let proposed = try #require(model.zone?.bench)
         let other = try #require(change.on.first { $0.id != proposed })
-        model.chooseBench(other)
-        wissel(model, clock, times: 2)
-        #expect(model.blockTitle == "Blok 3 van 12")
+        try chooseBench(model, other)
+        wissel(model, clock, to: 2)
+        wissel(model, clock, to: 3)
         #expect(minutes(model, keep) == "6:40", "two blocks played")
         #expect(minutes(model, other) == "0:00", "the sitter's block went to \(keep.name)")
         playToTheEnd(model, clock, from: 3)
@@ -149,10 +193,8 @@ struct WholeMatchTests {
         let clock = Clock()
         let model = try match(12, clock)
         let keep = try #require(model.nextChange?.off.first)
-        model.chooseZone(keep)
-        model.setExtra(true)
-        model.setExtra(false)
-        model.setExtra(true)
+        try chooseZone(model, keep)
+        for on in [true, false, true] { try setExtra(model, on) }
         playToTheEnd(model, clock, from: 1)
         #expect(minutes(model, keep) == "20:00", "planned 16:40 plus the extra block, not given back")
     }
@@ -162,14 +204,16 @@ struct WholeMatchTests {
         let model = try match(12, clock)
         let player = try #require(model.onCourt.first)
         model.uit(player)
-        wissel(model, clock)
+        #expect(model.isOut(player))
+        wissel(model, clock, to: 2)
         model.terug(player)
+        #expect(model.message == "\(LiveModel.label(player)) terug vanaf het volgende blok.")
+        #expect(!model.isOut(player))
         #expect(!model.onCourt.contains(player), "not back in the current block")
         var block = 2
         while block < 12, !model.onCourt.contains(player) {
             block += 1
-            wissel(model, clock)
-            #expect(model.blockTitle == "Blok \(block) van 12")
+            wissel(model, clock, to: block)
         }
         #expect(model.onCourt.contains(player), "\(player.name) never came back on")
     }
@@ -179,6 +223,8 @@ struct WholeMatchTests {
         let model = try match(6, clock)
         let benched = try #require(model.players.first { !model.onCourt.contains($0) })
         model.uit(benched)
+        #expect(model.message == "\(LiveModel.label(benched)) uit.")
+        #expect(model.isOut(benched))
         clock.now += 1 // past the Uit double-tap guard (#193)
         model.uit(try #require(model.onCourt.first))
         #expect(model.message == "Dat kan nu niet: er moeten minstens 5 spelers overblijven.")
@@ -190,18 +236,15 @@ struct WholeMatchTests {
     @Test func undoOfAWisselWithInTheZoneGivesTheSameCourtAndComingChange() throws {
         let clock = Clock()
         let model = try match(12, clock)
-        wissel(model, clock)
+        wissel(model, clock, to: 2)
         let court = model.onCourt
         let change = try #require(model.nextChange)
         for extra in [false, true] {
-            model.chooseZone(try #require(change.off.first))
-            model.setExtra(extra)
-            wissel(model, clock)
-            #expect(model.blockTitle == "Blok 3 van 12")
-            #expect(model.canUndo)
-            model.undo()
-            #expect(model.blockTitle == "Blok 2 van 12")
-            #expect(model.message == "Ongedaan gemaakt.")
+            try chooseZone(model, try #require(change.off.first))
+            if extra { try setExtra(model, true) }
+            #expect(model.zone?.extra == extra)
+            wissel(model, clock, to: 3)
+            undo(model, to: 2)
             #expect(model.onCourt == court, "extra \(extra)")
             #expect(model.nextChange?.off == change.off, "extra \(extra): the plan is as before")
             #expect(model.nextChange?.on == change.on, "extra \(extra)")
@@ -230,7 +273,7 @@ struct WholeMatchTests {
 
     @Test func tenPlayersInBlocksOfFiveMinutesPlayFourBlocksEach() throws {
         let setup = setup(10)
-        for id in 1...5 { setup.toggleStart(id) }
+        pickBasisvijf(setup)
         setup.setSchedule("five")
         let plan = try #require(setup.plan)
         #expect(plan.blocks == 8)
