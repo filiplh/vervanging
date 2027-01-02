@@ -740,21 +740,25 @@ final class SetupUITests: XCTestCase {
         openSetup()
         pickBasisvijf(["4", "7", "8", "10", "11"])
         tapReveal(app.buttons["setup.start"])
-        openSetupFromTheRunningMatch()
+        XCTAssertTrue(app.buttons["live.wissel"].appears(timeout: 5))
         let button = app.buttons["setup.backToMatch"]
         for (mode, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            // Launched again in each mode: on the Duo simulator a running app kept the mode it had.
+            app.terminate()
             XCUIDevice.shared.appearance = mode
+            app.launch()
+            openSetupFromTheRunningMatch()
             reveal(button)
-            Thread.sleep(forTimeInterval: 1)
             save("running-\(name)")
-            let ratio = try textContrast(button.screenshot())
+            let (ratio, fill) = try textContrast(button.screenshot())
             XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(name): the contrast is \(ratio)")
+            XCTAssertEqual(fill < 0.5, mode == .dark, "the button is the \(name) one: its luminance is \(fill)")
         }
     }
 
     /// The WCAG contrast of the text in a picture of a button: between the colour most of the middle band has (the
-    /// button) and the colour furthest from it there (the middle of a letter's stroke).
-    @MainActor private func textContrast(_ shot: XCUIScreenshot) throws -> Double {
+    /// button, its luminance is `fill`) and the colour furthest from it there (the middle of a letter's stroke).
+    @MainActor private func textContrast(_ shot: XCUIScreenshot) throws -> (ratio: Double, fill: Double) {
         let image = try XCTUnwrap(shot.image.cgImage)
         let width = image.width, height = image.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -782,7 +786,7 @@ final class SetupUITests: XCTestCase {
             }
         }
         let fill = Double(try XCTUnwrap(counts.max { $0.value < $1.value }).key) / 1000
-        return values.map { (max($0, fill) + 0.05) / (min($0, fill) + 0.05) }.max() ?? 1
+        return (values.map { (max($0, fill) + 0.05) / (min($0, fill) + 0.05) }.max() ?? 1, fill)
     }
 
     /// Scrolls down until the plan's rows are there: at these sizes the grid is taller than the screen, which `reveal`
